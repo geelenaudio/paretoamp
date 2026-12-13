@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Geelen Audio contributors
 //
 // Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% ganged
-// volume (2% aligned in USB Software mode). Switch release under 1 s toggles
-// mute; hold ≥ 1 s opens BT pairing (when BT enabled) or temporarily switches to
-// Hardware Master volume steering (blinking Green UART TX LED while held) and
-// restores the prior Volume Mode on release.
+// volume (2% aligned in USB Software mode). Switch release under 0.7 s toggles
+// mute; hold ≥ 0.7 s opens BT pairing (when BT enabled) or temporarily switches
+// to Hardware Master volume steering (blinking Green UART TX LED while held)
+// and restores the prior Volume Mode on release.
 
 #include "idf_encoder.h"
 
@@ -38,7 +38,7 @@ namespace {
 
 constexpr const char* TAG = "encoder";
 constexpr int64_t kPersistUs = 250000;
-constexpr int64_t kPairHoldUs = 1000000;
+constexpr int64_t kPairHoldUs = 700000;
 constexpr int64_t kHoldBlinkUs = 250000;
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
