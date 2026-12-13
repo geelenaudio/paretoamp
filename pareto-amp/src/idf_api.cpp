@@ -420,8 +420,8 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
   cJSON_AddNumberToObject(vol, "l", l);
   cJSON_AddNumberToObject(vol, "r", r);
   cJSON_AddBoolToObject(vol, "muted", cfg->isMuted());
-  cJSON_AddStringToObject(vol, "mode",
-                          cfg->getVolumeMode() == VolumeMode::Hardware ? "hardware" : "software");
+  const bool eff_hw = (cfg->getVolumeMode() == VolumeMode::Hardware) || volumeIsHoldMasterActive();
+  cJSON_AddStringToObject(vol, "mode", eff_hw ? "hardware" : "software");
   cJSON_AddStringToObject(vol, "active_protocol", volProtoName(volumeActiveProto()));
   cJSON* protos = cJSON_CreateObject();
   const auto add_p = [&](VolProto p) {

@@ -34,6 +34,7 @@ ConfigManager* s_cfg = nullptr;
 std::atomic<uint8_t> s_proto_vol[kNumProtos];
 std::atomic<bool> s_proto_muted[kNumProtos];
 std::atomic<bool> s_live_muted{false};
+std::atomic<bool> s_hold_master{false};
 std::atomic<bool> s_initialized{false};
 
 VolProto protoFromOwner(ArbOwner o) {
@@ -396,6 +397,54 @@ void volumeOnSettingsChanged() {
 
 bool volumeIsLiveMuted() {
   return s_live_muted.load(std::memory_order_acquire);
+}
+
+void volumeSetHoldMasterActive(bool active) {
+  const bool prev = s_hold_master.exchange(active, std::memory_order_acq_rel);
+  if (prev != active) {
+    stateStreamMarkDirty();
+  }
+}
+
+bool volumeIsHoldMasterActive() {
+  return s_hold_master.load(std::memory_order_acquire);
+}
+
+void volumeOnHoldMasterLive(uint8_t pct, bool muted) {
+  if (!s_cfg) return;
+  const VolProto active = volumeActiveProto();
+  uint8_t l = pct, r = pct;
+  computeScaledMasterLR(pct, &l, &r);
+  if (s_cfg->getVolumeMode() == VolumeMode::Hardware) {
+    applyEngineAndDac(l, r, muted, active);
+  } else {
+    s_live_muted.store(muted, std::memory_order_release);
+    ledNotifyStateChanged();
+    if (geelen_hal::dacHasHwVolume()) {
+      const uint8_t m_pct = (l > r) ? l : r;
+      geelen_hal::dacSetVolume(muted ? 0 : m_pct);
+      if (s_engine) s_engine->setVolumeLR(100, 100);
+    } else if (s_engine) {
+      geelen_hal::dacSetVolume(100);
+      s_engine->setVolumeLR(l, r);
+    }
+    if (s_engine) {
+      s_engine->setMuted(muted);
+      s_engine->setSoftVolume(100, false);
+    }
+  }
+  ledShowVolume(pct, muted);
+  a2dpNotifyLocalVolume();
+}
+
+void volumeCommitHoldMaster(uint8_t pct, bool muted) {
+  if (!s_cfg) return;
+  uint8_t nl = pct, nr = pct;
+  computeScaledMasterLR(pct, &nl, &nr);
+  s_cfg->setVolumeLR(nl, nr);
+  s_cfg->setMuted(muted);
+  volumeOnHoldMasterLive(pct, muted);
+  stateStreamMarkDirty();
 }
 
 }  // namespace geelen_idf

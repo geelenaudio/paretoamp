@@ -74,4 +74,10 @@ void volumeOnSettingsChanged();
 /** Effective mute state across Master + (in Hardware mode) active protocol soft mute. */
 bool volumeIsLiveMuted();
 
+/** Temporary Hardware Master override while encoder button is held >= 1 s. */
+void volumeSetHoldMasterActive(bool active);
+bool volumeIsHoldMasterActive();
+void volumeOnHoldMasterLive(uint8_t pct, bool muted);
+void volumeCommitHoldMaster(uint8_t pct, bool muted);
+
 }  // namespace geelen_idf
