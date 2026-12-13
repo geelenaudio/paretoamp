@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include "esp_http_server.h"
 #include "sdkconfig.h"
 
@@ -28,6 +29,7 @@ void spotifyStop();
 bool spotifyIsRunning();
 void spotifySetEnabled(bool enabled);
 void spotifyStopSession();
+void spotifySetRemoteVolumePct(uint8_t pct);
 void spotifyApplyIdentity();
 bool spotifyRegisterHttpHandlers(httpd_handle_t server);
 #else
@@ -36,6 +38,7 @@ inline void spotifyStop() {}
 inline bool spotifyIsRunning() { return false; }
 inline void spotifySetEnabled(bool) {}
 inline void spotifyStopSession() {}
+inline void spotifySetRemoteVolumePct(uint8_t) {}
 inline void spotifyApplyIdentity() {}
 inline bool spotifyRegisterHttpHandlers(httpd_handle_t) { return true; }
 #endif

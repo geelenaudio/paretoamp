@@ -10,15 +10,25 @@
 
 #ifdef ESP_PLATFORM
 
-namespace geelen_idf {
+#include "idf_config_manager.h"
 
-class ConfigManager;
+namespace geelen_idf {
 
 void ledBegin(ConfigManager* cfg);
 const char* ledPhaseName();
 void ledTakeoverUser();
+void ledNotifyStateChanged();
 /** White volume bar for ~2 s, then the current phase (user colour / pairing). */
 void ledShowVolume(uint8_t pct, bool muted);
+
+LedProtoSlot ledActiveProtoSlot(const ConfigManager* cfg);
+LedRgb ledResolveActiveColor(const ConfigManager* cfg);
+const char* ledProtoSlotName(LedProtoSlot slot);
+bool ledProtoSlotFromName(const char* name, LedProtoSlot* out);
+const char* ledColorModeName(LedColorMode mode);
+bool ledColorModeFromName(const char* name, LedColorMode* out);
+const char* ledPatternName(LedPattern pat);
+bool ledPatternFromName(const char* name, LedPattern* out);
 
 }  // namespace geelen_idf
 

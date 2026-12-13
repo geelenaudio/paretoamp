@@ -16,6 +16,7 @@
 // flight we skip the tick.
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
+import { MixerRow } from "/components/mixer.js";
 
 // 3 s is "live enough" for heap / RSSI / CPU while still costing the device
 // ~20 % of what the original 1 Hz poll did. The page only mounts when the
@@ -66,7 +67,7 @@ function modeLabel(mode) {
   if (mode === "dlna") return "DLNA renderer";
   if (mode === "test_tone") return "Test bench";
   if (mode === "usb") return "USB audio";
-  if (mode === "airplay") return "AirPlay 1";
+  if (mode === "airplay") return "AirPlay 2";
   if (mode === "spotify") return "Spotify Connect";
   return mode || "—";
 }
@@ -75,8 +76,44 @@ function ledPhaseLabel(phase) {
   if (phase === "boot") return "Waiting for Wi-Fi";
   if (phase === "wifi") return "Wi-Fi connected";
   if (phase === "pairing") return "Bluetooth pairing";
-  if (phase === "user") return "User colour";
+  if (phase === "user") return "Active";
   return phase || "—";
+}
+
+const LED_COLOR_MODES = [
+  { value: "off", label: "Off" },
+  { value: "solid", label: "Solid" },
+  { value: "protocol", label: "Protocol Mapped" },
+  { value: "rainbow", label: "Rainbow Cycle" },
+];
+
+const LED_PATTERNS = [
+  { value: "static", label: "Static" },
+  { value: "breathing", label: "Breathing" },
+];
+
+const LED_PROTO_DEFS = [
+  { key: "spotify",    label: "Spotify",         def: "#2BFF00" },
+  { key: "airplay",    label: "AirPlay",         def: "#0062FF" },
+  { key: "dlna",       label: "DLNA / UPnP",     def: "#7A00F5" },
+  { key: "snapclient", label: "Snapclient",      def: "#FF6600" },
+  { key: "usb",        label: "USB Audio (DAC)", def: "#FFDD00" },
+  { key: "muted",      label: "Muted",           def: "#FF0000" },
+];
+
+const LED_PREDEFINED = [
+  { label: "Spotify",    hex: "#2BFF00" },
+  { label: "AirPlay",    hex: "#0062FF" },
+  { label: "DLNA",       hex: "#7A00F5" },
+  { label: "Snapclient", hex: "#FF6600" },
+  { label: "USB DAC",    hex: "#FFDD00" },
+  { label: "Muted",      hex: "#FF0000" },
+  { label: "White",      hex: "#FFFFFF" },
+];
+
+function ledStateLabel(key) {
+  const found = LED_PROTO_DEFS.find((d) => d.key === key);
+  return found ? found.label : (key || "—");
 }
 
 export default function Overview({ api, navigate, toast }) {
@@ -84,9 +121,13 @@ export default function Overview({ api, navigate, toast }) {
   const [sys, setSys] = useState(null);
   const [err, setErr] = useState(null);
   const inflight = useRef(false);
+  const [ledColorMode, setLedColorMode] = useState("off");
+  const [ledPattern, setLedPattern] = useState("static");
   const [ledColor, setLedColor] = useState("#ffffff");
-  const [ledBri, setLedBri] = useState(0);
-  const ledSeeded = useRef(false);
+  const [ledBri, setLedBri] = useState(30);
+  const [ledProtoColors, setLedProtoColors] = useState({});
+  const ledDraggingBri = useRef(false);
+  const ledEchoUntil = useRef(0);
   const [nameDraft, setNameDraft] = useState("");
   const [nameBusy, setNameBusy] = useState(false);
   const nameSeeded = useRef(false);
@@ -100,10 +141,12 @@ export default function Overview({ api, navigate, toast }) {
   useEffect(() => {
     const stop = api.subscribeState((s) => {
       setState(s);
-      if (!ledSeeded.current && s.led) {
-        ledSeeded.current = true;
+      if (s.led && !ledDraggingBri.current && Date.now() >= ledEchoUntil.current) {
+        if (s.led.color_mode) setLedColorMode(s.led.color_mode);
+        if (s.led.pattern) setLedPattern(s.led.pattern);
         if (s.led.color) setLedColor(s.led.color);
         if (typeof s.led.brightness === "number") setLedBri(s.led.brightness);
+        if (s.led.protocol_colors) setLedProtoColors(s.led.protocol_colors);
       }
       if (!nameSeeded.current && s.device_name) {
         nameSeeded.current = true;
@@ -293,39 +336,166 @@ export default function Overview({ api, navigate, toast }) {
 
     ${state.led?.present ? html`
       <div class="card" style="margin-top:var(--sp-4)">
-        <div class="card__title">Status LED</div>
-        <p style="color: var(--fg-1); margin-top: var(--sp-2)">
-          ${ledPhaseLabel(state.led.phase)}
-          ${state.led.count > 1 ? html` · ${state.led.count} pixels` : ""}
-        </p>
-        <div class="field" style="margin-top: var(--sp-4)">
-          <label class="field__label" for="led-color">Colour</label>
-          <div class="row" style="gap: var(--sp-3)">
-            <input id="led-color" type="color" value=${ledColor}
-                   onInput=${(e) => setLedColor(e.target.value)}
-                   onChange=${(e) => {
-                     const c = e.target.value;
-                     setLedColor(c);
-                     api.setLed({ color: c, brightness: ledBri }).catch((err) => toast && toast(String(err), "err"));
-                   }} />
-            <span class="chip">${ledColor}</span>
+        <div class="row--between" style="flex-wrap:wrap;gap:var(--sp-2)">
+          <div class="card__title" style="margin:0">Status LED</div>
+          <div class="row" style="gap:var(--sp-2)">
+            ${ledColorMode !== "off" && state.led.active_color ? html`
+              <span class="led-dot" style=${`background:${state.led.active_color}`}></span>
+            ` : ""}
+            <span class="chip">
+              ${ledColorMode === "protocol"
+                ? ledStateLabel(state.led.active_state)
+                : ledPhaseLabel(state.led.phase)}
+              ${state.led.count > 1 ? ` · ${state.led.count}px` : ""}
+            </span>
           </div>
         </div>
-        <div class="field" style="margin-top: var(--sp-4)">
-          <label class="field__label" for="led-bri">Brightness</label>
-          <div class="row" style="gap: var(--sp-3)">
-            <input id="led-bri" class="slider" type="range" min="0" max="100"
-                   value=${ledBri}
-                   style=${`--fill:${ledBri}`}
-                   onInput=${(e) => setLedBri(parseInt(e.target.value, 10))}
-                   onChange=${(e) => {
-                     const v = parseInt(e.target.value, 10);
-                     setLedBri(v);
-                     api.setLed({ color: ledColor, brightness: v }).catch((err) => toast && toast(String(err), "err"));
-                   }} />
-            <span class="chip">${ledBri}%</span>
+
+        <div class="field" style="margin-top:var(--sp-4)">
+          <label class="field__label">Color Mode</label>
+          <div class="pill-group" role="group" aria-label="LED Color Mode">
+            ${LED_COLOR_MODES.map((m) => html`
+              <button key=${m.value}
+                      class=${"btn" + (ledColorMode === m.value ? " btn--primary" : "")}
+                      onClick=${() => {
+                        setLedColorMode(m.value);
+                        ledEchoUntil.current = Date.now() + 700;
+                        api.setLed({ color_mode: m.value }).catch((e) => toast && toast(String(e), "err"));
+                      }}>
+                ${m.label}
+              </button>
+            `)}
           </div>
         </div>
+
+        ${ledColorMode !== "off" ? html`
+          <div class="field" style="margin-top:var(--sp-4)">
+            <label class="field__label">Pattern</label>
+            <div class="pill-group" role="group" aria-label="LED Pattern">
+              ${LED_PATTERNS.map((p) => html`
+                <button key=${p.value}
+                        class=${"btn" + (ledPattern === p.value ? " btn--primary" : "")}
+                        onClick=${() => {
+                          setLedPattern(p.value);
+                          ledEchoUntil.current = Date.now() + 700;
+                          api.setLed({ pattern: p.value }).catch((e) => toast && toast(String(e), "err"));
+                        }}>
+                  ${p.label}
+                </button>
+              `)}
+            </div>
+          </div>
+        ` : ""}
+
+        ${ledColorMode === "solid" ? html`
+          <div class="field" style="margin-top:var(--sp-4)">
+            <label class="field__label">Predefined colours</label>
+            <div class="led-swatches">
+              ${LED_PREDEFINED.map((item) => {
+                const active = ledColor.toLowerCase() === item.hex.toLowerCase();
+                return html`
+                  <button key=${item.hex} type="button"
+                          class=${"led-swatch" + (active ? " led-swatch--active" : "")}
+                          onClick=${() => {
+                            const hex = item.hex.toLowerCase();
+                            setLedColor(hex);
+                            ledEchoUntil.current = Date.now() + 700;
+                            api.setLed({ color_mode: "solid", color: hex }).catch((e) => toast && toast(String(e), "err"));
+                          }}>
+                    <span class="led-dot" style=${`background:${item.hex}`}></span>
+                    <span>${item.label}</span>
+                  </button>
+                `;
+              })}
+            </div>
+          </div>
+          <div class="field" style="margin-top:var(--sp-3)">
+            <label class="field__label" for="led-color">Custom colour</label>
+            <div class="row" style="gap:var(--sp-3)">
+              <input id="led-color" type="color" value=${ledColor}
+                     onInput=${(e) => setLedColor(e.target.value)}
+                     onChange=${(e) => {
+                       const c = e.target.value;
+                       setLedColor(c);
+                       ledEchoUntil.current = Date.now() + 700;
+                       api.setLed({ color_mode: "solid", color: c }).catch((e2) => toast && toast(String(e2), "err"));
+                     }} />
+              <span class="chip">${ledColor.toUpperCase()}</span>
+            </div>
+          </div>
+        ` : ""}
+
+        ${ledColorMode === "protocol" ? html`
+          <div class="field" style="margin-top:var(--sp-4)">
+            <div class="row--between" style="margin-bottom:var(--sp-2)">
+              <label class="field__label" style="margin:0">Protocol &amp; State colours</label>
+              <button type="button" class="btn" style="padding:3px 10px;font-size:12px"
+                      onClick=${() => {
+                        const next = {};
+                        for (const d of LED_PROTO_DEFS) next[d.key] = d.def.toLowerCase();
+                        setLedProtoColors(next);
+                        ledEchoUntil.current = Date.now() + 700;
+                        api.setLed({ reset_protocol_colors: true }).catch((e) => toast && toast(String(e), "err"));
+                      }}>
+                Reset defaults
+              </button>
+            </div>
+            <div class="led-map">
+              ${LED_PROTO_DEFS.map((d) => {
+                const hex = (ledProtoColors[d.key] || d.def).toLowerCase();
+                const isAct = state.led.active_state === d.key;
+                return html`
+                  <div key=${d.key} class=${"led-map__row" + (isAct ? " led-map__row--active" : "")}>
+                    <div class="row" style="gap:var(--sp-2);min-width:0">
+                      <span style="font-size:13px;font-weight:500">${d.label}</span>
+                      ${isAct ? html`<span class="chip chip--accent" style="min-width:auto">Active</span>` : ""}
+                    </div>
+                    <div class="row" style="gap:var(--sp-2)">
+                      <input type="color" class="led-map__picker" value=${hex} aria-label=${`${d.label} colour`}
+                             onInput=${(e) => setLedProtoColors((prev) => ({ ...prev, [d.key]: e.target.value }))}
+                             onChange=${(e) => {
+                               const c = e.target.value;
+                               setLedProtoColors((prev) => ({ ...prev, [d.key]: c }));
+                               ledEchoUntil.current = Date.now() + 700;
+                               api.setLed({ protocol_colors: { [d.key]: c } }).catch((err2) => toast && toast(String(err2), "err"));
+                             }} />
+                      <span class="chip" style="min-width:68px">${hex.toUpperCase()}</span>
+                    </div>
+                  </div>
+                `;
+              })}
+            </div>
+          </div>
+        ` : ""}
+
+        ${ledColorMode === "rainbow" ? html`
+          <p class="card__sub" style="margin-top:var(--sp-3)">
+            Cycles smoothly through the colour wheel${ledPattern === "breathing" ? " with a breathing pulse" : ""}.
+          </p>
+        ` : ""}
+
+        ${ledColorMode !== "off" ? html`
+          <div class="field" style="margin-top:var(--sp-4)">
+            <label class="field__label" for="led-bri">Brightness</label>
+            <div class="row" style="gap:var(--sp-3)">
+              <input id="led-bri" class="slider" type="range" min="0" max="100"
+                     value=${ledBri}
+                     style=${`--fill:${ledBri}`}
+                     onInput=${(e) => {
+                       ledDraggingBri.current = true;
+                       setLedBri(parseInt(e.target.value, 10));
+                     }}
+                     onChange=${(e) => {
+                       ledDraggingBri.current = false;
+                       const v = parseInt(e.target.value, 10);
+                       setLedBri(v);
+                       ledEchoUntil.current = Date.now() + 700;
+                       api.setLed({ brightness: v }).catch((err2) => toast && toast(String(err2), "err"));
+                     }} />
+              <span class="chip">${ledBri}%</span>
+            </div>
+          </div>
+        ` : ""}
       </div>` : ""}
 
     ${state.supports_bt !== false && mode === "bluetooth"
@@ -365,12 +535,12 @@ export default function Overview({ api, navigate, toast }) {
                     : state.active_owner === "snapclient"
                       ? "Snapcast active"
                       : state.active_owner === "airplay"
-                        ? "AirPlay active"
+                        ? "AirPlay 2 active"
                         : state.active_owner === "dlna"
                           ? "DLNA active"
                           : state.active_owner === "spotify"
                             ? "Spotify active"
-                            : "Grace wait (8 s)"}
+                            : "Grace wait (4 s)"}
                 </span>`
               : ""}
           </div>
@@ -400,8 +570,11 @@ export default function Overview({ api, navigate, toast }) {
               />
               <span class="switch__slider"></span>
             </span>
-            <span>USB + Auto-Switch (Snapcast / AirPlay / DLNA / Spotify)</span>
+            <span>USB + Auto-Switch (Snapcast / AirPlay 2 / DLNA / Spotify)</span>
           </label>
+          ${state.usb_auto_switch
+            ? html`<${MixerRow} state=${state} includeSnap=${true} api=${api} toast=${toast} />`
+            : ""}
         </div>`
       : ""}
 
@@ -415,12 +588,12 @@ export default function Overview({ api, navigate, toast }) {
                   ${state.active_owner === "snapclient"
                     ? "Snapcast"
                     : state.active_owner === "airplay"
-                      ? "AirPlay active"
+                      ? "AirPlay 2 active"
                       : state.active_owner === "dlna"
                         ? "DLNA active"
                         : state.active_owner === "spotify"
                           ? "Spotify active"
-                          : "Grace wait (8 s)"}
+                          : "Grace wait (4 s)"}
                 </span>`
               : ""}
           </div>
@@ -447,8 +620,11 @@ export default function Overview({ api, navigate, toast }) {
                   />
                   <span class="switch__slider"></span>
                 </span>
-                <span>Auto-switch on AirPlay / DLNA / Spotify</span>
-              </label>`
+                <span>Auto-switch on AirPlay 2 / DLNA / Spotify</span>
+              </label>
+              ${state.auto_switch !== false
+                ? html`<${MixerRow} state=${state} includeSnap=${false} api=${api} toast=${toast} />`
+                : ""}`
             : ""}
         </div>`
       : ""}

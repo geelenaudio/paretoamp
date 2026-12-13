@@ -173,6 +173,12 @@ class cspotPlayer : public bell::Task {
   void setMdnsEnabled(bool en);
   void stopSession();
   void setDeviceName(const char* newName);
+  void setVolume(int vol16) {
+    if (vol16 < 0) vol16 = 0;
+    if (vol16 > UINT16_MAX) vol16 = UINT16_MAX;
+    volume = vol16;
+    if (spirc) spirc->setRemoteVolume(vol16);
+  }
 };
 
 cspotPlayer::cspotPlayer(const cspot_config_t* cfg, std::string savedCreds)
@@ -344,11 +350,11 @@ void cspotPlayer::eventHandler(std::unique_ptr<cspot::SpircHandler::Event> event
       startOffset = std::get<int>(event->data);
       notify = !flushed.load();
       flushed = false;
-      spirc->setRemoteVolume(volume);
       if (cmdHandler) {
         cmdHandler(CSPOT_START, 44100);
         cmdHandler(CSPOT_VOLUME, volume);
       }
+      spirc->setRemoteVolume(volume);
       CSPOT_LOG(info, "(re)start playing at %d", startOffset);
       break;
     }
@@ -649,6 +655,11 @@ void cspot_stop_session(struct cspot_s* ctx) {
 void cspot_set_device_name(struct cspot_s* ctx, const char* name) {
   cspotPlayer* p = ctx ? reinterpret_cast<cspotPlayer*>(ctx) : s_player;
   if (p) p->setDeviceName(name);
+}
+
+void cspot_set_volume(struct cspot_s* ctx, int vol16) {
+  cspotPlayer* p = ctx ? reinterpret_cast<cspotPlayer*>(ctx) : s_player;
+  if (p) p->setVolume(vol16);
 }
 
 esp_err_t cspot_handle_http_get(httpd_req_t* request) {

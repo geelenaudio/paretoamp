@@ -12,10 +12,13 @@ class AudioEngine;
 
 namespace geelen_idf {
 
+class ConfigManager;
+
 class Snapclient {
  public:
   Snapclient() = default;
-  void setEngine(geelen::AudioEngine* eng) { engine_ = eng; }
+  void setEngine(geelen::AudioEngine* eng);
+  void setConfig(ConfigManager* cfg);
   void setSilenceArbitration(bool on) { silence_arb_ = on; }
 
   // Open a TCP connection to the snapserver STREAM port (default 1704) and
@@ -41,6 +44,7 @@ class Snapclient {
   std::atomic<bool> connected_{false};
   std::atomic<int> sock_{-1};
   geelen::AudioEngine* engine_{nullptr};
+  ConfigManager* cfg_{nullptr};
 
   // Cached volume so muted->unmuted restores the slider value without needing
   // another ServerSettings message.
@@ -59,6 +63,10 @@ class Snapclient {
   static constexpr size_t READ_BUF_SIZE = 2048;
   uint8_t buf_[READ_BUF_SIZE]{};
 };
+
+bool snapclientIsConnected();
+void snapclientSetRemoteVolumePct(uint8_t pct, bool muted);
+void snapclientRequestPresencePost(bool verify_connected);
 
 }  // namespace geelen_idf
 

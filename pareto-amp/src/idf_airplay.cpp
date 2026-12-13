@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Geelen Audio contributors
+//
+// Native AirPlay receiver bridge:
+// - ESP32-S3: AirPlay 2 (rbouteiller/airplay-esp32 via components_s3/airplay2)
+// - Legacy ESP32: AirPlay 1 (RAOP)
 
 #include "idf_airplay.h"
 
-#if HAL_HAS_AIRPLAY
+#if HAL_HAS_AIRPLAY && CONFIG_IDF_TARGET_ESP32S3
 
 #include "audio_engine.h"
 #include "hal/dac.h"
@@ -14,9 +18,585 @@
 #include "idf_led.h"
 #include "idf_mdns.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
+
+#include "pareto_ap2_api.h"
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace geelen_idf {
+
+namespace {
+
+constexpr const char* TAG = "airplay";
+constexpr uint32_t kAirplayRingSteadyMs = 65;
+constexpr uint32_t kAirplayLowWaterMs = 40;
+constexpr uint32_t kI2sDmaLatencyMs = (16U * 512U * 1000U) / geelen::SAMPLE_RATE;
+constexpr size_t kBlockFrames = 352;
+constexpr size_t kResampSrcMax = 512;
+
+geelen::AudioEngine* s_engine = nullptr;
+ConfigManager* s_cfg = nullptr;
+SemaphoreHandle_t s_wake_sem = nullptr;
+TaskHandle_t s_task = nullptr;
+
+std::atomic<bool> s_running{false};
+std::atomic<bool> s_enabled{true};
+std::atomic<bool> s_wifi_up{false};
+std::atomic<bool> s_mdns_published{false};
+std::atomic<bool> s_ap2_inited{false};
+std::atomic<bool> s_rtsp_running{false};
+std::atomic<bool> s_session_active{false};
+std::atomic<bool> s_ap_connected{false};
+std::atomic<bool> s_ap_playing{false};
+std::atomic<bool> s_ap_vol_inited{false};
+std::atomic<bool> s_abort_pending{false};
+std::atomic<int64_t> s_idle_since_us{0};
+std::atomic<int> s_source_rate{geelen::SAMPLE_RATE};
+
+static void arm_idle_timer_if_unset() {
+  int64_t expected = 0;
+  s_idle_since_us.compare_exchange_strong(expected, esp_timer_get_time(),
+                                          std::memory_order_acq_rel);
+}
+
+static void clear_idle_timer() {
+  s_idle_since_us.store(0, std::memory_order_release);
+}
+
+static bool pcm_has_signal(const int16_t* pcm, size_t frames) {
+  if (!pcm || frames == 0) return false;
+  for (size_t i = 0; i < frames * 2; ++i) {
+    if (pcm[i] > 2 || pcm[i] < -2) return true;
+  }
+  return false;
+}
+
+int16_t* s_src_pcm = nullptr;
+int16_t* s_out_pcm = nullptr;
+uint32_t s_resamp_phase = 0;
+int16_t s_resamp_prev[2] = {0, 0};
+bool s_resamp_has_prev = false;
+
+static void wake_task() {
+  if (s_wake_sem) {
+    xSemaphoreGive(s_wake_sem);
+  }
+}
+
+static uint32_t currentDmaMs() {
+  return s_engine ? s_engine->dmaLatencyMs() : kI2sDmaLatencyMs;
+}
+
+static uint32_t airplayPrefillMs() {
+  return currentDmaMs() + kAirplayRingSteadyMs;
+}
+
+static uint32_t targetRingMs() {
+  return kAirplayRingSteadyMs;
+}
+
+static void reset_resampler() {
+  s_resamp_phase = 0;
+  s_resamp_prev[0] = 0;
+  s_resamp_prev[1] = 0;
+  s_resamp_has_prev = false;
+}
+
+static void cb_get_device_name(char* out, size_t len) {
+  if (!out || len == 0) return;
+  if (!identityCopyDeviceName(out, len) || !out[0]) {
+    snprintf(out, len, "Pareto Amp");
+  }
+}
+
+static void cb_get_hostname(char* out, size_t len) {
+  if (!out || len == 0) return;
+  out[0] = '\0';
+  if (s_cfg) s_cfg->getHostname(out, len);
+  if (!out[0] && !identityCopyHostname(out, len)) {
+    snprintf(out, len, "geelen-audio");
+  }
+}
+
+static float pct_to_ap2_db(uint8_t pct, bool muted) {
+  if (muted || pct == 0) return -144.0f;
+  return -30.0f + ((float)pct / 100.0f) * 30.0f;
+}
+
+static float cb_get_volume_db() {
+  if (s_ap_vol_inited.load(std::memory_order_acquire)) {
+    return pct_to_ap2_db(volumeGetProtoPct(VolProto::AirPlay),
+                         volumeGetProtoMuted(VolProto::AirPlay));
+  }
+  return pct_to_ap2_db(volumeResolveInitialPct(VolProto::AirPlay), false);
+}
+
+static uint8_t map_ap2_db_to_pct(float volume_db) {
+  if (volume_db <= -30.0f) return 0;
+  if (volume_db >= 0.0f) return 100;
+  long pct = lroundf(((volume_db + 30.0f) / 30.0f) * 100.0f);
+  if (pct < 1) pct = 1;
+  if (pct > 100) pct = 100;
+  return (uint8_t)pct;
+}
+
+static void cb_set_volume_db(float volume_db) {
+  if (!s_engine) return;
+  const bool muted = (volume_db <= -30.0f);
+  const uint8_t pct = muted ? 0 : map_ap2_db_to_pct(volume_db);
+  s_ap_vol_inited.store(true, std::memory_order_release);
+  const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
+  volumeOnProtocolRemote(VolProto::AirPlay, pct, muted, is_active);
+  ESP_LOGI(TAG, "AirPlay volume: db=%.2f -> %u%% (muted=%d)", volume_db, (unsigned)pct, (int)muted);
+}
+
+static void cb_on_activity(bool active) {
+  if (active) {
+    if (!s_enabled.load(std::memory_order_acquire)) {
+      s_abort_pending.store(true, std::memory_order_release);
+      wake_task();
+      return;
+    }
+    if (arbitrator().isActive() && !arbitrator().requestOwnership(ArbOwner::AirPlay)) {
+      ESP_LOGW(TAG, "AirPlay 2 session rejected (auto-switch disabled)");
+      s_abort_pending.store(true, std::memory_order_release);
+      wake_task();
+      return;
+    }
+    s_ap_connected.store(true, std::memory_order_release);
+    s_session_active.store(true, std::memory_order_release);
+    s_ap_playing.store(true, std::memory_order_release);
+    clear_idle_timer();
+    const bool first_init = !s_ap_vol_inited.exchange(true, std::memory_order_acq_rel);
+    volumeOnProtocolSessionStart(VolProto::AirPlay, first_init);
+    if (s_engine && !arbitrator().isActive()) {
+      s_engine->setPrefillConfig(airplayPrefillMs(), kAirplayLowWaterMs);
+      if (!voiceFeedbackActive()) s_engine->flush();
+    }
+    ESP_LOGI(TAG, "AirPlay 2 session active (prefill=%ums dma=%ums)",
+             (unsigned)airplayPrefillMs(), (unsigned)currentDmaMs());
+    wake_task();
+  } else {
+    s_ap_connected.store(false, std::memory_order_release);
+    s_ap_playing.store(false, std::memory_order_release);
+    clear_idle_timer();
+    s_ap_vol_inited.store(false, std::memory_order_release);
+    if (s_session_active.exchange(false, std::memory_order_acq_rel)) {
+      if (arbitrator().isActive()) {
+        arbitrator().releaseOwnership(ArbOwner::AirPlay);
+      } else if (s_engine) {
+        s_engine->flush();
+      }
+    }
+    ESP_LOGI(TAG, "AirPlay 2 session ended");
+    wake_task();
+  }
+}
+
+static void cb_on_playback_event(pareto_ap2_event_t evt, const char* title,
+                                 const char* artist, const char* album) {
+  switch (evt) {
+    case PARETO_AP2_EVT_CONNECTED:
+      s_ap_connected.store(true, std::memory_order_release);
+      if (!s_ap_playing.load(std::memory_order_acquire)) {
+        arm_idle_timer_if_unset();
+      }
+      ESP_LOGI(TAG, "AirPlay 2 client connected");
+      wake_task();
+      break;
+    case PARETO_AP2_EVT_PLAYING:
+      if (!s_enabled.load(std::memory_order_acquire)) {
+        s_abort_pending.store(true, std::memory_order_release);
+        wake_task();
+        return;
+      }
+      if (!s_session_active.load(std::memory_order_acquire)) {
+        if (arbitrator().isActive() && !arbitrator().requestOwnership(ArbOwner::AirPlay)) {
+          s_abort_pending.store(true, std::memory_order_release);
+          wake_task();
+          return;
+        }
+        s_session_active.store(true, std::memory_order_release);
+        const bool first_init = !s_ap_vol_inited.exchange(true, std::memory_order_acq_rel);
+        volumeOnProtocolSessionStart(VolProto::AirPlay, first_init);
+      } else {
+        const bool first_init = !s_ap_vol_inited.exchange(true, std::memory_order_acq_rel);
+        volumeOnProtocolSessionStart(VolProto::AirPlay, first_init);
+      }
+      s_ap_connected.store(true, std::memory_order_release);
+      s_ap_playing.store(true, std::memory_order_release);
+      clear_idle_timer();
+      wake_task();
+      break;
+    case PARETO_AP2_EVT_PAUSED:
+      s_ap_playing.store(false, std::memory_order_release);
+      arm_idle_timer_if_unset();
+      if (s_engine && (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay))) {
+        s_engine->flush();
+      }
+      wake_task();
+      break;
+    case PARETO_AP2_EVT_DISCONNECTED:
+      s_ap_connected.store(false, std::memory_order_release);
+      s_ap_playing.store(false, std::memory_order_release);
+      clear_idle_timer();
+      s_ap_vol_inited.store(false, std::memory_order_release);
+      if (s_session_active.exchange(false, std::memory_order_acq_rel)) {
+        if (arbitrator().isActive()) {
+          arbitrator().releaseOwnership(ArbOwner::AirPlay);
+        } else if (s_engine) {
+          s_engine->flush();
+        }
+      }
+      wake_task();
+      break;
+    case PARETO_AP2_EVT_METADATA:
+      ESP_LOGI(TAG, "track: %s - %s (%s)",
+               artist ? artist : "", title ? title : "", album ? album : "");
+      break;
+  }
+}
+
+static void cb_on_flush() {
+  if (s_engine && (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay))) {
+    s_engine->flush();
+  }
+  reset_resampler();
+}
+
+static void cb_on_source_rate(int sample_rate) {
+  const int rate = sample_rate > 0 ? sample_rate : geelen::SAMPLE_RATE;
+  s_source_rate.store(rate, std::memory_order_release);
+  reset_resampler();
+  ESP_LOGI(TAG, "AirPlay 2 source sample rate=%d Hz", rate);
+}
+
+static bool cb_get_pipeline_us(int64_t* now_us, uint32_t* pipeline_us) {
+  if (!now_us || !pipeline_us) return false;
+  *now_us = esp_timer_get_time();
+  const size_t ring_frames = s_engine ? s_engine->bufferedFrames() : 0;
+  const uint32_t dma_ms = currentDmaMs();
+  *pipeline_us =
+      (uint32_t)(((uint64_t)ring_frames * 1000000ULL) / (uint64_t)geelen::SAMPLE_RATE) +
+      dma_ms * 1000U;
+  return true;
+}
+
+static uint32_t cb_get_hardware_latency_us() {
+  return (targetRingMs() + currentDmaMs()) * 1000U;
+}
+
+static void pump_one_block(int16_t* src_pcm, int16_t* out_pcm) {
+  const int src_rate = s_source_rate.load(std::memory_order_acquire);
+  if (src_rate == geelen::SAMPLE_RATE) {
+    size_t got = pareto_ap2_read_pcm(out_pcm, kBlockFrames);
+    if (got > 0 && pcm_has_signal(out_pcm, got)) {
+      clear_idle_timer();
+    } else {
+      arm_idle_timer_if_unset();
+    }
+    if (got == 0) {
+      got = kBlockFrames;
+      memset(out_pcm, 0, got * 2 * sizeof(int16_t));
+    }
+    s_engine->feedPCM(reinterpret_cast<const uint8_t*>(out_pcm),
+                      got * 2 * sizeof(int16_t));
+    return;
+  }
+
+  // Linear Q16.16 resampler from `src_rate` (e.g. 48 kHz) to 44.1 kHz.
+  const uint32_t step =
+      (uint32_t)(((uint64_t)src_rate << 16) / (uint64_t)geelen::SAMPLE_RATE);
+  size_t req_src = (size_t)(((uint64_t)kBlockFrames * (uint64_t)src_rate) /
+                            (uint64_t)geelen::SAMPLE_RATE) + 2;
+  if (req_src > kResampSrcMax) req_src = kResampSrcMax;
+
+  size_t got = pareto_ap2_read_pcm(src_pcm, req_src);
+  if (got > 0 && pcm_has_signal(src_pcm, got)) {
+    clear_idle_timer();
+  } else {
+    arm_idle_timer_if_unset();
+  }
+  if (got == 0) {
+    got = req_src;
+    memset(src_pcm, 0, got * 2 * sizeof(int16_t));
+  }
+
+  size_t out_frames = 0;
+  uint32_t pos = s_resamp_phase;
+  while (out_frames < kBlockFrames) {
+    const uint32_t idx = pos >> 16;
+    const uint32_t frac = pos & 0xFFFFU;
+    if (idx + 1 >= got) {
+      break;
+    }
+    const int16_t* p0 = (idx == 0 && s_resamp_has_prev) ? s_resamp_prev : &src_pcm[idx * 2];
+    const int16_t* p1 = &src_pcm[(idx + 1) * 2];
+    out_pcm[out_frames * 2] =
+        (int16_t)(p0[0] + (((int32_t)(p1[0] - p0[0]) * (int32_t)frac) >> 16));
+    out_pcm[out_frames * 2 + 1] =
+        (int16_t)(p0[1] + (((int32_t)(p1[1] - p0[1]) * (int32_t)frac) >> 16));
+    out_frames++;
+    pos += step;
+  }
+
+  if (got > 0) {
+    s_resamp_prev[0] = src_pcm[(got - 1) * 2];
+    s_resamp_prev[1] = src_pcm[(got - 1) * 2 + 1];
+    s_resamp_has_prev = true;
+  }
+  s_resamp_phase = pos & 0xFFFFU;
+  if (out_frames > 0) {
+    s_engine->feedPCM(reinterpret_cast<const uint8_t*>(out_pcm),
+                      out_frames * 2 * sizeof(int16_t));
+  }
+}
+
+static void airplay_task(void*) {
+  while (s_running.load(std::memory_order_acquire)) {
+    if (s_abort_pending.exchange(false, std::memory_order_acq_rel)) {
+      pareto_ap2_end_session();
+    }
+
+    const uint16_t idle_limit_s = s_cfg ? s_cfg->getAirplayIdleSec() : 0;
+    const bool idle_state =
+        s_session_active.load(std::memory_order_acquire) ||
+        s_ap_connected.load(std::memory_order_acquire);
+    if (idle_limit_s > 0 && idle_state) {
+      if (!s_ap_playing.load(std::memory_order_acquire)) {
+        arm_idle_timer_if_unset();
+      }
+      const int64_t idle_since = s_idle_since_us.load(std::memory_order_acquire);
+      if (idle_since > 0 &&
+          (esp_timer_get_time() - idle_since) >= (int64_t)idle_limit_s * 1000000LL) {
+        ESP_LOGI(TAG, "AirPlay 2 idle for %u s with no track — disconnecting session",
+                 (unsigned)idle_limit_s);
+        clear_idle_timer();
+        pareto_ap2_end_session();
+        continue;
+      }
+    } else if (!idle_state) {
+      clear_idle_timer();
+    }
+
+    const bool want_listen = s_enabled.load(std::memory_order_acquire) &&
+                             s_wifi_up.load(std::memory_order_acquire) && mdnsIsUp();
+
+    if (want_listen && !s_ap2_inited.load(std::memory_order_acquire)) {
+      esp_err_t err = pareto_ap2_init();
+      if (err == ESP_OK) {
+        pareto_ap2_publish_mdns();
+        s_mdns_published.store(true, std::memory_order_release);
+        if (pareto_ap2_start_rtsp() == ESP_OK) {
+          s_rtsp_running.store(true, std::memory_order_release);
+        }
+        s_ap2_inited.store(true, std::memory_order_release);
+        ESP_LOGI(TAG, "AirPlay 2 ready (_airplay._tcp + _raop._tcp on port 7000)");
+      } else {
+        ESP_LOGE(TAG, "pareto_ap2_init failed: %s", esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
+    } else if (want_listen && !s_rtsp_running.load(std::memory_order_acquire)) {
+      if (!s_mdns_published.load(std::memory_order_acquire)) {
+        pareto_ap2_publish_mdns();
+        s_mdns_published.store(true, std::memory_order_release);
+      }
+      if (pareto_ap2_start_rtsp() == ESP_OK) {
+        s_rtsp_running.store(true, std::memory_order_release);
+        ESP_LOGI(TAG, "AirPlay 2 RTSP resumed on port 7000");
+      }
+    } else if (!want_listen && (s_rtsp_running.load(std::memory_order_acquire) ||
+                                s_mdns_published.load(std::memory_order_acquire))) {
+      if (s_rtsp_running.exchange(false, std::memory_order_acq_rel)) {
+        pareto_ap2_stop_rtsp();
+        ESP_LOGI(TAG, "AirPlay 2 RTSP stopped");
+      }
+      if (s_mdns_published.exchange(false, std::memory_order_acq_rel) && mdnsIsUp()) {
+        pareto_ap2_remove_mdns();
+      }
+      s_ap_playing.store(false, std::memory_order_release);
+      s_session_active.store(false, std::memory_order_release);
+    }
+
+    const bool can_feed =
+        s_session_active.load(std::memory_order_acquire) &&
+        s_ap_playing.load(std::memory_order_acquire) && s_engine &&
+        !voiceFeedbackActive() &&
+        (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
+
+    if (!can_feed) {
+      xSemaphoreTake(s_wake_sem, pdMS_TO_TICKS(20));
+      continue;
+    }
+
+    const bool out_active = s_engine->isOutputActive();
+    const uint32_t goal_ms =
+        out_active ? targetRingMs() : (s_engine->prefillMs() + 15U);
+    const size_t target_frames =
+        (size_t)geelen::SAMPLE_RATE * (size_t)goal_ms / 1000U;
+    const int max_blocks = out_active ? 4 : 32;
+    size_t fill = s_engine->bufferedFrames();
+    int blocks = 0;
+    while (fill < target_frames && blocks < max_blocks &&
+           s_ap_playing.load(std::memory_order_acquire) &&
+           (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay))) {
+      pump_one_block(s_src_pcm, s_out_pcm);
+      fill = s_engine->bufferedFrames();
+      blocks++;
+    }
+
+    xSemaphoreTake(s_wake_sem, pdMS_TO_TICKS(10));
+  }
+
+  if (s_rtsp_running.exchange(false, std::memory_order_acq_rel)) {
+    pareto_ap2_stop_rtsp();
+  }
+  s_task = nullptr;
+  vTaskDelete(nullptr);
+}
+
+static void on_wifi_up(void*, esp_event_base_t, int32_t, void*) {
+  s_wifi_up.store(true, std::memory_order_release);
+  wake_task();
+}
+
+static void on_wifi_down(void*, esp_event_base_t, int32_t, void*) {
+  s_wifi_up.store(false, std::memory_order_release);
+  s_mdns_published.store(false, std::memory_order_release);
+  wake_task();
+}
+
+}  // namespace
+
+bool airplayStart(geelen::AudioEngine* engine, ConfigManager* cfg) {
+  if (!engine || !cfg) return false;
+  if (s_running.load(std::memory_order_acquire)) return true;
+
+  s_engine = engine;
+  s_cfg = cfg;
+  if (!arbitrator().isActive()) {
+    s_engine->setPrefillConfig(airplayPrefillMs(), kAirplayLowWaterMs);
+    s_enabled.store(true, std::memory_order_release);
+  } else {
+    const bool mix_ap = !s_cfg || s_cfg->getArbMixAirPlay();
+    s_enabled.store(arbitrator().isEnabled() && mix_ap, std::memory_order_release);
+  }
+
+  if (!s_wake_sem) s_wake_sem = xSemaphoreCreateBinary();
+  if (!s_wake_sem) return false;
+  if (!s_src_pcm) {
+    s_src_pcm = (int16_t*)heap_caps_malloc(kResampSrcMax * 2 * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+  if (!s_out_pcm) {
+    s_out_pcm = (int16_t*)heap_caps_malloc(kBlockFrames * 2 * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+  if (!s_src_pcm || !s_out_pcm) return false;
+
+  pareto_ap2_callbacks_t cb{};
+  cb.get_device_name = &cb_get_device_name;
+  cb.get_hostname = &cb_get_hostname;
+  cb.get_volume_db = &cb_get_volume_db;
+  cb.set_volume_db = &cb_set_volume_db;
+  cb.on_activity = &cb_on_activity;
+  cb.on_playback_event = &cb_on_playback_event;
+  cb.on_flush = &cb_on_flush;
+  cb.on_source_rate = &cb_on_source_rate;
+  cb.get_pipeline_us = &cb_get_pipeline_us;
+  cb.get_hardware_latency_us = &cb_get_hardware_latency_us;
+  pareto_ap2_set_callbacks(&cb);
+
+  reset_resampler();
+  s_session_active.store(false, std::memory_order_release);
+  s_ap_playing.store(false, std::memory_order_release);
+  s_abort_pending.store(false, std::memory_order_release);
+  s_running.store(true, std::memory_order_release);
+
+  eventRegister(EV_WIFI_UP, &on_wifi_up, nullptr);
+  eventRegister(EV_WIFI_DOWN, &on_wifi_down, nullptr);
+  eventRegister(EV_WIFI_AP_FALLBACK, &on_wifi_down, nullptr);
+
+  esp_netif_ip_info_t ip_info{};
+  esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  if (netif && esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0) {
+    s_wifi_up.store(true, std::memory_order_release);
+  }
+
+  // Pinned to Core 1 at priority 9 (AUDIO_PLAYBACK_TASK_PRIORITY: above receivers 5..8, below audio_task 20).
+  if (xTaskCreatePinnedToCore(airplay_task, "airplay", 8192, nullptr, 9, &s_task, 1) != pdPASS) {
+    ESP_LOGE(TAG, "failed to create airplay2 task");
+    s_running.store(false, std::memory_order_release);
+    return false;
+  }
+
+  ESP_LOGI(TAG, "AirPlay 2 receiver armed (enabled=%d, Core 1 prio 9, stack 8192 B DRAM)",
+           (int)s_enabled.load(std::memory_order_relaxed));
+  return true;
+}
+
+void airplayStop() {
+  s_running.store(false, std::memory_order_release);
+  wake_task();
+}
+
+bool airplayIsRunning() {
+  return s_running.load(std::memory_order_acquire);
+}
+
+void airplaySetEnabled(bool enabled) {
+  s_enabled.store(enabled, std::memory_order_release);
+  if (!enabled) {
+    s_ap_playing.store(false, std::memory_order_release);
+    s_session_active.store(false, std::memory_order_release);
+    s_ap_vol_inited.store(false, std::memory_order_release);
+    s_abort_pending.store(true, std::memory_order_release);
+  }
+  wake_task();
+}
+
+void airplayStopSession() {
+  s_ap_playing.store(false, std::memory_order_release);
+  s_session_active.store(false, std::memory_order_release);
+  s_ap_vol_inited.store(false, std::memory_order_release);
+  s_abort_pending.store(true, std::memory_order_release);
+  wake_task();
+}
+
+void airplaySetRemoteVolumePct(uint8_t pct) {
+  if (pct > 100) pct = 100;
+  pareto_ap2_set_volume_db(pct_to_ap2_db(pct, pct == 0));
+}
+
+}  // namespace geelen_idf
+
+#elif HAL_HAS_AIRPLAY
+
+#include "audio_engine.h"
+#include "hal/dac.h"
+#include "idf_audio_arbitrator.h"
+#include "idf_config_manager.h"
+#include "idf_events.h"
+#include "idf_identity.h"
+#include "idf_led.h"
+#include "idf_mdns.h"
+#include "idf_voice_feedback.h"
+#include "idf_volume.h"
 
 #include "raop.h"
 
+#include "esp_heap_caps.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"

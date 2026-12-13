@@ -36,6 +36,7 @@ void cspot_set_enabled(struct cspot_s* ctx, bool enabled);
 void cspot_set_mdns_enabled(struct cspot_s* ctx, bool enabled);
 void cspot_stop_session(struct cspot_s* ctx);
 void cspot_set_device_name(struct cspot_s* ctx, const char* name);
+void cspot_set_volume(struct cspot_s* ctx, int vol16);
 
 esp_err_t cspot_handle_http_get(httpd_req_t* request);
 esp_err_t cspot_handle_http_post(httpd_req_t* request);

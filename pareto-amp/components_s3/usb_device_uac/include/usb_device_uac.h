@@ -56,6 +56,12 @@ void uac_device_set_identity(const char *product_name, const char *serial_num);
  */
 void uac_device_set_feedback_ppm(int32_t ppm);
 
+/**
+ * @brief Send a 16-bit USB HID Consumer Control usage report (0 to release).
+ * @return true if report queued, false if HID endpoint is not ready.
+ */
+bool uac_device_hid_consumer_report(uint16_t usage_code);
+
 #ifdef __cplusplus
 }
 #endif

@@ -133,7 +133,7 @@ input[readonly]{opacity:.7}
     <input id="snap" name="snap" maxlength="63" placeholder="192.168.0.152" />
     <label class="swrow" id="usb_asw_row">
       <span class="sw"><input type="checkbox" id="usb_asw" checked /><i></i></span>
-      <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 1, DLNA, or Spotify plays</span>
+      <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays</span>
     </label>
     <div id="err" class="err"></div>
     <button id="save" type="submit">Validate &amp; save</button>

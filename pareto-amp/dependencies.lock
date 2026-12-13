@@ -9,6 +9,26 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 1.4.1
+  espressif/esp_audio_codec:
+    component_hash: 97643cfbc71e68b2bbf6aeaf91d1a5e385ece2accf94660710584c985dd3e1fc
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.7.0
+  espressif/libsodium:
+    component_hash: d4066b373fc6d4c5196db42aeea7faef4ac7f3080af96c2b74e2476c08b78dc1
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.22~1
   espressif/tinyusb:
     component_hash: a40b7f67df6ac254a4afd96c6401cc56f2059ae747d6d7e66b568bca53ad0edc
     dependencies:
@@ -31,8 +51,10 @@ dependencies:
     version: 5.5.2
 direct_dependencies:
 - espressif/cmake_utilities
+- espressif/esp_audio_codec
+- espressif/libsodium
 - espressif/tinyusb
 - idf
-manifest_hash: f1f216dce06f1651abbaba565a892eb52d07330c767f799577f45d9744bb32c4
+manifest_hash: 7286d88ed906255a8e69496370f9327046c47a3f4437e19796833d28f1851e06
 target: esp32s3
 version: 2.0.0

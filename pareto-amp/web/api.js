@@ -109,6 +109,18 @@ export const api = {
     }
   },
 
+  async setProtocolVolume(protocol, volume, muted) {
+    return await j("POST", "/api/volume/protocol", {
+      protocol,
+      volume: Math.round(volume),
+      muted: !!muted,
+    });
+  },
+
+  async setVolumeSettings(patch) {
+    return await j("POST", "/api/volume/settings", patch);
+  },
+
   async setMode(mode) {
     try {
       return await j("POST", "/api/mode", { mode });
@@ -141,6 +153,10 @@ export const api = {
 
   async setUsbAutoSwitch(enabled) {
     return await j("POST", "/api/autoswitch", { usb_auto_switch: !!enabled });
+  },
+
+  async setMixer(mixer) {
+    return await j("POST", "/api/autoswitch", { mixer });
   },
 
   async setVoiceFeedback(enabled) {

@@ -14,6 +14,7 @@
 #include "idf_led.h"
 #include "idf_mdns.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
 
 #include "esp_log.h"
 
@@ -58,14 +59,16 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
         ok = false;
         break;
       }
+      const bool new_session = !s_session_active.exchange(true, std::memory_order_acq_rel);
       s_paused.store(false, std::memory_order_release);
       s_track_started_seen.store(false, std::memory_order_release);
-      s_session_active.store(true, std::memory_order_release);
       if (s_engine && !arbitrator().isActive()) {
         s_engine->setPrefillConfig(kSpotifyPrefillMs, kSpotifyLowWaterMs);
         if (!voiceFeedbackActive()) s_engine->flush();
       }
-      ESP_LOGI(TAG, "CSPOT_START (44100 Hz, prefill=%ums)", (unsigned)kSpotifyPrefillMs);
+      volumeOnProtocolSessionStart(VolProto::Spotify, new_session);
+      ESP_LOGI(TAG, "CSPOT_START (44100 Hz, prefill=%ums, new=%d)",
+               (unsigned)kSpotifyPrefillMs, (int)new_session);
       break;
     }
 
@@ -132,16 +135,8 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
       if (vol16 < 0) vol16 = 0;
       if (vol16 > 65535) vol16 = 65535;
       uint8_t pct = (uint8_t)((vol16 * 100 + 32767) / 65535);
-      if (s_engine && (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify))) {
-        s_engine->setMuted(pct == 0);
-        if (geelen_hal::dacHasHwVolume()) {
-          s_engine->setVolumeLR(100, 100);
-          geelen_hal::dacSetVolume(pct);
-        } else {
-          s_engine->setVolume(pct);
-        }
-        ledShowVolume(pct, pct == 0);
-      }
+      const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify));
+      volumeOnProtocolRemote(VolProto::Spotify, pct, pct == 0, is_active);
       ESP_LOGI(TAG, "CSPOT_VOLUME: %d -> %u%%", vol16, (unsigned)pct);
       break;
     }
@@ -309,6 +304,13 @@ void spotifyStopSession() {
   s_session_active.store(false, std::memory_order_release);
   s_paused.store(false, std::memory_order_release);
   if (s_cspot) cspot_stop_session(s_cspot);
+}
+
+void spotifySetRemoteVolumePct(uint8_t pct) {
+  if (!s_cspot) return;
+  if (pct > 100) pct = 100;
+  const int vol16 = (int)(((uint32_t)pct * 65535U + 50U) / 100U);
+  cspot_set_volume(s_cspot, vol16);
 }
 
 bool spotifyRegisterHttpHandlers(httpd_handle_t server) {

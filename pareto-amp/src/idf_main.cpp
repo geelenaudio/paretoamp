@@ -13,6 +13,7 @@
 #include "driver/i2s_std.h"
 #include "driver/gpio.h"
 #include "cJSON.h"
+#include <atomic>
 #include <cmath>
 
 #include "audio_engine.h"
@@ -38,6 +39,7 @@
 #include "idf_mode_manager.h"
 #include "idf_led.h"
 #include "idf_encoder.h"
+#include "idf_volume.h"
 #include "idf_identity.h"
 #include "idf_mdns.h"
 #include "hal/hal_board.h"
@@ -66,8 +68,13 @@ static geelen_idf::A2dpSink g_a2dp;
 // picks up the freshly-saved config on its next iteration (< ~1 s).
 // Declared weak on the caller side (idf_http_server.cpp) so that side stays
 // decoupled from Snapclient.
-void on_snapcast_config_changed() {
-  g_snap.disconnect();
+static std::atomic<bool> g_snap_cfg_dirty{false};
+static std::atomic<bool> g_snap_resume_pending{false};
+
+extern "C" void on_snapcast_config_changed() {
+  g_snap_cfg_dirty.store(true, std::memory_order_release);
+  g_snap.requestDisconnect();
+  geelen_idf::stateStreamMarkDirty();
 }
 
 // Hook invoked by the HTTP server after POST /api/mode persists a new
@@ -87,27 +94,7 @@ namespace geelen_idf { void scheduleRestart(unsigned delay_ms); }
 // also called from app_main at boot so the engine starts with the saved
 // values rather than its 100/100 constructor default.
 static void apply_volume_from_cfg() {
-  const bool muted = g_cfg.isMuted();
-  const int live = geelen_idf::a2dpLiveVolumePct();
-  const uint8_t pct = live >= 0 ? (uint8_t)live
-                                : (g_cfg.getVolumeL() > g_cfg.getVolumeR() ? g_cfg.getVolumeL()
-                                                                          : g_cfg.getVolumeR());
-  if (geelen_hal::dacHasHwVolume()) {
-    // Louder: TAS 0x4C is the fader. Engine stays at unity so PCM is not
-    // faded twice. Mute is TAS 0xFF plus engine mute.
-    g_engine.setVolumeLR(100, 100);
-    g_engine.setMuted(muted);
-    geelen_hal::dacSetVolume(muted ? 0 : pct);
-  } else {
-    g_engine.setVolumeLR(g_cfg.getVolumeL(), g_cfg.getVolumeR());
-    g_engine.setMuted(muted);
-    geelen_hal::dacSetVolume(100);
-  }
-  geelen_idf::a2dpNotifyLocalVolume();
-  geelen_idf::ledShowVolume(pct, muted);
-  ESP_LOGI("geelen", "volume L=%u R=%u muted=%d pct=%u hw_vol=%d live=%d",
-           (unsigned)g_cfg.getVolumeL(), (unsigned)g_cfg.getVolumeR(),
-           (int)muted, (unsigned)pct, (int)geelen_hal::dacHasHwVolume(), live);
+  geelen_idf::volumeOnMasterChanged();
 }
 static void apply_channels_from_cfg() {
   g_engine.setChannels(
@@ -129,16 +116,7 @@ extern "C" void on_audio_stats_log_changed() {
   g_engine.setStatsLogEnabled(g_cfg.getAudioStatsLogEnabled());
 }
 extern "C" void on_encoder_volume_live(uint8_t pct, bool muted) {
-  if (geelen_hal::dacHasHwVolume()) {
-    g_engine.setVolumeLR(100, 100);
-    g_engine.setMuted(muted);
-    geelen_hal::dacSetVolume(muted ? 0 : pct);
-  } else {
-    g_engine.setVolumeLR(pct, pct);
-    g_engine.setMuted(muted);
-  }
-  geelen_idf::ledShowVolume(pct, muted);
-  geelen_idf::a2dpNotifyLocalVolume();
+  geelen_idf::volumeOnEncoderLive(pct, muted);
 }
 
 /** Called from `idf_api.cpp` appendSystemMetrics — forwards to `g_engine`. */
@@ -393,6 +371,7 @@ static void configure_uart_log_levels() {
   esp_log_level_set("raop-util", ESP_LOG_INFO);
   esp_log_level_set("raop-alac", ESP_LOG_INFO);
   esp_log_level_set("airplay", ESP_LOG_INFO);
+  esp_log_level_set("audio_v2", ESP_LOG_NONE);
 }
 
 // PSRAM-backed cJSON allocators. Every /api/* JSON handler builds a cJSON
@@ -492,6 +471,7 @@ extern "C" void app_main(void) {
   g_engine.setStatsLogEnabled(g_cfg.getAudioStatsLogEnabled());
   // Apply the saved audio state to the engine before the amp goes live so
   // the very first buffer played respects the user's persisted settings.
+  geelen_idf::volumeInit(&g_engine, &g_cfg);
   apply_volume_from_cfg();
   apply_channels_from_cfg();
   apply_eq_from_cfg();
@@ -523,13 +503,16 @@ extern "C" void app_main(void) {
 #if HAL_HAS_AIRPLAY || HAL_HAS_SPOTIFY
   const bool usb_autoswitch =
       HAL_HAS_USB_AUDIO && (src == geelen_idf::AudioSource::Usb) && g_cfg.getUsbAutoSwitchEnabled();
+  const bool arb_mode = (src == geelen_idf::AudioSource::Network) || usb_autoswitch;
   const bool auto_dlna =
-      ((src == geelen_idf::AudioSource::Network) && g_cfg.getAutoSwitchEnabled()) || usb_autoswitch;
+      (((src == geelen_idf::AudioSource::Network) && g_cfg.getAutoSwitchEnabled()) || usb_autoswitch) &&
+      g_cfg.getArbMixDlna();
 #else
   const bool usb_autoswitch = false;
+  const bool arb_mode = false;
   const bool auto_dlna = false;
 #endif
-  if ((g_cfg.getDlnaEnabled() || auto_dlna) &&
+  if (((!arb_mode && g_cfg.getDlnaEnabled()) || auto_dlna) &&
       src != geelen_idf::AudioSource::TestTone) {
     geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
   }
@@ -609,13 +592,28 @@ extern "C" void app_main(void) {
     if (def_owner == geelen_idf::ArbOwner::Snapclient) {
       arb_hooks.stop_snapclient = []() { g_snap.requestDisconnect(); };
     }
+    arb_hooks.on_snapclient_resumed = []() {
+      g_snap_resume_pending.store(true, std::memory_order_release);
+      if (geelen_idf::snapclientIsConnected()) {
+        geelen_idf::snapclientRequestPresencePost(true);
+      }
+    };
     arb_hooks.stop_airplay_session = &geelen_idf::airplayStopSession;
     arb_hooks.set_airplay_enabled = &geelen_idf::airplaySetEnabled;
     arb_hooks.stop_dlna_playback = &geelen_idf::dlna::stopPlayback;
+    arb_hooks.set_dlna_enabled = [](bool en) {
+      if (en) {
+        geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
+      } else {
+        geelen_idf::dlna::stopPlayback();
+        geelen_idf::dlna::stop();
+      }
+    };
     arb_hooks.stop_spotify_session = &geelen_idf::spotifyStopSession;
     arb_hooks.set_spotify_enabled = &geelen_idf::spotifySetEnabled;
-    arb_hooks.restore_local_volume = []() { apply_volume_from_cfg(); };
+    arb_hooks.restore_local_volume = []() { geelen_idf::volumeOnOwnerRestored(); };
     geelen_idf::arbitrator().init(&g_engine, &g_cfg, arb_hooks, def_owner);
+    geelen_idf::volumeOnSettingsChanged();
 #if HAL_HAS_AIRPLAY
     if (!geelen_idf::airplayStart(&g_engine, &g_cfg)) {
       ESP_LOGW("geelen", "AirPlay background listener failed to start");
@@ -637,6 +635,7 @@ extern "C" void app_main(void) {
                "one is saved via POST /api/snapcast (or the Snapcast section of the Web UI).");
     }
     g_snap.setEngine(&g_engine);
+    g_snap.setConfig(&g_cfg);
     g_snap.setSilenceArbitration(def_owner == geelen_idf::ArbOwner::Usb);
 
     xTaskCreatePinnedToCore(
@@ -645,6 +644,12 @@ extern "C" void app_main(void) {
           bool was_connected = false;
           int64_t last_disconnect_ms = 0;
           while (true) {
+            if (g_snap_cfg_dirty.exchange(false, std::memory_order_acq_rel)) {
+              g_snap.disconnect();
+              was_connected = false;
+              last_disconnect_ms = 0;
+              geelen_idf::stateStreamMarkDirty();
+            }
             if (geelen_idf::arbitrator().isSnapclientPaused()) {
               if (g_snap.isConnected()) {
                 g_snap.disconnect();
@@ -652,14 +657,20 @@ extern "C" void app_main(void) {
               if (was_connected) {
                 was_connected = false;
                 last_disconnect_ms = esp_timer_get_time() / 1000LL;
+                geelen_idf::stateStreamMarkDirty();
               }
               vTaskDelay(pdMS_TO_TICKS(100));
               continue;
+            }
+            const bool resumed = g_snap_resume_pending.exchange(false, std::memory_order_acq_rel);
+            if (resumed) {
+              last_disconnect_ms = 0;
             }
             if (!g_snap.isConnected()) {
               if (was_connected) {
                 was_connected = false;
                 last_disconnect_ms = esp_timer_get_time() / 1000LL;
+                geelen_idf::stateStreamMarkDirty();
               }
               if (last_disconnect_ms != 0) {
                 const int64_t now_ms = esp_timer_get_time() / 1000LL;
@@ -683,6 +694,8 @@ extern "C" void app_main(void) {
                 continue;
               }
               was_connected = true;
+              geelen_idf::stateStreamMarkDirty();
+              geelen_idf::snapclientRequestPresencePost(false);
             }
             g_snap.tick();
           }
@@ -702,7 +715,11 @@ extern "C" void app_main(void) {
   } else if (usb_autoswitch) {
     start_arb_and_snap(geelen_idf::ArbOwner::Usb);
   } else if (src == geelen_idf::AudioSource::AirPlay) {
+#if CONFIG_IDF_TARGET_ESP32S3
+    ESP_LOGI("geelen", "AirPlay 2 mode starting");
+#else
     ESP_LOGI("geelen", "AirPlay 1 (RAOP) mode starting");
+#endif
     if (!geelen_idf::airplayStart(&g_engine, &g_cfg)) {
       ESP_LOGW("geelen", "AirPlay failed to start");
     }

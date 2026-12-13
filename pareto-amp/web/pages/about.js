@@ -94,7 +94,7 @@ function IdentityEditor({ api, toast, ident, supportsBt, onSaved }) {
         setPinOrig(pin);
       }
       if (res.reboot) {
-        toast && toast("Saved — rebooting to apply MAC", "ok", 5000);
+        toast && toast("Saved — rebooting to apply device identity", "ok", 5000);
       } else {
         toast && toast("Identity saved", "ok");
         onSaved && onSaved(res);

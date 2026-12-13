@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <math.h>
 #include <string.h>
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
@@ -232,7 +233,7 @@ static bool tud_audio_feature_unit_get_request(uint8_t rhport, audio_control_req
         if (request->bRequest == AUDIO_CS_REQ_RANGE) {
             audio_control_range_2_n_t(1) range_vol = {
                 .wNumSubRanges = tu_htole16(1),
-                .subrange[0] = { .bMin = tu_htole16(-VOLUME_CTRL_50_DB), tu_htole16(VOLUME_CTRL_0_DB), tu_htole16(256) }
+                .subrange[0] = { .bMin = tu_htole16(-VOLUME_CTRL_50_DB), tu_htole16(VOLUME_CTRL_0_DB), tu_htole16(32) }
             };
             TU_LOG1("Get channel %u volume range (%d, %d, %u) dB\r\n", request->bChannelNumber,
                     range_vol.subrange[0].bMin / 256, range_vol.subrange[0].bMax / 256, range_vol.subrange[0].bRes / 256);
@@ -270,9 +271,20 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
     } else if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_2_t));
         s_uac_device->volume[request->bChannelNumber] = ((audio_control_cur_2_t const *)buf)->bCur;
-        int volume_db = s_uac_device->volume[request->bChannelNumber] / 256; // Convert to dB
-        int volume = (volume_db + 50) * 2; // Map to range 0 to 100
-        TU_LOG1("Set speaker channel %d volume: %d dB (%d)\r\n", request->bChannelNumber, volume_db, volume);
+        // Windows AudioSes maps 0..100% perceptually over [-50 dB, 0 dB] (e.g. 50% -> -10 dB).
+        // Invert that curve so host percentage and ESP/panel percentage track linearly.
+        float db_f = (float)s_uac_device->volume[request->bChannelNumber] / 256.0f;
+        int volume = 0;
+        if (db_f >= 0.0f) {
+            volume = 100;
+        } else if (db_f > -50.0f) {
+            const float floor_s = 0.03727594f; // 10^(-50 / 35)
+            float p = 100.0f * (powf(10.0f, db_f / 35.0f) - floor_s) / (1.0f - floor_s);
+            volume = (int)(p + 0.5f);
+            if (volume < 1) volume = 1;
+            if (volume > 100) volume = 100;
+        }
+        TU_LOG1("Set speaker channel %d volume: %.2f dB (%d%%)\r\n", request->bChannelNumber, db_f, volume);
         if (s_uac_device->user_cfg.set_volume_cb) {
             s_uac_device->user_cfg.set_volume_cb(volume, s_uac_device->user_cfg.cb_ctx);
         }
@@ -596,4 +608,17 @@ esp_err_t uac_device_init(uac_device_config_t *config)
 
     ESP_LOGI(TAG, "UAC Device Start, Version: %d.%d.%d", USB_DEVICE_UAC_VER_MAJOR, USB_DEVICE_UAC_VER_MINOR, USB_DEVICE_UAC_VER_PATCH);
     return ESP_OK;
+}
+
+bool uac_device_hid_consumer_report(uint16_t usage_code)
+{
+#if CFG_TUD_HID
+    if (!tud_mounted() || !tud_hid_ready()) {
+        return false;
+    }
+    return tud_hid_report(0, &usage_code, sizeof(usage_code));
+#else
+    (void) usage_code;
+    return false;
+#endif
 }

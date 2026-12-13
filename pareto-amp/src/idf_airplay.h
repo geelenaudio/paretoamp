@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include "sdkconfig.h"
 
 #if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32
@@ -30,12 +31,14 @@ void airplayStop();
 bool airplayIsRunning();
 void airplaySetEnabled(bool enabled);
 void airplayStopSession();
+void airplaySetRemoteVolumePct(uint8_t pct);
 #else
 inline bool airplayStart(geelen::AudioEngine*, ConfigManager*) { return false; }
 inline void airplayStop() {}
 inline bool airplayIsRunning() { return false; }
 inline void airplaySetEnabled(bool) {}
 inline void airplayStopSession() {}
+inline void airplaySetRemoteVolumePct(uint8_t) {}
 #endif
 
 }  // namespace geelen_idf

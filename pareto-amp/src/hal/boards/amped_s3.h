@@ -45,9 +45,9 @@
 // Native USB PHY (GPIO 19/20). UAC gadget is Amped-S3 / Louder-S3 only.
 #define HAL_HAS_USB_AUDIO 1
 
-// ---- WS2812B (disabled — S3-N16R8 board has no RGB LED) -----------------
-#define HAL_HAS_WS2812  0
-#define HAL_PIN_WS2812  GPIO_NUM_9
+// ---- WS2812B (onboard ESP32-S3-N16R8 RGB LED on GPIO 48) -----------------
+#define HAL_HAS_WS2812  1
+#define HAL_PIN_WS2812  GPIO_NUM_48
 #ifndef HAL_WS2812_COUNT
 #define HAL_WS2812_COUNT 1
 #endif

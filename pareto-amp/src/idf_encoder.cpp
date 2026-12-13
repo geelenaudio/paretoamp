@@ -14,6 +14,7 @@
 #include "idf_a2dp_sink.h"
 #include "idf_config_manager.h"
 #include "idf_led.h"
+#include "idf_volume.h"
 
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
@@ -40,6 +41,7 @@ constexpr int64_t kPairHoldUs = 1000000;
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
 constexpr uint64_t kPollUs = 2000;
 constexpr int kDetentVolumeStepPct = 3;
+constexpr int kUsbSoftwareDetentStepPct = 2;
 
 // 4 Gray-code edges per mechanical detent (PEC11R 24 PPR).
 constexpr int8_t kQuadTable[16] = {
@@ -70,9 +72,7 @@ uint8_t ganged_pct_from_cfg() {
 
 void persist_now(uint8_t pct, bool muted) {
   if (!s_cfg) return;
-  s_cfg->setVolume(pct);
-  s_cfg->setMuted(muted);
-  on_volume_changed();
+  volumeCommitMasterGanged(pct, muted);
 }
 
 void encoder_task(void*) {
@@ -109,7 +109,17 @@ void encoder_task(void*) {
         detents--;
       }
       if (detents != 0) {
-        int v = (int)live_pct + (int)detents * kDetentVolumeStepPct;
+        const bool usb_sw = (s_cfg &&
+                             s_cfg->getVolumeMode() == VolumeMode::Software &&
+                             volumeActiveProto() == VolProto::Usb);
+        int v = 0;
+        if (usb_sw) {
+          // Match Windows' native 2% HID volume step and align onto even steps.
+          const int aligned = (detents > 0) ? ((int)live_pct & ~1) : (((int)live_pct + 1) & ~1);
+          v = aligned + (int)detents * kUsbSoftwareDetentStepPct;
+        } else {
+          v = (int)live_pct + (int)detents * kDetentVolumeStepPct;
+        }
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         live_pct = (uint8_t)v;

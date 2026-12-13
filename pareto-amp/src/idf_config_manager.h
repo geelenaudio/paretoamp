@@ -81,6 +81,7 @@ enum class AudioSource : uint8_t {
 
 enum class HeadroomMode : uint8_t { Auto = 0, Manual = 1 };
 enum class StereoMode : uint8_t { Stereo = 0, Mono = 1 };
+enum class VolumeMode : uint8_t { Software = 0, Hardware = 1 };
 /** Louder TAS only. Amped is always Ganged (one software cascade; Core 1
  *  budget — do not add a second curve, see docs/eq.md). */
 enum class EqChannelMode : uint8_t { Ganged = 0, Split = 1 };
@@ -91,6 +92,34 @@ enum class EqChannelMode : uint8_t { Ganged = 0, Split = 1 };
 // the modem-sleep policy at the cost of a few ms of extra latency on
 // inbound packets — fine for the SPA but undesirable for Snapcast / DLNA.
 enum class WifiPsMode : uint8_t { None = 0, MinModem = 1, MaxModem = 2 };
+
+enum class LedColorMode : uint8_t {
+  Off = 0,
+  Solid = 1,
+  Protocol = 2,
+  Rainbow = 3,
+};
+
+enum class LedPattern : uint8_t {
+  Static = 0,
+  Breathing = 1,
+};
+
+enum class LedProtoSlot : uint8_t {
+  Spotify = 0,
+  AirPlay = 1,
+  Dlna = 2,
+  Snapclient = 3,
+  Usb = 4,
+  Muted = 5,
+  kCount = 6,
+};
+
+struct LedRgb {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+};
 
 /** Wire format matches `geelen::EqBand` (16 bytes). */
 using ParametricBand = geelen::EqBand;
@@ -108,18 +137,26 @@ struct Config {
   uint8_t vol_l;
   uint8_t vol_r;
   bool muted;
+  VolumeMode volume_mode;
+  int8_t init_vol_snap;      // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_airplay;   // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_spotify;   // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_dlna;      // -1 = inherit master, 0..100 = fixed initial %
+  uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = no-track disconnect s
   StereoMode stereo_mode;
   bool ch_l_on;
   bool ch_r_on;
 
-  // WS2812 user colour. Brightness 0 = off. `led_user` is false until the
-  // first POST /api/led so boot status animations can finish, then the LED
-  // stays dark unless the user picked a colour.
+  // WS2812 user colour & LED steering. Brightness 0 = off. `led_user` stays
+  // false until the first POST /api/led so boot animations finish cleanly.
   uint8_t led_r;
   uint8_t led_g;
   uint8_t led_b;
   uint8_t led_bri;
   bool led_user;
+  LedColorMode led_color_mode;
+  LedPattern led_pattern;
+  LedRgb led_proto_colors[static_cast<size_t>(LedProtoSlot::kCount)];
 
   // Single-layer PEQ. Storage is `PARAMETRIC_BANDS` (=15); the runtime cap
   // (`HAL_EQ_MAX_BANDS_ACTIVE`) is 10 on Amped and 15 on Louder. `eq_active_bands`
@@ -139,6 +176,10 @@ struct Config {
   bool dlna_on;
   bool auto_switch_enabled;  // unified Snapcast <-> AirPlay/DLNA/Spotify auto-switch (S3)
   bool usb_auto_switch;      // USB soundcard as main source + Snap/AirPlay/DLNA/Spotify auto-switch (S3)
+  bool arb_mix_airplay;      // AudioArbitrator mixer allows AirPlay 2
+  bool arb_mix_dlna;         // AudioArbitrator mixer allows DLNA
+  bool arb_mix_spotify;      // AudioArbitrator mixer allows Spotify Connect
+  bool arb_mix_snap;         // AudioArbitrator mixer allows Snapclient (when USB default)
   bool voice_feedback;  // spoken SPIFFS prompts (mode / Wi‑Fi / BT)
   bool audio_stats_log; // periodic 1 s [Audio] buf/underrun/dma_wait telemetry log
   WifiPsMode wifi_ps;   // Phase 5: Wi-Fi power-save selector
@@ -160,6 +201,18 @@ class ConfigManager {
   void setVolume(uint8_t v);
   void setVolumeLR(uint8_t l, uint8_t r);
   void setMuted(bool muted);
+  VolumeMode getVolumeMode() const { return config_.volume_mode; }
+  void setVolumeMode(VolumeMode m);
+  int8_t getInitVolSnap() const { return config_.init_vol_snap; }
+  void setInitVolSnap(int8_t v);
+  int8_t getInitVolAirPlay() const { return config_.init_vol_airplay; }
+  void setInitVolAirPlay(int8_t v);
+  int8_t getInitVolSpotify() const { return config_.init_vol_spotify; }
+  void setInitVolSpotify(int8_t v);
+  int8_t getInitVolDlna() const { return config_.init_vol_dlna; }
+  void setInitVolDlna(int8_t v);
+  uint16_t getAirplayIdleSec() const { return config_.airplay_idle_sec; }
+  void setAirplayIdleSec(uint16_t s);
 
   // ---- Channels ---------------------------------------------------------
   StereoMode getStereoMode() const { return config_.stereo_mode; }
@@ -173,7 +226,15 @@ class ConfigManager {
   uint8_t getLedB() const { return config_.led_b; }
   uint8_t getLedBrightness() const { return config_.led_bri; }
   bool getLedUser() const { return config_.led_user; }
+  LedColorMode getLedColorMode() const { return config_.led_color_mode; }
+  LedPattern getLedPattern() const { return config_.led_pattern; }
+  LedRgb getLedProtoColor(LedProtoSlot slot) const;
+  static LedRgb defaultLedProtoColor(LedProtoSlot slot);
   void setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
+  void setLedSteering(LedColorMode mode, LedPattern pattern,
+                      uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
+  void setLedProtoColor(LedProtoSlot slot, LedRgb rgb);
+  void resetLedProtoColors();
 
   // ---- Preset (legacy) --------------------------------------------------
   uint8_t getPresetId() const { return config_.preset_id; }
@@ -251,6 +312,15 @@ class ConfigManager {
 
   bool getUsbAutoSwitchEnabled() const { return config_.usb_auto_switch; }
   void setUsbAutoSwitchEnabled(bool on);
+
+  bool getArbMixAirPlay() const { return config_.arb_mix_airplay; }
+  void setArbMixAirPlay(bool on);
+  bool getArbMixDlna() const { return config_.arb_mix_dlna; }
+  void setArbMixDlna(bool on);
+  bool getArbMixSpotify() const { return config_.arb_mix_spotify; }
+  void setArbMixSpotify(bool on);
+  bool getArbMixSnap() const { return config_.arb_mix_snap; }
+  void setArbMixSnap(bool on);
 
   bool getVoiceFeedbackEnabled() const { return config_.voice_feedback; }
   void setVoiceFeedbackEnabled(bool on);

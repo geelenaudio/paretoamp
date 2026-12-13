@@ -27,6 +27,7 @@
 #include "idf_identity.h"
 #include "idf_mp3_streamer.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
 #include "audio_engine.h"
 
 #include "freertos/FreeRTOS.h"
@@ -66,6 +67,7 @@ TaskHandle_t s_ssdp_task = nullptr;
 bool s_running = false;
 bool s_uris_registered = false;
 int s_ssdp_sock = -1;
+std::atomic<bool> s_dlna_explicit_vol{false};
 
 // ============================ [UUID] ================================
 
@@ -290,6 +292,8 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
       ESP_LOGW(TAG, "DLNA Play rejected (auto-switch disabled)");
       return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "auto-switch disabled");
     }
+    const bool apply_init = !s_dlna_explicit_vol.load(std::memory_order_acquire);
+    volumeOnProtocolSessionStart(VolProto::DLNA, apply_init);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (s_current_uri[0]) {
       s_state = TransportState::Playing;
@@ -312,6 +316,7 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = TransportState::Stopped;
     mp3::streamer()->stop();
     xSemaphoreGive(s_mutex);
+    s_dlna_explicit_vol.store(false, std::memory_order_release);
     if (arbitrator().isActive()) {
       arbitrator().releaseOwnership(ArbOwner::DLNA);
     }
@@ -405,7 +410,10 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
   char tmp[256];
 
   if (strcmp(action, "GetVolume") == 0) {
-    uint8_t vol = s_cfg ? s_cfg->getVolume() : 100;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    uint8_t vol = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                      ? volumeGetProtoPct(VolProto::DLNA)
+                      : volumeResolveInitialPct(VolProto::DLNA);
     snprintf(tmp, sizeof(tmp),
              "<CurrentVolume>%u</CurrentVolume>", (unsigned)vol);
     return send_soap_response(req, RC_URN, "GetVolume", tmp);
@@ -417,15 +425,17 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     int vv = atoi(v);
     if (vv < 0) vv = 0;
     if (vv > 100) vv = 100;
-    if (s_cfg) {
-      s_cfg->setVolume((uint8_t)vv);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, (uint8_t)vv, volumeGetProtoMuted(VolProto::DLNA), active);
     return send_soap_response(req, RC_URN, "SetVolume", "");
   }
 
   if (strcmp(action, "GetMute") == 0) {
-    bool m = s_cfg ? s_cfg->isMuted() : false;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    bool m = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                 ? volumeGetProtoMuted(VolProto::DLNA)
+                 : false;
     snprintf(tmp, sizeof(tmp),
              "<CurrentMute>%u</CurrentMute>", m ? 1u : 0u);
     return send_soap_response(req, RC_URN, "GetMute", tmp);
@@ -435,10 +445,9 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     char v[8] = {0};
     extract_arg(body, blen, "DesiredMute", v, sizeof(v));
     bool m = (v[0] == '1' || v[0] == 't' || v[0] == 'T');
-    if (s_cfg) {
-      s_cfg->setMuted(m);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, volumeGetProtoPct(VolProto::DLNA), m, active);
     return send_soap_response(req, RC_URN, "SetMute", "");
   }
 
@@ -1030,6 +1039,7 @@ static void dlna_on_stream_ended() {
     }
     xSemaphoreGive(s_mutex);
   }
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
   if (arbitrator().isActive()) {
     arbitrator().releaseOwnership(ArbOwner::DLNA);
   }

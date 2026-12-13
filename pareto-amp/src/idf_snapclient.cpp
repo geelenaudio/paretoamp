@@ -14,12 +14,17 @@
 #include "idf_voice_feedback.h"
 #include "idf_identity.h"
 #include "idf_config_manager.h"
+#include "idf_volume.h"
 
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "lwip/inet.h"
+#include "lwip/netdb.h"
 #include "lwip/sockets.h"
 #include "lwip/tcp.h"
 
@@ -34,23 +39,328 @@ namespace geelen_idf {
 
 static const char* TAG = "Snap";
 
+extern "C" void on_snapcast_config_changed() __attribute__((weak));
+
+namespace {
+
+Snapclient* s_snap_inst = nullptr;
+ConfigManager* s_snap_cfg = nullptr;
+
+portMUX_TYPE s_vol_mux = portMUX_INITIALIZER_UNLOCKED;
+uint8_t s_push_pct = 100;
+bool s_push_muted = false;
+uint32_t s_push_seq = 0;
+int64_t s_push_due_us = 0;
+int64_t s_push_guard_until_us = 0;
+// 0 = idle, 1 = post presence after connect, 2 = verify connected via Client.GetStatus then post/reconnect
+std::atomic<uint8_t> s_presence_mode{0};
+TaskHandle_t s_vol_task = nullptr;
+
+void readStaMacStr(char out[18]) {
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+bool resolveHostIPv4(const char* host, uint16_t port, sockaddr_in* out) {
+  if (!host || !host[0] || !out) return false;
+  memset(out, 0, sizeof(*out));
+  out->sin_family = AF_INET;
+  out->sin_port = htons(port);
+  in_addr_t ip = inet_addr(host);
+  if (ip != INADDR_NONE) {
+    out->sin_addr.s_addr = ip;
+    return true;
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* res = nullptr;
+  char port_str[8];
+  snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+  if (getaddrinfo(host, port_str, &hints, &res) == 0 && res) {
+    *out = *reinterpret_cast<sockaddr_in*>(res->ai_addr);
+    freeaddrinfo(res);
+    return true;
+  }
+  if (res) freeaddrinfo(res);
+  return false;
+}
+
+bool sendTcpRequest(const char* host, uint16_t port, const char* data, size_t len,
+                    char* rx_buf, size_t rx_cap, size_t* out_rx_len) {
+  if (out_rx_len) *out_rx_len = 0;
+  sockaddr_in addr{};
+  if (!resolveHostIPv4(host, port, &addr)) return false;
+
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+
+  timeval tv{};
+  tv.tv_sec = 1;
+  tv.tv_usec = 500000;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+  bool ok = false;
+  if (::connect(fd, (sockaddr*)&addr, sizeof(addr)) == 0) {
+    size_t sent_total = 0;
+    while (sent_total < len) {
+      int n = ::send(fd, data + sent_total, len - sent_total, 0);
+      if (n <= 0) break;
+      sent_total += (size_t)n;
+    }
+    if (sent_total == len) {
+      if (rx_buf && rx_cap > 1) {
+        size_t got = 0;
+        while (got + 1 < rx_cap) {
+          int n = ::recv(fd, rx_buf + got, rx_cap - 1 - got, 0);
+          if (n <= 0) break;
+          got += (size_t)n;
+        }
+        rx_buf[got] = '\0';
+        if (out_rx_len) *out_rx_len = got;
+        ok = (got > 0);
+      } else {
+        char rx[256];
+        (void)::recv(fd, rx, sizeof(rx), 0);
+        ok = true;
+      }
+    }
+  }
+  shutdown(fd, SHUT_RDWR);
+  close(fd);
+  return ok;
+}
+
+bool sendHttpJsonRpcPost(const char* host, const char* json, size_t jlen,
+                         char* rx_buf, size_t rx_cap) {
+  char http_req[384];
+  const int hlen = snprintf(
+      http_req, sizeof(http_req),
+      "POST /jsonrpc HTTP/1.1\r\n"
+      "Host: %s:1780\r\n"
+      "Content-Type: application/json\r\n"
+      "Content-Length: %u\r\n"
+      "Connection: close\r\n\r\n%s",
+      host, (unsigned)jlen, json);
+  if (hlen <= 0 || (size_t)hlen >= sizeof(http_req)) return false;
+  return sendTcpRequest(host, 1780, http_req, (size_t)hlen, rx_buf, rx_cap, nullptr);
+}
+
+bool checkClientConnectedOnServer(const char* host) {
+  char mac_str[18];
+  readStaMacStr(mac_str);
+
+  char json[160];
+  const int jlen = snprintf(
+      json, sizeof(json),
+      "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"Client.GetStatus\","
+      "\"params\":{\"id\":\"%s\"}}",
+      mac_str);
+  if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return false;
+
+  char rx[768];
+  if (!sendHttpJsonRpcPost(host, json, (size_t)jlen, rx, sizeof(rx))) {
+    return false;
+  }
+  const char* body = strstr(rx, "\r\n\r\n");
+  body = body ? (body + 4) : rx;
+  cJSON* root = cJSON_Parse(body);
+  if (!root) return false;
+
+  bool is_conn = false;
+  const cJSON* res = cJSON_GetObjectItemCaseSensitive(root, "result");
+  const cJSON* client = res ? cJSON_GetObjectItemCaseSensitive(res, "client") : nullptr;
+  const cJSON* conn = client ? cJSON_GetObjectItemCaseSensitive(client, "connected") : nullptr;
+  if (cJSON_IsBool(conn) && cJSON_IsTrue(conn)) {
+    is_conn = true;
+  }
+  cJSON_Delete(root);
+  return is_conn;
+}
+
+bool pushClientVolumeRpc(const char* host, uint16_t stream_port, uint8_t pct, bool muted,
+                         bool prefer_http, const char* log_prefix) {
+  char mac_str[18];
+  readStaMacStr(mac_str);
+
+  char json[224];
+  const int jlen = snprintf(
+      json, sizeof(json),
+      "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"Client.SetVolume\","
+      "\"params\":{\"id\":\"%s\",\"volume\":{\"muted\":%s,\"percent\":%u}}}",
+      mac_str, muted ? "true" : "false", (unsigned)pct);
+  if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return false;
+
+  const uint16_t ctrl_port = (stream_port < 65535) ? (uint16_t)(stream_port + 1) : 1705;
+  char tcp_msg[232];
+  memcpy(tcp_msg, json, (size_t)jlen);
+  tcp_msg[jlen] = '\r';
+  tcp_msg[jlen + 1] = '\n';
+
+  if (prefer_http) {
+    if (sendHttpJsonRpcPost(host, json, (size_t)jlen, nullptr, 0)) {
+      ESP_LOGI(TAG, "%s HTTP -> %s:1780 pct=%u muted=%d",
+               log_prefix, host, (unsigned)pct, (int)muted);
+      return true;
+    }
+    if (sendTcpRequest(host, ctrl_port, tcp_msg, (size_t)jlen + 2, nullptr, 0, nullptr)) {
+      ESP_LOGI(TAG, "%s TCP -> %s:%u pct=%u muted=%d",
+               log_prefix, host, (unsigned)ctrl_port, (unsigned)pct, (int)muted);
+      return true;
+    }
+  } else {
+    // 1) Try Snapserver raw TCP JSON-RPC port (stream_port + 1, default 1705).
+    if (sendTcpRequest(host, ctrl_port, tcp_msg, (size_t)jlen + 2, nullptr, 0, nullptr)) {
+      ESP_LOGI(TAG, "%s -> %s:%u pct=%u muted=%d",
+               log_prefix, host, (unsigned)ctrl_port, (unsigned)pct, (int)muted);
+      return true;
+    }
+    // 2) Fallback: Snapserver HTTP JSON-RPC endpoint POST :1780/jsonrpc.
+    if (sendHttpJsonRpcPost(host, json, (size_t)jlen, nullptr, 0)) {
+      ESP_LOGI(TAG, "%s HTTP -> %s:1780 pct=%u muted=%d",
+               log_prefix, host, (unsigned)pct, (int)muted);
+      return true;
+    }
+  }
+
+  ESP_LOGW(TAG, "%s failed (%s:%u / :1780)", log_prefix, host, (unsigned)ctrl_port);
+  return false;
+}
+
+void snapVolTask(void*) {
+  uint32_t last_handled_seq = 0;
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (;;) {
+      const uint8_t pres = s_presence_mode.exchange(0, std::memory_order_acq_rel);
+      if (pres != 0 && s_snap_cfg) {
+        char host[SNAPCAST_HOST_MAX] = {0};
+        s_snap_cfg->getSnapcastHost(host, sizeof(host));
+        const uint16_t port = s_snap_cfg->getSnapcastPort();
+        if (host[0] != '\0') {
+          if (pres == 2 && s_snap_inst && s_snap_inst->isConnected() &&
+              !checkClientConnectedOnServer(host)) {
+            ESP_LOGW(TAG, "Presence check: server %s reports client absent/offline; reconnecting", host);
+            if (&on_snapcast_config_changed) on_snapcast_config_changed();
+          } else {
+            if (pres == 1) {
+              // Wait briefly after TCP Hello so initial ServerSettings settles first.
+              vTaskDelay(pdMS_TO_TICKS(150));
+            }
+            const uint8_t cur_pct = volumeGetProtoPct(VolProto::Snapclient);
+            const bool cur_muted = volumeGetProtoMuted(VolProto::Snapclient);
+            (void)pushClientVolumeRpc(host, port, cur_pct, cur_muted, true, "Presence POST");
+          }
+        }
+      }
+
+      int64_t due = 0;
+      uint8_t pct = 100;
+      bool muted = false;
+      uint32_t seq = 0;
+      taskENTER_CRITICAL(&s_vol_mux);
+      due = s_push_due_us;
+      pct = s_push_pct;
+      muted = s_push_muted;
+      seq = s_push_seq;
+      taskEXIT_CRITICAL(&s_vol_mux);
+
+      if (seq != last_handled_seq) {
+        const int64_t now = esp_timer_get_time();
+        if (now < due) {
+          int64_t rem_ms = (due - now + 999) / 1000;
+          if (rem_ms > 90) rem_ms = 90;
+          if (rem_ms < 10) rem_ms = 10;
+          vTaskDelay(pdMS_TO_TICKS((uint32_t)rem_ms));
+          continue;
+        }
+        last_handled_seq = seq;
+
+        if (s_snap_cfg && s_snap_inst && s_snap_inst->isConnected()) {
+          char host[SNAPCAST_HOST_MAX] = {0};
+          s_snap_cfg->getSnapcastHost(host, sizeof(host));
+          const uint16_t port = s_snap_cfg->getSnapcastPort();
+          if (host[0] != '\0') {
+            (void)pushClientVolumeRpc(host, port, pct, muted, false, "Client.SetVolume");
+          }
+        }
+      }
+
+      uint32_t cur_seq = 0;
+      taskENTER_CRITICAL(&s_vol_mux);
+      cur_seq = s_push_seq;
+      taskEXIT_CRITICAL(&s_vol_mux);
+      if (s_presence_mode.load(std::memory_order_acquire) == 0 && cur_seq == last_handled_seq) {
+        break;
+      }
+    }
+  }
+}
+
+void ensureVolTask() {
+  if (!s_vol_task) {
+    // Keep stack in internal DRAM on S3 per FreeRTOS stack rule.
+    xTaskCreatePinnedToCore(snapVolTask, "snap-vol", 4096, nullptr, 4, &s_vol_task, 0);
+  }
+  if (s_vol_task) xTaskNotifyGive(s_vol_task);
+}
+
+}  // namespace
+
+void Snapclient::setEngine(geelen::AudioEngine* eng) {
+  engine_ = eng;
+  s_snap_inst = this;
+}
+
+void Snapclient::setConfig(ConfigManager* cfg) {
+  cfg_ = cfg;
+  s_snap_cfg = cfg;
+}
+
+bool snapclientIsConnected() {
+  return s_snap_inst && s_snap_inst->isConnected();
+}
+
+void snapclientSetRemoteVolumePct(uint8_t pct, bool muted) {
+  if (!s_snap_cfg || !s_snap_inst || !s_snap_inst->isConnected()) return;
+  if (pct > 100) pct = 100;
+  const int64_t now = esp_timer_get_time();
+  taskENTER_CRITICAL(&s_vol_mux);
+  s_push_pct = pct;
+  s_push_muted = muted;
+  s_push_seq++;
+  s_push_due_us = now + 90000;
+  s_push_guard_until_us = now + 500000;
+  taskEXIT_CRITICAL(&s_vol_mux);
+
+  ensureVolTask();
+}
+
+void snapclientRequestPresencePost(bool verify_connected) {
+  if (!s_snap_cfg) return;
+  const uint8_t want = verify_connected ? 2 : 1;
+  uint8_t cur = s_presence_mode.load(std::memory_order_acquire);
+  while (cur < want && !s_presence_mode.compare_exchange_weak(cur, want, std::memory_order_acq_rel)) {
+  }
+  ensureVolTask();
+}
+
 bool Snapclient::connect(const char* host, uint16_t port) {
   disconnect();
   if (!host || host[0] == '\0') return false;
 
+  sockaddr_in addr{};
+  if (!resolveHostIPv4(host, port, &addr)) {
+    ESP_LOGE(TAG, "Bad/unresolvable host: %s", host);
+    return false;
+  }
+
   const int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return false;
   sock_.store(fd, std::memory_order_release);
-
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(port);
-  addr.sin_addr.s_addr = inet_addr(host);
-  if (addr.sin_addr.s_addr == INADDR_NONE) {
-    ESP_LOGE(TAG, "Bad host IP: %s", host);
-    disconnect();
-    return false;
-  }
 
   // Larger receive buffer = can absorb a WiFi retransmit burst (~100 ms) without
   // the TCP window closing. LwIP's compile-time default `tcp rx win: 5760` is
@@ -150,6 +460,7 @@ void Snapclient::disconnect() {
 }
 
 void Snapclient::requestDisconnect() {
+  connected_.store(false, std::memory_order_release);
   const int fd = sock_.load(std::memory_order_acquire);
   if (fd >= 0) {
     shutdown(fd, SHUT_RDWR);
@@ -157,9 +468,12 @@ void Snapclient::requestDisconnect() {
 }
 
 void Snapclient::applyCachedVolume() {
-  if (!engine_ || !have_server_volume_) return;
-  const uint8_t effective = last_muted_ ? 0 : last_volume_;
-  engine_->setVolume(effective);
+  if (!engine_) return;
+  if (have_server_volume_) {
+    volumeOnProtocolRemote(VolProto::Snapclient, last_volume_, last_muted_, true);
+  } else {
+    volumeOnProtocolSessionStart(VolProto::Snapclient, true);
+  }
 }
 
 void Snapclient::checkSilenceRelease(int64_t now_ms) {
@@ -200,9 +514,22 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
   }
   have_server_volume_ = true;
 
+  const int64_t now = esp_timer_get_time();
+  bool echo_suppressed = false;
+  taskENTER_CRITICAL(&s_vol_mux);
+  if (now < s_push_guard_until_us && (last_volume_ != s_push_pct || last_muted_ != s_push_muted)) {
+    echo_suppressed = true;
+  }
+  taskEXIT_CRITICAL(&s_vol_mux);
+  if (echo_suppressed) {
+    cJSON_Delete(root);
+    return;
+  }
+
   const uint8_t effective = last_muted_ ? 0 : last_volume_;
-  if (!silence_arb_ || !arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Snapclient)) {
-    engine_->setVolume(effective);
+  const bool is_active = (!silence_arb_ || !arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Snapclient));
+  volumeOnProtocolRemote(VolProto::Snapclient, last_volume_, last_muted_, is_active);
+  if (is_active) {
     ESP_LOGI(TAG, "ServerSettings applied: volume=%u muted=%d (effective=%u)",
              (unsigned)last_volume_, (int)last_muted_, (unsigned)effective);
   } else {

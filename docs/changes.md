@@ -4,7 +4,36 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ---
 
+## `feat/airplay2` (Merged into `main`) — AirPlay 2, Volume Mode (`Software` / `Hardware`), Linear USB/HID Sync & RGB LED Steering
+
+> **Factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `E9E6F6E2920ECB24E2B0E82E22266CC7D73EEF3D13BC295E8B8ED8AC2B805CC8`)
+
+- **Onboard WS2812 RGB Status LED Restored (`hal/boards/amped_s3.h`, `idf_led.*`, `idf_config_manager.*`, `idf_api.cpp`, `web/pages/overview.js`):**
+  - Re-enabled `HAL_HAS_WS2812=1` with `HAL_PIN_WS2812=GPIO_NUM_48` (matching ESP32-S3-N16R8 boards with onboard RGB LED), restoring the **Status LED** card on **Overview** (`POST /api/led`).
+  - Added LED steering controls: **Color Mode** (`Off`, `Solid`, `Protocol Mapped`, `Rainbow Cycle`; default `Off`), **Pattern** (`Static`, `Breathing`; default `Static`), **Brightness** (`30%` default when enabled), clickable predefined color swatches, and customizable **Protocol & State** hex colors (`Spotify #2BFF00`, `AirPlay #0062FF`, `DLNA #7A00F5`, `Snapclient #FF6600`, `USB Audio #FFDD00`, `Muted #FF0000`).
+  - Kept the `led` task stack in internal DRAM on S3, moved all WS2812 RMT writes exclusively into `led_task`, and skipped `ledShowVolume()`'s white volume bar when `ledPixelCount() <= 1`.
+- **Configurable AirPlay No-Track Disconnect (`idf_config_manager.*`, `idf_api.cpp`, `idf_airplay.cpp`, `rtsp_server.*`, `pareto_ap2_shim.c`, `web/pages/audio.js`):**
+  - Added an **Off** / **30s – 60m** (`step 30s`, NVS key `ap_idle_s`) **No-track disconnect** setting under **Audio → Protocol Volumes & Initial Levels → AirPlay** (`POST /api/volume/settings` `airplay_idle_s`, `/api/state` `volume.protocols.airplay.idle_disconnect_s`).
+  - When AirPlay 2 stays connected with no audio / paused / flushed for longer than the configured timeout, `airplay_task` triggers `pareto_ap2_end_session()` (`rtsp_server_disconnect_clients()` + `audio_receiver_end_session()`), cleanly closing the RTSP client slot and returning ownership via `AudioArbitrator` (`4 s` grace).
+- **Snapclient Live Reconnect, Switchback Presence & Status (`idf_audio_arbitrator.*`, `idf_main.cpp`, `idf_api.cpp`, `idf_snapclient.*`):**
+  - Added `ArbHooks::on_snapclient_resumed` whenever `AudioArbitrator` switches back to `Snapclient`, resetting reconnect cooldown and invoking `snapclientRequestPresencePost()` (`Client.GetStatus` check on `POST :1780/jsonrpc` + automatic `:1704` `Hello` reconnect if missing/offline + HTTP `POST :1780/jsonrpc` presence update) so the client re-registers cleanly even after extended Spotify/AirPlay 2 sessions.
+  - Added `extern "C"` linkage on `on_snapcast_config_changed()` + `g_snap_cfg_dirty`, fixed `handle_post_snapcast()` host buffer UAF + NVS `cfg->save()`, and added `snapcast.connected` to `/api/state`.
+
+- **Snapclient → Snapserver `Client.SetVolume` Sync (`idf_snapclient.{h,cpp}`, `idf_volume.cpp`, `idf_main.cpp`):**
+  - Web UI and rotary encoder volume changes on Snapclient (active in `Software` mode or via the `Snapclient` protocol slider) debounce (`90 ms`) and push `Client.SetVolume` back to Snapserver over TCP JSON-RPC (`stream_port + 1`, with HTTP `POST :1780/jsonrpc` fallback) on a Core 0 `"snap-vol"` task, using a `500 ms` `ServerSettings` echo guard while keeping USB silence-arbitration intact.
+
+- **Volume Coordinator & `Software` / `Hardware` Volume Mode (`idf_volume.{h,cpp}`, `audio_engine.{h,cpp}`, `idf_config_manager.{h,cpp}`, `idf_api.cpp`, `web/pages/audio.js`):**
+  - Added selectable **Volume Mode**: **Software** merges Master and active protocol volume into synchronized remote control, whereas **Hardware** keeps Master/DAC as an independent hardware ceiling while each protocol manages its own soft volume (`AudioEngine::setSoftVolume`, `cspot_set_volume`).
+  - Added per-protocol **Initial Volume** selectors (`Inherit Master` or `0–100%`, NVS-persisted for Snapclient, AirPlay, Spotify, and DLNA) plus live protocol volume sliders (`Snapclient`, `AirPlay`, `Spotify`, `DLNA`) and `USB Host` readout in **Audio** UI.
+- **Linear USB-to-Panel Taper & Bidirectional Windows Sync (`components_s3/usb_device_uac/*`, `idf_usb_audio.{h,cpp}`, `idf_encoder.cpp`):**
+  - Lowered UAC2 Feature Unit `bRes` from `256` (`1 dB`) to `32` (`0.125 dB`) over `[-50 dB, 0 dB]` and inverted Windows `AudioSes` perceptual taper (`floor_s = 0.03727594f`, `n = 35.0f`) so Windows and panel percentages match 1:1.
+  - Added a TinyUSB HID Consumer Control interface (`ITF_NUM_HID`, `EPNUM_HID 0x83`, `.bcdDevice = 0x0103`) and a non-blocking `esp_timer` (`usb-hid-vol`) state machine to push ESP rotary encoder / Web UI volume & mute changes back to Windows in `Software` mode.
+  - Aligned EC11 rotary steps to `±2%` (even-aligned) when `USB` is active in `Software` mode to lock 1:1 with Windows HID step granularity, keeping `±3%` on all other protocols/modes.
+
+---
+
 ## `feat/usb-low-latency` (Merged into `main`) — Low-Latency USB (`~22–26 ms`) & UI `[Audio]` Log Toggle
+>>>>>>> feat/airplay2
 
 > **Factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `EC224934EE9A03F39B53AD9D35DCFA55D027FCC433125D50492D4E255985FC95`)
 

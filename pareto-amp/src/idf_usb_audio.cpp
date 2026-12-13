@@ -19,6 +19,7 @@
 #include "idf_events.h"
 #include "idf_identity.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
 
 #include "usb_device_uac.h"
 
@@ -80,6 +81,139 @@ int16_t s_carry_frame[2] = {0, 0};
 bool s_have_carry = false;
 uint32_t s_step_adj_q16 = (1u << 16);
 
+// HID Consumer Control host volume/mute sync (runs off audio/encoder path via esp_timer).
+constexpr uint16_t kHidUsageNone  = 0x0000;
+constexpr uint16_t kHidUsageMute  = 0x00E2;
+constexpr uint16_t kHidUsageVolUp = 0x00E9;
+constexpr uint16_t kHidUsageVolDn = 0x00EA;
+
+portMUX_TYPE s_hid_mux = portMUX_INITIALIZER_UNLOCKED;
+uint8_t s_host_vol_pct = 100;
+bool s_host_muted = false;
+uint8_t s_target_vol_pct = 100;
+bool s_target_muted = false;
+bool s_hid_sync_requested = false;
+bool s_hid_key_pressed = false;
+uint8_t s_hid_mute_attempts = 0;
+uint8_t s_hid_stall_steps = 0;
+uint8_t s_hid_last_host_vol = 100;
+uint8_t s_hid_steps_budget = 0;
+int64_t s_hid_sync_until_us = 0;
+int64_t s_hid_mute_cooldown_us = 0;
+esp_timer_handle_t s_hid_timer = nullptr;
+
+void hidSyncTimerCb(void* /*arg*/) {
+  if (!s_hid_timer) return;
+  const int64_t now = esp_timer_get_time();
+
+  bool pressed = false;
+  taskENTER_CRITICAL(&s_hid_mux);
+  pressed = s_hid_key_pressed;
+  taskEXIT_CRITICAL(&s_hid_mux);
+
+  if (pressed) {
+    if (uac_device_hid_consumer_report(kHidUsageNone)) {
+      bool keep_running = false;
+      taskENTER_CRITICAL(&s_hid_mux);
+      s_hid_key_pressed = false;
+      s_hid_sync_until_us = now + 250000;
+      keep_running = s_hid_sync_requested && s_up.load(std::memory_order_relaxed) && s_hid_steps_budget > 0;
+      taskEXIT_CRITICAL(&s_hid_mux);
+      if (keep_running) {
+        esp_timer_start_once(s_hid_timer, 8000);
+      }
+      return;
+    }
+    bool retry = false;
+    taskENTER_CRITICAL(&s_hid_mux);
+    if (s_up.load(std::memory_order_relaxed) && s_hid_steps_budget > 0) {
+      s_hid_steps_budget--;
+      retry = true;
+    } else {
+      s_hid_key_pressed = false;
+      s_hid_sync_requested = false;
+    }
+    taskEXIT_CRITICAL(&s_hid_mux);
+    if (retry) {
+      esp_timer_start_once(s_hid_timer, 8000);
+    }
+    return;
+  }
+
+  uint16_t usage = kHidUsageNone;
+  uint32_t next_delay_us = 0;
+  bool stalled_vol = false;
+
+  taskENTER_CRITICAL(&s_hid_mux);
+  if (!s_up.load(std::memory_order_relaxed) || !s_hid_sync_requested || s_hid_steps_budget == 0) {
+    s_hid_sync_requested = false;
+  } else if (s_target_muted) {
+    if (!s_host_muted && now >= s_hid_mute_cooldown_us && s_hid_mute_attempts < 2) {
+      usage = kHidUsageMute;
+      s_hid_mute_attempts++;
+      s_hid_mute_cooldown_us = now + 150000;
+    } else if (!s_host_muted && s_hid_mute_attempts < 2) {
+      next_delay_us = 30000;
+    } else {
+      s_hid_sync_requested = false;
+    }
+  } else {
+    if (s_host_muted) {
+      if (now >= s_hid_mute_cooldown_us && s_hid_mute_attempts < 2) {
+        usage = kHidUsageMute;
+        s_hid_mute_attempts++;
+        s_hid_mute_cooldown_us = now + 150000;
+      } else if (s_hid_mute_attempts < 2) {
+        next_delay_us = 30000;
+      } else {
+        s_hid_sync_requested = false;
+      }
+    } else {
+      const int diff = static_cast<int>(s_target_vol_pct) - static_cast<int>(s_host_vol_pct);
+      const bool need_up = (s_target_vol_pct == 100 && s_host_vol_pct < 100) || diff >= 2;
+      const bool need_dn = (s_target_vol_pct == 0 && s_host_vol_pct > 0) || diff <= -2;
+      if (need_up || need_dn) {
+        if (s_hid_stall_steps >= 4) {
+          s_hid_sync_requested = false;
+        } else {
+          usage = need_up ? kHidUsageVolUp : kHidUsageVolDn;
+          stalled_vol = true;
+        }
+      } else {
+        s_hid_sync_requested = false;
+      }
+    }
+  }
+  taskEXIT_CRITICAL(&s_hid_mux);
+
+  if (usage != kHidUsageNone) {
+    if (uac_device_hid_consumer_report(usage)) {
+      taskENTER_CRITICAL(&s_hid_mux);
+      s_hid_key_pressed = true;
+      if (s_hid_steps_budget > 0) s_hid_steps_budget--;
+      if (stalled_vol) s_hid_stall_steps++;
+      s_hid_sync_until_us = esp_timer_get_time() + 250000;
+      taskEXIT_CRITICAL(&s_hid_mux);
+      esp_timer_start_once(s_hid_timer, 8000);
+    } else {
+      bool retry = false;
+      taskENTER_CRITICAL(&s_hid_mux);
+      if (s_up.load(std::memory_order_relaxed) && s_hid_steps_budget > 0) {
+        s_hid_steps_budget--;
+        s_hid_stall_steps++;
+        retry = (s_hid_stall_steps < 6);
+      }
+      if (!retry) s_hid_sync_requested = false;
+      taskEXIT_CRITICAL(&s_hid_mux);
+      if (retry) {
+        esp_timer_start_once(s_hid_timer, 20000);
+      }
+    }
+  } else if (next_delay_us > 0) {
+    esp_timer_start_once(s_hid_timer, next_delay_us);
+  }
+}
+
 extern "C" void on_volume_changed() __attribute__((weak));
 
 void releaseUsbSerialJtag() {
@@ -125,21 +259,41 @@ esp_err_t uacOutputCb(uint8_t* buf, size_t len, void* /*ctx*/) {
 
 void uacMuteCb(uint32_t mute, void* /*ctx*/) {
   if (!s_cfg) return;
-  if (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb)) return;
-  s_cfg->setMuted(mute != 0);
-  if (&on_volume_changed) on_volume_changed();
+  const bool m = (mute != 0);
+  const int64_t now = esp_timer_get_time();
+  uint8_t host_pct = 100;
+  bool suppress = false;
+  taskENTER_CRITICAL(&s_hid_mux);
+  s_host_muted = m;
+  host_pct = s_host_vol_pct;
+  if (m == s_target_muted) s_hid_mute_attempts = 0;
+  suppress = (now < s_hid_sync_until_us);
+  taskEXIT_CRITICAL(&s_hid_mux);
+  if (suppress) return;
+  const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
+  volumeOnProtocolRemote(VolProto::Usb, host_pct, m, active);
 }
 
 void uacVolumeCb(uint32_t volume, void* /*ctx*/) {
   if (!s_cfg) return;
-  if (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb)) return;
-  // usb_device_uac maps Feature Unit dB to ~0–100. Values above 100 are
-  // either a host overshoot or a negative-dB int truncated to uint32_t.
   uint8_t pct = 100;
   if (volume <= 100) pct = (uint8_t)volume;
   else if (volume > 200) pct = 0;
-  s_cfg->setVolumeLR(pct, pct);
-  if (&on_volume_changed) on_volume_changed();
+  const int64_t now = esp_timer_get_time();
+  bool host_muted = false;
+  bool suppress = false;
+  taskENTER_CRITICAL(&s_hid_mux);
+  s_host_vol_pct = pct;
+  if (pct != s_hid_last_host_vol) {
+    s_hid_stall_steps = 0;
+    s_hid_last_host_vol = pct;
+  }
+  host_muted = s_host_muted;
+  suppress = (now < s_hid_sync_until_us);
+  taskEXIT_CRITICAL(&s_hid_mux);
+  if (suppress) return;
+  const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
+  volumeOnProtocolRemote(VolProto::Usb, pct, host_muted, active);
 }
 
 void resetResample() {
@@ -303,12 +457,30 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
   s_engine = engine;
   s_cfg = cfg;
   const char* prod_name = (device_name && device_name[0]) ? device_name : kDefaultDeviceName;
-  uint8_t mac[6] = {0};
-  char serial_hex[16] = {0};
-  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
-    snprintf(serial_hex, sizeof(serial_hex), "%02X%02X%02X%02X%02X%02X",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  char host[HOSTNAME_MAX] = {0};
+  if (s_cfg) s_cfg->getHostname(host, sizeof(host));
+  if (!host[0] && !identityCopyHostname(host, sizeof(host))) {
+    snprintf(host, sizeof(host), "%s", kFallbackHost);
   }
+  uint8_t mac[6] = {0};
+  (void)esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  // Derive USB iSerialNumber deterministically from board MAC + configured hostname + friendly name
+  // so Windows re-reads iProduct when renamed while keeping the same endpoint across reboots.
+  uint64_t fnv = 14695981039346656037ULL;
+  auto hash_bytes = [&](const void* ptr, size_t n) {
+    const uint8_t* p = (const uint8_t*)ptr;
+    for (size_t i = 0; i < n; ++i) {
+      fnv ^= p[i];
+      fnv *= 1099511628211ULL;
+    }
+  };
+  hash_bytes(mac, sizeof(mac));
+  hash_bytes("|", 1);
+  hash_bytes(host, strlen(host));
+  hash_bytes("|", 1);
+  hash_bytes(prod_name, strlen(prod_name));
+  char serial_hex[20] = {0};
+  snprintf(serial_hex, sizeof(serial_hex), "%016llX", (unsigned long long)fnv);
   uac_device_set_identity(prod_name, serial_hex);
 
   releaseUsbSerialJtag();
@@ -350,11 +522,52 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
     return false;
   }
 
+  esp_timer_create_args_t targs{};
+  targs.callback = &hidSyncTimerCb;
+  targs.name = "usb-hid-vol";
+  targs.skip_unhandled_events = true;
+  if (esp_timer_create(&targs, &s_hid_timer) != ESP_OK) {
+    s_hid_timer = nullptr;
+  }
+
   s_up.store(true, std::memory_order_relaxed);
   eventPost(EV_USB_MOUNTED, nullptr, 0);
-  ESP_LOGI(TAG, "UAC speaker up (%u Hz 16-bit stereo, identity '%s')",
-           (unsigned)kHostRateHz, device_name && device_name[0] ? device_name : kDefaultDeviceName);
+  ESP_LOGI(TAG, "UAC speaker up (%u Hz 16-bit stereo, identity '%s', serial '%s')",
+           (unsigned)kHostRateHz, prod_name, serial_hex);
   return true;
+}
+
+void usbAudioSetHostVolumePct(uint8_t pct, bool muted) {
+  if (!s_hid_timer || !s_up.load(std::memory_order_relaxed)) return;
+  if (pct > VOLUME_MAX) pct = VOLUME_MAX;
+  const int64_t now = esp_timer_get_time();
+
+  bool need_start = false;
+  taskENTER_CRITICAL(&s_hid_mux);
+  s_target_vol_pct = pct;
+  s_target_muted = muted;
+  s_hid_mute_attempts = 0;
+  s_hid_stall_steps = 0;
+  s_hid_last_host_vol = s_host_vol_pct;
+  s_hid_steps_budget = 64;
+  s_hid_sync_until_us = now + 250000;
+  const int diff = static_cast<int>(pct) - static_cast<int>(s_host_vol_pct);
+  const bool need_vol = !muted && !s_host_muted &&
+                        ((pct == 100 && s_host_vol_pct < 100) ||
+                         (pct == 0 && s_host_vol_pct > 0) ||
+                         diff >= 2 || diff <= -2);
+  const bool need_mute = (muted != s_host_muted);
+  if (need_mute || need_vol) {
+    s_hid_sync_requested = true;
+    need_start = true;
+  } else {
+    s_hid_sync_requested = false;
+  }
+  taskEXIT_CRITICAL(&s_hid_mux);
+
+  if (need_start && !esp_timer_is_active(s_hid_timer)) {
+    esp_timer_start_once(s_hid_timer, 1000);
+  }
 }
 
 bool usbAudioMounted() { return s_up.load(std::memory_order_relaxed); }

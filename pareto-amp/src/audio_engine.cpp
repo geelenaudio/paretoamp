@@ -102,6 +102,8 @@ void AudioEngine::initBiquads() {
   volume_l_ = 1.f;
   volume_r_ = 1.f;
   muted_ = false;
+  soft_volume_ = 1.f;
+  soft_muted_ = false;
   l_on_ = true;
   r_on_ = true;
   mono_ = false;
@@ -297,6 +299,12 @@ void AudioEngine::setVolumeLR(uint8_t l_pct, uint8_t r_pct) {
 
 void AudioEngine::setMuted(bool muted) { muted_ = muted; }
 
+void AudioEngine::setSoftVolume(uint8_t vol_percent, bool muted) {
+  if (vol_percent > 100) vol_percent = 100;
+  soft_volume_ = vol_percent / 100.f;
+  soft_muted_ = muted;
+}
+
 void AudioEngine::setChannels(bool l_on, bool r_on, bool mono) {
   l_on_ = l_on;
   r_on_ = r_on;
@@ -352,11 +360,11 @@ __attribute__((optimize("O2")))
 #endif
 IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
   const bool mono = mono_;
-  const bool muted = muted_;
+  const bool muted = muted_ || soft_muted_;
   const bool lon = l_on_;
   const bool ron = r_on_;
-  const float gL = muted ? 0.f : volume_l_;
-  const float gR = muted ? 0.f : volume_r_;
+  const float gL = muted ? 0.f : (volume_l_ * soft_volume_);
+  const float gR = muted ? 0.f : (volume_r_ * soft_volume_);
   const float hr = headroom_linear_;
 
   if (num_frames > 128) num_frames = 128;

@@ -75,6 +75,7 @@ class AudioEngine {
   void setVolume(uint8_t vol_percent);
   void setVolumeLR(uint8_t l_pct, uint8_t r_pct);
   void setMuted(bool muted);
+  void setSoftVolume(uint8_t vol_percent, bool muted);
   void setChannels(bool l_on, bool r_on, bool mono);
 
   void feedPCM(const uint8_t* data, size_t len_bytes);
@@ -135,6 +136,8 @@ class AudioEngine {
   float volume_l_;
   float volume_r_;
   bool muted_;
+  float soft_volume_{1.f};
+  bool soft_muted_{false};
   bool l_on_;
   bool r_on_;
   bool mono_;
