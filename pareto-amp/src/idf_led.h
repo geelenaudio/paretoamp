@@ -18,7 +18,6 @@ void ledBegin(ConfigManager* cfg);
 const char* ledPhaseName();
 void ledTakeoverUser();
 void ledNotifyStateChanged();
-void ledPrepareSleep();
 /** White volume bar for ~2 s, then the current phase (user colour / pairing). */
 void ledShowVolume(uint8_t pct, bool muted);
 

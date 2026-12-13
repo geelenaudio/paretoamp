@@ -40,8 +40,6 @@ std::atomic<bool> s_wifi_up{false};
 std::atomic<bool> s_a2dp_connected{false};
 std::atomic<bool> s_user_takeover{false};
 std::atomic<bool> s_user_dirty{false};
-std::atomic<bool> s_sleeping{false};
-std::atomic<bool> s_sleep_acked{false};
 std::atomic<int64_t> s_vol_until_us{0};
 std::atomic<uint8_t> s_vol_pct{0};
 std::atomic<bool> s_vol_muted{false};
@@ -202,12 +200,6 @@ void led_task(void*) {
   bool green_done = false;
   bool overlay_was = false;
   for (;;) {
-    if (s_sleeping.load(std::memory_order_acquire)) {
-      hw_set_rgb(0, 0, 0, true);
-      s_sleep_acked.store(true, std::memory_order_release);
-      vTaskDelay(pdMS_TO_TICKS(200));
-      continue;
-    }
     Phase p = s_phase.load(std::memory_order_relaxed);
     const bool overlay = volume_overlay_active() && p != Phase::Boot &&
                          !(p == Phase::Wifi && !green_done);
@@ -347,19 +339,6 @@ void ledTakeoverUser() {
 void ledNotifyStateChanged() {
   s_user_dirty.store(true, std::memory_order_relaxed);
   if (s_led_task) xTaskNotifyGive(s_led_task);
-}
-
-void ledPrepareSleep() {
-  if (!s_led_task) {
-    geelen_hal::ledClear();
-    return;
-  }
-  s_sleep_acked.store(false, std::memory_order_release);
-  s_sleeping.store(true, std::memory_order_release);
-  xTaskNotifyGive(s_led_task);
-  for (int i = 0; i < 20 && !s_sleep_acked.load(std::memory_order_acquire); ++i) {
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
 }
 
 void ledShowVolume(uint8_t pct, bool muted) {

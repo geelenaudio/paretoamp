@@ -2,9 +2,8 @@
 // Copyright (C) 2026 Geelen Audio contributors
 //
 // Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% ganged
-// volume (2% aligned in USB Software mode). Switch release under 1 s toggles
-// mute; hold ≥ 1 s opens BT pairing (when BT enabled); hold ≥ 7 s enters deep
-// sleep (click encoder button to wake).
+// volume. Switch release under 1 s toggles mute; hold ≥ 1 s opens pairing
+// (disconnect ACL if needed) and ignores the later release.
 
 #include "idf_encoder.h"
 
@@ -12,26 +11,21 @@
 
 #if HAL_HAS_ENCODER
 
-#include "hal/dac.h"
 #include "idf_a2dp_sink.h"
 #include "idf_config_manager.h"
 #include "idf_led.h"
 #include "idf_volume.h"
 
 #include "driver/gpio.h"
-#include "driver/rtc_io.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_sleep.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
-#include <atomic>
 #include <cstdint>
-#include <cstdio>
+#include <atomic>
 
 extern "C" void on_volume_changed();
 extern "C" void on_encoder_volume_live(uint8_t pct, bool muted);
@@ -43,7 +37,6 @@ namespace {
 constexpr const char* TAG = "encoder";
 constexpr int64_t kPersistUs = 250000;
 constexpr int64_t kPairHoldUs = 1000000;
-constexpr int64_t kSleepHoldUs = 7000000;
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
 constexpr uint64_t kPollUs = 2000;
@@ -82,48 +75,6 @@ void persist_now(uint8_t pct, bool muted) {
   volumeCommitMasterGanged(pct, muted);
 }
 
-void enter_deep_sleep() {
-#if SOC_PM_SUPPORT_EXT0_WAKEUP
-  if (!esp_sleep_is_valid_wakeup_gpio(HAL_PIN_ENC_SW)) {
-    ESP_LOGW(TAG, "enc SW GPIO %d is not a valid wakeup pin", (int)HAL_PIN_ENC_SW);
-    return;
-  }
-  ESP_LOGI(TAG, "7s button hold -> preparing deep sleep (release button)");
-  geelen_hal::dacAmpEnable(false);
-  ledPrepareSleep();
-  if (s_cfg) s_cfg->save();
-
-  // Wait for release + debounce HIGH so active-LOW ext0 doesn't wake immediately.
-  for (;;) {
-    while (switch_down()) {
-      vTaskDelay(pdMS_TO_TICKS(20));
-    }
-    vTaskDelay(pdMS_TO_TICKS(80));
-    if (!switch_down()) break;
-  }
-
-  if (s_poll_timer) {
-    (void)esp_timer_stop(s_poll_timer);
-  }
-  (void)esp_wifi_stop();
-
-  rtc_gpio_init(HAL_PIN_ENC_SW);
-  rtc_gpio_set_direction(HAL_PIN_ENC_SW, RTC_GPIO_MODE_INPUT_ONLY);
-  rtc_gpio_pullup_en(HAL_PIN_ENC_SW);
-  rtc_gpio_pulldown_dis(HAL_PIN_ENC_SW);
-  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-  esp_err_t err = esp_sleep_enable_ext0_wakeup(HAL_PIN_ENC_SW, 0);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "ext0 wakeup config failed: %s", esp_err_to_name(err));
-    return;
-  }
-  ESP_LOGI(TAG, "entering deep sleep (click GPIO %d to wake)", (int)HAL_PIN_ENC_SW);
-  fflush(stdout);
-  vTaskDelay(pdMS_TO_TICKS(20));
-  esp_deep_sleep_start();
-#endif
-}
-
 void encoder_task(void*) {
   uint8_t live_pct = s_cfg ? ganged_pct_from_cfg() : 0;
   bool live_muted = s_cfg && s_cfg->isMuted();
@@ -132,7 +83,6 @@ void encoder_task(void*) {
   bool sw_was_down = switch_down();
   int64_t press_start_us = 0;
   bool pairing_fired = sw_was_down;
-  bool sleep_armed = sw_was_down;
   bool dirty = false;
   int64_t persist_at_us = 0;
 
@@ -183,25 +133,14 @@ void encoder_task(void*) {
     if (sw_down && !sw_was_down) {
       press_start_us = now;
       pairing_fired = false;
-      sleep_armed = false;
     }
     if (sw_down && !pairing_fired && (now - press_start_us) >= kPairHoldUs) {
       pairing_fired = true;
-#if CONFIG_BT_ENABLED
       if (a2dpForcePairingWindow()) {
         ESP_LOGI(TAG, "long-press pairing window");
       } else {
         ESP_LOGW(TAG, "long-press pairing failed");
       }
-#endif
-    }
-    if (sw_down && !sleep_armed && (now - press_start_us) >= kSleepHoldUs) {
-      sleep_armed = true;
-      if (dirty) {
-        persist_now(live_pct, live_muted);
-        dirty = false;
-      }
-      enter_deep_sleep();
     }
     if (!sw_down && sw_was_down && !pairing_fired) {
       live_muted = !live_muted;
@@ -228,14 +167,6 @@ void encoder_task(void*) {
 
 void encoderBegin(ConfigManager* cfg) {
   s_cfg = cfg;
-  if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0) {
-    ESP_LOGI(TAG, "woke from deep sleep via encoder click (GPIO %d)", (int)HAL_PIN_ENC_SW);
-  }
-#if SOC_PM_SUPPORT_EXT0_WAKEUP
-  if (esp_sleep_is_valid_wakeup_gpio(HAL_PIN_ENC_SW)) {
-    rtc_gpio_deinit(HAL_PIN_ENC_SW);
-  }
-#endif
   gpio_reset_pin(HAL_PIN_ENC_A);
   gpio_reset_pin(HAL_PIN_ENC_B);
   gpio_reset_pin(HAL_PIN_ENC_SW);
