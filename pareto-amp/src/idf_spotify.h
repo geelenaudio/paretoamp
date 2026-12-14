@@ -27,6 +27,8 @@ class ConfigManager;
 bool spotifyStart(geelen::AudioEngine* engine, ConfigManager* cfg);
 void spotifyStop();
 bool spotifyIsRunning();
+bool spotifyIsActive();
+bool spotifyNextTrack();
 void spotifySetEnabled(bool enabled);
 void spotifyStopSession();
 void spotifySetRemoteVolumePct(uint8_t pct);
@@ -36,6 +38,8 @@ bool spotifyRegisterHttpHandlers(httpd_handle_t server);
 inline bool spotifyStart(geelen::AudioEngine*, ConfigManager*) { return false; }
 inline void spotifyStop() {}
 inline bool spotifyIsRunning() { return false; }
+inline bool spotifyIsActive() { return false; }
+inline bool spotifyNextTrack() { return false; }
 inline void spotifySetEnabled(bool) {}
 inline void spotifyStopSession() {}
 inline void spotifySetRemoteVolumePct(uint8_t) {}

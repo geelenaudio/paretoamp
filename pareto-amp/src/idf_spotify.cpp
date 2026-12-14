@@ -313,6 +313,19 @@ void spotifySetRemoteVolumePct(uint8_t pct) {
   cspot_set_volume(s_cspot, vol16);
 }
 
+bool spotifyIsActive() {
+  return s_running.load(std::memory_order_acquire) &&
+         s_enabled.load(std::memory_order_acquire) &&
+         s_session_active.load(std::memory_order_acquire) &&
+         (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify));
+}
+
+bool spotifyNextTrack() {
+  if (!s_cspot || !spotifyIsActive()) return false;
+  ESP_LOGI(TAG, "next track requested via encoder");
+  return cspot_cmd(s_cspot, CSPOT_NEXT, nullptr);
+}
+
 bool spotifyRegisterHttpHandlers(httpd_handle_t server) {
   if (!server) return false;
   httpd_uri_t get_uri{

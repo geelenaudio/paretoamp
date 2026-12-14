@@ -138,6 +138,7 @@ class cspotPlayer : public bell::Task {
   bool zeroConf = true;
   std::atomic<bool> flushed{false};
   std::atomic<bool> notify{true};
+  std::atomic<bool> nextPending{false};
 
   int startOffset = 0;
   int volume = 32768;
@@ -411,7 +412,7 @@ void cspotPlayer::command(cspot_event_t event) {
       spirc->previousSong();
       break;
     case CSPOT_NEXT:
-      spirc->nextSong();
+      nextPending.store(true, std::memory_order_release);
       break;
     case CSPOT_TOGGLE:
       isPaused = !isPaused;
@@ -514,6 +515,7 @@ void cspotPlayer::runTask() {
 
       spirc = std::make_unique<cspot::SpircHandler>(ctx);
       state = LINKED;
+      nextPending.store(false, std::memory_order_release);
 
       spirc->getTrackPlayer()->setDataCallback(
           [this](uint8_t* data, size_t bytes, std::string_view trackId) {
@@ -530,6 +532,12 @@ void cspotPlayer::runTask() {
 
       while (state == LINKED) {
         ctx->session->handlePacket();
+
+        if (nextPending.exchange(false, std::memory_order_acq_rel) && spirc) {
+          if (spirc->nextSong() && cmdHandler) {
+            cmdHandler(CSPOT_FLUSH);
+          }
+        }
 
         if (trackStatus == TRACK_NOTIFY) {
           uint32_t started = 0;
@@ -618,6 +626,11 @@ struct cspot_s* cspot_create(const cspot_config_t* cfg) {
   if (s_player) return reinterpret_cast<cspot_s*>(s_player);
 
   bell::bellGlobalLogger = &s_esp_bell_logger;
+
+  // Anchor Bell's complete Tremor vorbisfile object from Shim.cpp.o so it
+  // resolves before esp_audio_codec's partial Tremor archive (which defines
+  // ov_clear/ov_read without ov_time_seek). Inline asm prevents -Os pruning.
+  asm volatile("" : : "r"(&ov_time_seek));
 
   std::string savedCreds;
   if (cfg && !cfg->zeroconf) {

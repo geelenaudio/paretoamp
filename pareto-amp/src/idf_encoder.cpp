@@ -3,9 +3,10 @@
 //
 // Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% ganged
 // volume (2% aligned in USB Software mode). Switch release under 0.7 s toggles
-// mute; hold ≥ 0.7 s opens BT pairing (when BT enabled) or temporarily switches
-// to Hardware Master volume steering (blinking Green UART TX LED while held)
-// and restores the prior Volume Mode on release.
+// mute (double click within 0.7 s while Spotify or USB audio is active skips to
+// next track); hold ≥ 0.7 s opens BT pairing (when BT enabled) or temporarily
+// switches to Hardware Master volume steering (blinking Green UART TX LED while
+// held) and restores the prior Volume Mode on release.
 
 #include "idf_encoder.h"
 
@@ -16,6 +17,8 @@
 #include "idf_a2dp_sink.h"
 #include "idf_config_manager.h"
 #include "idf_led.h"
+#include "idf_spotify.h"
+#include "idf_usb_audio.h"
 #include "idf_volume.h"
 
 #include "driver/gpio.h"
@@ -39,6 +42,7 @@ namespace {
 constexpr const char* TAG = "encoder";
 constexpr int64_t kPersistUs = 250000;
 constexpr int64_t kPairHoldUs = 700000;
+constexpr int64_t kDoubleClickUs = 700000;
 constexpr int64_t kHoldBlinkUs = 250000;
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
@@ -99,6 +103,7 @@ void encoder_task(void*) {
   bool pairing_fired = sw_was_down;
   bool hold_master = false;
   int64_t last_blink_us = 0;
+  int64_t last_click_us = 0;
   bool dirty = false;
   int64_t persist_at_us = 0;
 
@@ -147,6 +152,7 @@ void encoder_task(void*) {
         }
         dirty = true;
         persist_at_us = now + kPersistUs;
+        last_click_us = 0;
       }
     }
 
@@ -158,6 +164,7 @@ void encoder_task(void*) {
     }
     if (sw_down && !pairing_fired && (now - press_start_us) >= kPairHoldUs) {
       pairing_fired = true;
+      last_click_us = 0;
 #if CONFIG_BT_ENABLED
       if (a2dpForcePairingWindow()) {
         ESP_LOGI(TAG, "long-press pairing window");
@@ -193,6 +200,16 @@ void encoder_task(void*) {
         on_encoder_volume_live(live_pct, live_muted);
         persist_now(live_pct, live_muted, false);
         dirty = false;
+        if (last_click_us != 0 && (now - last_click_us) <= kDoubleClickUs) {
+          last_click_us = 0;
+          if (spotifyIsActive()) {
+            (void)spotifyNextTrack();
+          } else if (usbAudioIsActive()) {
+            (void)usbAudioNextTrack();
+          }
+        } else {
+          last_click_us = now;
+        }
       }
     }
     sw_was_down = sw_down;
