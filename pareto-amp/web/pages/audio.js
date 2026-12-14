@@ -169,7 +169,7 @@ function ProtocolVolumeRow({
     }, 40);
   }
 
-  const effOut = isHardwareMode ? Math.round((masterPct * (pMuted ? 0 : v)) / 100) : (pMuted ? 0 : v);
+  const effOut = Math.round((masterPct * (pMuted ? 0 : v)) / 100);
 
   return html`
     <div style="padding: var(--sp-3) 0; border-top: 1px solid var(--line);">
@@ -178,7 +178,7 @@ function ProtocolVolumeRow({
           <strong style="font-size: var(--text-md);">${def.label}</strong>
           ${isActive ? html`<span class="chip chip--accent">Active</span>` : ""}
           ${pMuted ? html`<span class="chip" style="color: var(--warn)">Muted</span>` : ""}
-          ${isActive && isHardwareMode
+          ${isActive
             ? html`<span style="font-size: var(--text-xs); color: var(--fg-2);">Output: ${effOut}%</span>`
             : ""}
         </div>
@@ -381,8 +381,8 @@ export default function Audio({ api, toast }) {
       await api.setVolumeSettings({ mode: nextMode });
       toast(
         nextMode === "hardware"
-          ? "Hardware master mode: apps use independent soft volume"
-          : "Software synced mode: master steers active app",
+          ? "Hardware Master: knob steers Master (hold ≥ 0.7 s for active app)"
+          : "Software App: knob steers active app (hold ≥ 0.7 s for Master)",
         "ok",
       );
     } catch (e) {
@@ -446,8 +446,8 @@ export default function Audio({ api, toast }) {
   const headline = mode === "ganged" ? master : Math.max(l, r);
   const isHw = volMode === "hardware";
   const activeEntry = protos[activeProto];
-  const activeProtoPct = typeof activeEntry?.v === "number" ? (activeEntry.muted ? 0 : activeEntry.v) : headline;
-  const effectivePct = isHw ? Math.round(((muted ? 0 : headline) * activeProtoPct) / 100) : (muted ? 0 : headline);
+  const activeProtoPct = typeof activeEntry?.v === "number" ? (activeEntry.muted ? 0 : activeEntry.v) : 100;
+  const effectivePct = Math.round(((muted ? 0 : headline) * activeProtoPct) / 100);
 
   const visibleProtos = PROTO_DEFS.filter((d) => {
     if (d.requiresAirplay && !state.supports_airplay) return false;
@@ -471,8 +471,7 @@ export default function Audio({ api, toast }) {
           <div class="vol-big">
             ${headline}%
             <span class="vol-big__sub">
-              L ${l}% · R ${r}%
-              ${isHw ? ` · ${activeProto} ${activeProtoPct}% → Out ${effectivePct}%` : ""}
+              L ${l}% · R ${r}% · ${activeProto} ${activeProtoPct}% → Out ${effectivePct}%
             </span>
           </div>
         </div>
@@ -541,14 +540,14 @@ export default function Audio({ api, toast }) {
     <div class="card">
       <div class="row--between" style="margin-bottom: var(--sp-3); gap: var(--sp-3); flex-wrap: wrap;">
         <div>
-          <div class="card__title">Encoder & Master Volume Behavior</div>
-          <div class="card__sub">Choose whether Master & rotary encoder sync with the active app or act purely as the master output ceiling.</div>
+          <div class="card__title">Encoder &amp; Master Volume Behavior</div>
+          <div class="card__sub">Master ceiling and per-protocol soft volumes stay independent (Output = Master × Active App). Choose what the rotary knob normally steers; hold ≥ 0.7 s to temporarily steer the opposite target.</div>
         </div>
         <div class="pill-group">
           <button
             type="button"
             class=${"btn" + (volMode === "software" ? " btn--primary" : "")}
-            onClick=${() => changeVolMode("software")}>Software (Synced)</button>
+            onClick=${() => changeVolMode("software")}>Software (Active App)</button>
           <button
             type="button"
             class=${"btn" + (volMode === "hardware" ? " btn--primary" : "")}
@@ -557,8 +556,8 @@ export default function Audio({ api, toast }) {
       </div>
       <p style="color: var(--fg-1); margin: 0; font-size: var(--text-sm);">
         ${isHw
-          ? "Hardware Master: Master & encoder steer only the final output ceiling and are accessible only from the Web UI or rotary knob. Each source (Spotify, AirPlay, DLNA, Snapclient, USB) keeps its own independent soft volume."
-          : "Software Synced: Master volume merges with and steers the active protocol volume, and client volume changes steer Master."}
+          ? "Hardware (Master): knob normally steers Master output ceiling. Hold ≥ 0.7 s to temporarily steer the active app's software volume."
+          : "Software (Active App): knob normally steers the active app's software volume without overwriting Master. Hold ≥ 0.7 s to temporarily steer Master output ceiling."}
       </p>
     </div>
 

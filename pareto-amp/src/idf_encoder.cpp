@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Geelen Audio contributors
 //
-// Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% ganged
-// volume (2% aligned in USB Software mode). Switch release under 0.7 s toggles
-// mute (double click within 0.7 s while Spotify or USB audio is active skips to
-// next track); hold ≥ 0.7 s opens BT pairing (when BT enabled) or temporarily
-// switches to Hardware Master volume steering (blinking Green UART TX LED while
-// held) and restores the prior Volume Mode on release.
+// Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% volume
+// (2% aligned when steering USB Software volume). Switch release under 0.7 s
+// toggles mute on the active target (double click within 0.7 s while Spotify
+// or USB audio is active skips to next track); hold >= 0.7 s opens BT pairing
+// (when BT enabled) or temporarily switches to the opposite encoder mode
+// (Hardware Master <-> Active App Software, blinking Green UART TX LED while
+// held) and restores the configured mode on release.
 
 #include "idf_encoder.h"
 
@@ -31,9 +32,6 @@
 
 #include <cstdint>
 #include <atomic>
-
-extern "C" void on_volume_changed();
-extern "C" void on_encoder_volume_live(uint8_t pct, bool muted);
 
 namespace geelen_idf {
 
@@ -77,42 +75,67 @@ uint8_t ganged_pct_from_cfg() {
   return l > r ? l : r;
 }
 
-void persist_now(uint8_t pct, bool muted, bool hold_master) {
+void persist_now(uint8_t pct, bool muted, bool hw_target, VolProto proto) {
   if (!s_cfg) return;
-  if (hold_master) {
-    volumeCommitHoldMaster(pct, muted);
-  } else {
+  if (hw_target) {
     volumeCommitMasterGanged(pct, muted);
+  } else {
+    volumeCommitProto(proto, pct, muted);
   }
 }
 
-void log_hold_blink(uint8_t master_pct) {
+void load_target_state(bool hw_target, VolProto proto, uint8_t* out_pct, bool* out_muted) {
+  if (hw_target || !s_cfg) {
+    *out_pct = s_cfg ? ganged_pct_from_cfg() : 0;
+    *out_muted = s_cfg && s_cfg->isMuted();
+  } else {
+    *out_pct = volumeGetProtoPct(proto);
+    *out_muted = volumeGetProtoMuted(proto);
+  }
+}
+
+void log_hold_blink(bool hw_target, VolProto proto, uint8_t pct) {
   // ~90 B line fits in the 128 B UART0 TX FIFO cleanly (non-blocking) and drives
   // an ~8 ms burst on U0TXD so the onboard Green TX LED visibly blinks while held.
-  ESP_LOGI(TAG, "Hardware Master hold [master=%u%%] -- rotate knob for Master, release to restore",
-           (unsigned)master_pct);
+  if (hw_target) {
+    ESP_LOGI(TAG, "Hold override [Hardware Master=%u%%] -- rotate knob for Master, release to restore",
+             (unsigned)pct);
+  } else {
+    ESP_LOGI(TAG, "Hold override [Software %s=%u%%] -- rotate knob for app vol, release to restore",
+             volProtoName(proto), (unsigned)pct);
+  }
 }
 
 void encoder_task(void*) {
-  uint8_t live_pct = s_cfg ? ganged_pct_from_cfg() : 0;
-  bool live_muted = s_cfg && s_cfg->isMuted();
+  const auto target_is_hw = [](bool alt) -> bool {
+    const bool base_hw = s_cfg && (s_cfg->getVolumeMode() == VolumeMode::Hardware);
+    return alt ? !base_hw : base_hw;
+  };
+
+  VolProto active_proto = volumeActiveProto();
+  uint8_t live_pct = 0;
+  bool live_muted = false;
+  load_target_state(target_is_hw(false), active_proto, &live_pct, &live_muted);
   uint8_t prev_ab = read_ab();
   int8_t accum = 0;
   bool sw_was_down = switch_down();
   int64_t press_start_us = 0;
   bool pairing_fired = sw_was_down;
-  bool hold_master = false;
+  bool hold_alt = false;
   int64_t last_blink_us = 0;
   int64_t last_click_us = 0;
   bool dirty = false;
+  bool dirty_hw_target = false;
+  VolProto dirty_proto = active_proto;
   int64_t persist_at_us = 0;
 
   for (;;) {
     const int64_t now = esp_timer_get_time();
+    active_proto = volumeActiveProto();
+    const bool hw_target = target_is_hw(hold_alt);
 
     if (!dirty && s_cfg) {
-      live_pct = ganged_pct_from_cfg();
-      live_muted = s_cfg->isMuted();
+      load_target_state(hw_target, active_proto, &live_pct, &live_muted);
     }
 
     const uint8_t ab = read_ab();
@@ -130,10 +153,7 @@ void encoder_task(void*) {
         detents--;
       }
       if (detents != 0) {
-        const bool usb_sw = (!hold_master &&
-                             s_cfg &&
-                             s_cfg->getVolumeMode() == VolumeMode::Software &&
-                             volumeActiveProto() == VolProto::Usb);
+        const bool usb_sw = (!hw_target && active_proto == VolProto::Usb);
         int v = 0;
         if (usb_sw) {
           // Match Windows' native 2% HID volume step and align onto even steps.
@@ -145,12 +165,14 @@ void encoder_task(void*) {
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         live_pct = (uint8_t)v;
-        if (hold_master) {
-          volumeOnHoldMasterLive(live_pct, live_muted);
+        if (hw_target) {
+          volumeOnEncoderMasterLive(live_pct, live_muted);
         } else {
-          on_encoder_volume_live(live_pct, live_muted);
+          volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
         }
         dirty = true;
+        dirty_hw_target = hw_target;
+        dirty_proto = active_proto;
         persist_at_us = now + kPersistUs;
         last_click_us = 0;
       }
@@ -160,7 +182,7 @@ void encoder_task(void*) {
     if (sw_down && !sw_was_down) {
       press_start_us = now;
       pairing_fired = false;
-      hold_master = false;
+      hold_alt = false;
     }
     if (sw_down && !pairing_fired && (now - press_start_us) >= kPairHoldUs) {
       pairing_fired = true;
@@ -173,32 +195,42 @@ void encoder_task(void*) {
       }
 #else
       if (dirty) {
-        persist_now(live_pct, live_muted, false);
+        persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
         dirty = false;
       }
-      hold_master = true;
-      volumeSetHoldMasterActive(true);
-      log_hold_blink(live_pct);
+      hold_alt = true;
+      volumeSetHoldAltActive(true);
+      const bool alt_hw = target_is_hw(true);
+      load_target_state(alt_hw, active_proto, &live_pct, &live_muted);
+      log_hold_blink(alt_hw, active_proto, live_pct);
       last_blink_us = now;
 #endif
     }
-    if (sw_down && hold_master && (now - last_blink_us) >= kHoldBlinkUs) {
-      log_hold_blink(live_pct);
+    if (sw_down && hold_alt && (now - last_blink_us) >= kHoldBlinkUs) {
+      log_hold_blink(target_is_hw(true), active_proto, live_pct);
       last_blink_us = now;
     }
     if (!sw_down && sw_was_down) {
-      if (hold_master) {
+      if (hold_alt) {
         if (dirty) {
-          persist_now(live_pct, live_muted, true);
+          persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
           dirty = false;
         }
-        hold_master = false;
-        volumeSetHoldMasterActive(false);
-        ESP_LOGI(TAG, "Hardware Master hold released (master=%u%%)", (unsigned)live_pct);
+        hold_alt = false;
+        volumeSetHoldAltActive(false);
+        const bool rest_hw = target_is_hw(false);
+        load_target_state(rest_hw, active_proto, &live_pct, &live_muted);
+        ESP_LOGI(TAG, "Hold released -> %s (%u%%)",
+                 rest_hw ? "Hardware Master" : volProtoName(active_proto),
+                 (unsigned)live_pct);
       } else if (!pairing_fired) {
         live_muted = !live_muted;
-        on_encoder_volume_live(live_pct, live_muted);
-        persist_now(live_pct, live_muted, false);
+        if (hw_target) {
+          volumeOnEncoderMasterLive(live_pct, live_muted);
+        } else {
+          volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
+        }
+        persist_now(live_pct, live_muted, hw_target, active_proto);
         dirty = false;
         if (last_click_us != 0 && (now - last_click_us) <= kDoubleClickUs) {
           last_click_us = 0;
@@ -215,7 +247,7 @@ void encoder_task(void*) {
     sw_was_down = sw_down;
 
     if (dirty && now >= persist_at_us) {
-      persist_now(live_pct, live_muted, hold_master);
+      persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
       dirty = false;
     }
 

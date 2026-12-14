@@ -115,9 +115,6 @@ extern "C" void on_led_changed()      { geelen_idf::ledTakeoverUser(); }
 extern "C" void on_audio_stats_log_changed() {
   g_engine.setStatsLogEnabled(g_cfg.getAudioStatsLogEnabled());
 }
-extern "C" void on_encoder_volume_live(uint8_t pct, bool muted) {
-  geelen_idf::volumeOnEncoderLive(pct, muted);
-}
 
 /** Called from `idf_api.cpp` appendSystemMetrics — forwards to `g_engine`. */
 extern "C" void geelen_engine_read_output_meters(float* pl, float* pr, float* rl, float* rr) {

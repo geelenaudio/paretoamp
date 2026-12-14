@@ -3,14 +3,14 @@
 //
 // Central Master & Per-Protocol Volume Coordinator.
 //
-// Two modes controlled by ConfigManager::getVolumeMode():
-//   - Software (default): Master volume and active protocol soft volume merge
-//     and steer each other. Turning Master/encoder adjusts the active protocol
-//     and vice versa, applying Master L/R gain once in AudioEngine.
-//   - Hardware: Master L/R + Mute act as the independent master output ceiling
-//     (adjustable only via Web UI Master/Split or the hardware rotary encoder).
-//     Each protocol maintains its own independent soft volume (0..100 + mute),
-//     and effective output gain is Master * ActiveProtocol.
+// Two encoder-target modes controlled by ConfigManager::getVolumeMode():
+//   - Software (default): Master volume ceiling and per-protocol soft volumes
+//     stay independent (`AudioEngine` always applies Master * ActiveProtocol).
+//     Normal encoder steers ActiveProtocol (synced bidirectionally with the
+//     active app/host), while holding >= 0.7 s temporarily switches to Master.
+//   - Hardware: Master and per-protocol soft volumes stay independent.
+//     Normal encoder steers Master L/R ceiling, while holding >= 0.7 s
+//     temporarily switches to ActiveProtocol soft volume.
 
 #pragma once
 
@@ -50,11 +50,17 @@ uint8_t volumeResolveInitialPct(VolProto p);
 /** Push Master L/R/muted + optional Software sync out to AudioEngine, DAC, LEDs, and active remote. */
 void volumeOnMasterChanged();
 
-/** Live unpersisted encoder rotation preview (preserves L/R balance & Hardware-mode protocol gain). */
-void volumeOnEncoderLive(uint8_t pct, bool muted);
+/** Live unpersisted encoder preview of Master L/R (preserves balance & active protocol gain). */
+void volumeOnEncoderMasterLive(uint8_t pct, bool muted);
 
-/** Persist ganged encoder setpoint while preserving any Master L/R balance offset. */
+/** Persist ganged Master encoder setpoint while preserving any Master L/R balance offset. */
 void volumeCommitMasterGanged(uint8_t pct, bool muted);
+
+/** Live unpersisted encoder preview of a protocol's soft volume (leaves Master unchanged). */
+void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted);
+
+/** Persist protocol soft volume from encoder & push to remote app/host (leaves Master unchanged). */
+void volumeCommitProto(VolProto p, uint8_t pct, bool muted);
 
 /** Apply initial volume & engine state when a protocol session starts / takes ownership. */
 void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init = true);
@@ -71,13 +77,11 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted);
 /** Re-evaluate engine gain & sync when volume_mode or init_vol_* settings change. */
 void volumeOnSettingsChanged();
 
-/** Effective mute state across Master + (in Hardware mode) active protocol soft mute. */
+/** Effective mute state across Master + active protocol soft mute. */
 bool volumeIsLiveMuted();
 
-/** Temporary Hardware Master override while encoder button is held >= 1 s. */
-void volumeSetHoldMasterActive(bool active);
-bool volumeIsHoldMasterActive();
-void volumeOnHoldMasterLive(uint8_t pct, bool muted);
-void volumeCommitHoldMaster(uint8_t pct, bool muted);
+/** Temporary opposite-mode override while encoder button is held >= 0.7 s. */
+void volumeSetHoldAltActive(bool active);
+bool volumeIsHoldAltActive();
 
 }  // namespace geelen_idf

@@ -34,7 +34,7 @@ ConfigManager* s_cfg = nullptr;
 std::atomic<uint8_t> s_proto_vol[kNumProtos];
 std::atomic<bool> s_proto_muted[kNumProtos];
 std::atomic<bool> s_live_muted{false};
-std::atomic<bool> s_hold_master{false};
+std::atomic<bool> s_hold_alt{false};
 std::atomic<bool> s_initialized{false};
 
 VolProto protoFromOwner(ArbOwner o) {
@@ -85,56 +85,29 @@ void applyEngineAndDac(uint8_t master_l, uint8_t master_r, bool master_muted, Vo
   const size_t idx = static_cast<size_t>(active);
   const uint8_t proto_pct = s_proto_vol[idx].load(std::memory_order_acquire);
   const bool proto_muted = s_proto_muted[idx].load(std::memory_order_acquire);
-  const bool hw_mode = (s_cfg->getVolumeMode() == VolumeMode::Hardware);
   const uint8_t master_pct = (master_l > master_r) ? master_l : master_r;
-  const bool eff_muted = master_muted || (hw_mode && proto_muted);
+  const bool eff_muted = master_muted || proto_muted;
   s_live_muted.store(eff_muted, std::memory_order_release);
   ledNotifyStateChanged();
 
   if (geelen_hal::dacHasHwVolume()) {
-    if (hw_mode) {
-      // Master drives hardware DAC amp; protocol softvol drives PCM stage.
-      geelen_hal::dacSetVolume(master_muted ? 0 : master_pct);
-      s_engine->setVolumeLR(100, 100);
-      s_engine->setMuted(false);
-      s_engine->setSoftVolume(proto_pct, proto_muted);
-    } else {
-      geelen_hal::dacSetVolume(master_muted ? 0 : master_pct);
-      s_engine->setVolumeLR(100, 100);
-      s_engine->setMuted(master_muted);
-      s_engine->setSoftVolume(100, false);
-    }
+    geelen_hal::dacSetVolume(master_muted ? 0 : master_pct);
+    s_engine->setVolumeLR(100, 100);
+    s_engine->setMuted(false);
+    s_engine->setSoftVolume(proto_pct, proto_muted);
     return;
   }
 
   geelen_hal::dacSetVolume(100);
-  if (hw_mode) {
-    s_engine->setVolumeLR(master_l, master_r);
-    s_engine->setMuted(master_muted);
-    s_engine->setSoftVolume(proto_pct, proto_muted);
-  } else {
-    s_engine->setVolumeLR(master_l, master_r);
-    s_engine->setMuted(master_muted);
-    s_engine->setSoftVolume(100, false);
-  }
+  s_engine->setVolumeLR(master_l, master_r);
+  s_engine->setMuted(master_muted);
+  s_engine->setSoftVolume(proto_pct, proto_muted);
 }
 
 void applyFromCfgUnlocked() {
   if (!s_cfg) return;
   const VolProto active = volumeActiveProto();
   applyEngineAndDac(s_cfg->getVolumeL(), s_cfg->getVolumeR(), s_cfg->isMuted(), active);
-}
-
-void syncMasterFromPct(uint8_t pct, bool muted) {
-  if (!s_cfg) return;
-  uint8_t nl = pct, nr = pct;
-  computeScaledMasterLR(pct, &nl, &nr);
-  if (s_cfg->getVolumeL() != nl || s_cfg->getVolumeR() != nr) {
-    s_cfg->setVolumeLR(nl, nr);
-  }
-  if (s_cfg->isMuted() != muted) {
-    s_cfg->setMuted(muted);
-  }
 }
 
 }  // namespace
@@ -233,36 +206,20 @@ void volumeOnMasterChanged() {
   const uint8_t m_r = s_cfg->getVolumeR();
   const uint8_t pct = (live >= 0) ? static_cast<uint8_t>(live) : ((m_l > m_r) ? m_l : m_r);
 
-  if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-    const VolProto active = volumeActiveProto();
-    const size_t idx = static_cast<size_t>(active);
-    s_proto_vol[idx].store(pct, std::memory_order_release);
-    s_proto_muted[idx].store(muted, std::memory_order_release);
-    pushToRemote(active, pct, muted);
-  }
-
   applyFromCfgUnlocked();
   a2dpNotifyLocalVolume();
   ledShowVolume(pct, muted);
   stateStreamMarkDirty();
 
-  ESP_LOGI(TAG, "master L=%u R=%u muted=%d mode=%s active=%s(%u%%)",
+  ESP_LOGI(TAG, "master L=%u R=%u muted=%d enc=%s active=%s(%u%%)",
            (unsigned)m_l, (unsigned)m_r, (int)muted,
            s_cfg->getVolumeMode() == VolumeMode::Hardware ? "hw" : "sw",
            volProtoName(volumeActiveProto()), (unsigned)volumeGetProtoPct(volumeActiveProto()));
 }
 
-void volumeOnEncoderLive(uint8_t pct, bool muted) {
+void volumeOnEncoderMasterLive(uint8_t pct, bool muted) {
   if (!s_cfg) return;
   const VolProto active = volumeActiveProto();
-  if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-    const size_t idx = static_cast<size_t>(active);
-    s_proto_vol[idx].store(pct, std::memory_order_release);
-    s_proto_muted[idx].store(muted, std::memory_order_release);
-    if (active == VolProto::Usb || active == VolProto::Snapclient) {
-      pushToRemote(active, pct, muted);
-    }
-  }
   uint8_t l = pct, r = pct;
   computeScaledMasterLR(pct, &l, &r);
   applyEngineAndDac(l, r, muted, active);
@@ -277,6 +234,37 @@ void volumeCommitMasterGanged(uint8_t pct, bool muted) {
   s_cfg->setVolumeLR(nl, nr);
   s_cfg->setMuted(muted);
   volumeOnMasterChanged();
+}
+
+void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
+  if (pct > VOLUME_MAX) pct = VOLUME_MAX;
+  const size_t idx = static_cast<size_t>(p);
+  if (idx >= kNumProtos) return;
+
+  s_proto_vol[idx].store(pct, std::memory_order_release);
+  s_proto_muted[idx].store(muted, std::memory_order_release);
+  if (p == VolProto::Usb || p == VolProto::Snapclient) {
+    pushToRemote(p, pct, muted);
+  }
+  if (s_cfg && p == volumeActiveProto()) {
+    applyFromCfgUnlocked();
+    ledShowVolume(pct, muted);
+  }
+}
+
+void volumeCommitProto(VolProto p, uint8_t pct, bool muted) {
+  if (pct > VOLUME_MAX) pct = VOLUME_MAX;
+  const size_t idx = static_cast<size_t>(p);
+  if (idx >= kNumProtos) return;
+
+  s_proto_vol[idx].store(pct, std::memory_order_release);
+  s_proto_muted[idx].store(muted, std::memory_order_release);
+  pushToRemote(p, pct, muted);
+  if (s_cfg && p == volumeActiveProto()) {
+    applyFromCfgUnlocked();
+    ledShowVolume(pct, muted);
+  }
+  stateStreamMarkDirty();
 }
 
 void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init) {
@@ -296,16 +284,6 @@ void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init) {
     s_proto_muted[idx].store(false, std::memory_order_release);
   }
 
-  if (s_cfg->getVolumeMode() == VolumeMode::Software && p == volumeActiveProto()) {
-    if (iv >= 0) {
-      syncMasterFromPct(start_pct, false);
-    } else {
-      const uint8_t m = s_cfg->getVolume();
-      s_proto_vol[idx].store(m, std::memory_order_release);
-      s_proto_muted[idx].store(s_cfg->isMuted(), std::memory_order_release);
-    }
-  }
-
   if (p == VolProto::Spotify) {
     pushToRemote(VolProto::Spotify, s_proto_vol[idx].load(std::memory_order_acquire),
                  s_proto_muted[idx].load(std::memory_order_acquire));
@@ -313,7 +291,7 @@ void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init) {
 
   applyFromCfgUnlocked();
   stateStreamMarkDirty();
-  ESP_LOGI(TAG, "session start %s -> %u%% (init=%d, master=%u%%, mode=%s)",
+  ESP_LOGI(TAG, "session start %s -> %u%% (init=%d, master=%u%%, enc=%s)",
            volProtoName(p), (unsigned)volumeGetProtoPct(p), (int)iv,
            (unsigned)s_cfg->getVolume(),
            s_cfg->getVolumeMode() == VolumeMode::Hardware ? "hw" : "sw");
@@ -321,24 +299,6 @@ void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init) {
 
 void volumeOnOwnerRestored() {
   if (!s_cfg) return;
-  const VolProto active = volumeActiveProto();
-  if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-    // In Software mode, returning to default owner merges active protocol back with Master
-    // unless Snapclient/Usb keeps Master unchanged.
-    const size_t idx = static_cast<size_t>(active);
-    if (active == VolProto::Usb) {
-      s_proto_vol[idx].store(s_cfg->getVolume(), std::memory_order_release);
-      s_proto_muted[idx].store(s_cfg->isMuted(), std::memory_order_release);
-      pushToRemote(VolProto::Usb, s_cfg->getVolume(), s_cfg->isMuted());
-    } else if (active == VolProto::Snapclient) {
-      // Snapclient either applies cached server volume or falls back to Master.
-      const int8_t iv = volumeGetProtoInit(VolProto::Snapclient);
-      if (iv >= 0) {
-        syncMasterFromPct((uint8_t)iv, false);
-        s_proto_vol[idx].store((uint8_t)iv, std::memory_order_release);
-      }
-    }
-  }
   applyFromCfgUnlocked();
   stateStreamMarkDirty();
 }
@@ -352,9 +312,6 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
   s_proto_muted[idx].store(muted, std::memory_order_release);
 
   if (is_active_owner && s_cfg) {
-    if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-      syncMasterFromPct(pct, muted);
-    }
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }
@@ -371,9 +328,6 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted) {
   pushToRemote(p, pct, muted);
 
   if (s_cfg && p == volumeActiveProto()) {
-    if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-      syncMasterFromPct(pct, muted);
-    }
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }
@@ -382,15 +336,6 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted) {
 
 void volumeOnSettingsChanged() {
   if (!s_cfg) return;
-  if (s_cfg->getVolumeMode() == VolumeMode::Software) {
-    const VolProto active = volumeActiveProto();
-    const size_t idx = static_cast<size_t>(active);
-    const uint8_t pct = s_cfg->getVolume();
-    const bool muted = s_cfg->isMuted();
-    s_proto_vol[idx].store(pct, std::memory_order_release);
-    s_proto_muted[idx].store(muted, std::memory_order_release);
-    pushToRemote(active, pct, muted);
-  }
   applyFromCfgUnlocked();
   stateStreamMarkDirty();
 }
@@ -399,52 +344,15 @@ bool volumeIsLiveMuted() {
   return s_live_muted.load(std::memory_order_acquire);
 }
 
-void volumeSetHoldMasterActive(bool active) {
-  const bool prev = s_hold_master.exchange(active, std::memory_order_acq_rel);
+void volumeSetHoldAltActive(bool active) {
+  const bool prev = s_hold_alt.exchange(active, std::memory_order_acq_rel);
   if (prev != active) {
     stateStreamMarkDirty();
   }
 }
 
-bool volumeIsHoldMasterActive() {
-  return s_hold_master.load(std::memory_order_acquire);
-}
-
-void volumeOnHoldMasterLive(uint8_t pct, bool muted) {
-  if (!s_cfg) return;
-  const VolProto active = volumeActiveProto();
-  uint8_t l = pct, r = pct;
-  computeScaledMasterLR(pct, &l, &r);
-  if (s_cfg->getVolumeMode() == VolumeMode::Hardware) {
-    applyEngineAndDac(l, r, muted, active);
-  } else {
-    s_live_muted.store(muted, std::memory_order_release);
-    ledNotifyStateChanged();
-    if (geelen_hal::dacHasHwVolume()) {
-      const uint8_t m_pct = (l > r) ? l : r;
-      geelen_hal::dacSetVolume(muted ? 0 : m_pct);
-      if (s_engine) s_engine->setVolumeLR(100, 100);
-    } else if (s_engine) {
-      geelen_hal::dacSetVolume(100);
-      s_engine->setVolumeLR(l, r);
-    }
-    if (s_engine) {
-      s_engine->setMuted(muted);
-      s_engine->setSoftVolume(100, false);
-    }
-  }
-  ledShowVolume(pct, muted);
-  a2dpNotifyLocalVolume();
-}
-
-void volumeCommitHoldMaster(uint8_t pct, bool muted) {
-  if (!s_cfg) return;
-  uint8_t nl = pct, nr = pct;
-  computeScaledMasterLR(pct, &nl, &nr);
-  s_cfg->setVolumeLR(nl, nr);
-  s_cfg->setMuted(muted);
-  volumeOnHoldMasterLive(pct, muted);
-  stateStreamMarkDirty();
+bool volumeIsHoldAltActive() {
+  return s_hold_alt.load(std::memory_order_acquire);
 }
 
 }  // namespace geelen_idf
