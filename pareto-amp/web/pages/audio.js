@@ -434,19 +434,6 @@ function ProtocolVolumeRow({
           }} />
         <span class="chip">${v}%</span>
       </div>
-      <${KnobStepControl}
-        label=${t("aud.step.knob")}
-        value=${serverStep}
-        presets=${KNOB_STEP_PRESETS}
-        min=${1}
-        max=${50}
-        onChangeValue=${async (nextStep) => {
-          try {
-            await api.setVolumeSettings({ enc_step: { [def.key]: nextStep } });
-          } catch (e) {
-            toast(String(e), "err");
-          }
-        }} />
       <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
           <span style="font-size: var(--text-xs); color: var(--fg-1);">${t("aud.protos.initial")}</span>
@@ -568,6 +555,19 @@ function ProtocolVolumeRow({
           `}
         </div>
       ` : ""}
+      <${KnobStepControl}
+        label=${t("aud.step.knob")}
+        value=${serverStep}
+        presets=${KNOB_STEP_PRESETS}
+        min=${1}
+        max=${50}
+        onChangeValue=${async (nextStep) => {
+          try {
+            await api.setVolumeSettings({ enc_step: { [def.key]: nextStep } });
+          } catch (e) {
+            toast(String(e), "err");
+          }
+        }} />
     </div>
   `;
 }
