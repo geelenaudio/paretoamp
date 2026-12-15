@@ -16,11 +16,13 @@
 #include "idf_config_manager.h"
 #include "idf_volume.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include "lwip/inet.h"
@@ -123,7 +125,7 @@ bool sendTcpRequest(const char* host, uint16_t port, const char* data, size_t le
         if (out_rx_len) *out_rx_len = got;
         ok = (got > 0);
       } else {
-        char rx[256];
+        char rx[64];
         (void)::recv(fd, rx, sizeof(rx), 0);
         ok = true;
       }
@@ -161,13 +163,19 @@ bool checkClientConnectedOnServer(const char* host) {
       mac_str);
   if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return false;
 
-  char rx[768];
-  if (!sendHttpJsonRpcPost(host, json, (size_t)jlen, rx, sizeof(rx))) {
+  constexpr size_t kRxCap = 768;
+  char* rx = static_cast<char*>(heap_caps_malloc(kRxCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!rx) rx = static_cast<char*>(malloc(kRxCap));
+  if (!rx) return false;
+
+  if (!sendHttpJsonRpcPost(host, json, (size_t)jlen, rx, kRxCap)) {
+    free(rx);
     return false;
   }
   const char* body = strstr(rx, "\r\n\r\n");
   body = body ? (body + 4) : rx;
   cJSON* root = cJSON_Parse(body);
+  free(rx);
   if (!root) return false;
 
   bool is_conn = false;
@@ -186,19 +194,23 @@ bool pushClientVolumeRpc(const char* host, uint16_t stream_port, uint8_t pct, bo
   char mac_str[18];
   readStaMacStr(mac_str);
 
-  char json[224];
+  char json[232];
   const int jlen = snprintf(
       json, sizeof(json),
       "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"Client.SetVolume\","
       "\"params\":{\"id\":\"%s\",\"volume\":{\"muted\":%s,\"percent\":%u}}}",
       mac_str, muted ? "true" : "false", (unsigned)pct);
-  if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return false;
+  if (jlen <= 0 || (size_t)jlen + 2 >= sizeof(json)) return false;
 
   const uint16_t ctrl_port = (stream_port < 65535) ? (uint16_t)(stream_port + 1) : 1705;
-  char tcp_msg[232];
-  memcpy(tcp_msg, json, (size_t)jlen);
-  tcp_msg[jlen] = '\r';
-  tcp_msg[jlen + 1] = '\n';
+
+  auto try_tcp = [&]() -> bool {
+    json[jlen] = '\r';
+    json[jlen + 1] = '\n';
+    const bool sent = sendTcpRequest(host, ctrl_port, json, (size_t)jlen + 2, nullptr, 0, nullptr);
+    json[jlen] = '\0';
+    return sent;
+  };
 
   if (prefer_http) {
     if (sendHttpJsonRpcPost(host, json, (size_t)jlen, nullptr, 0)) {
@@ -206,14 +218,14 @@ bool pushClientVolumeRpc(const char* host, uint16_t stream_port, uint8_t pct, bo
                log_prefix, host, (unsigned)pct, (int)muted);
       return true;
     }
-    if (sendTcpRequest(host, ctrl_port, tcp_msg, (size_t)jlen + 2, nullptr, 0, nullptr)) {
+    if (try_tcp()) {
       ESP_LOGI(TAG, "%s TCP -> %s:%u pct=%u muted=%d",
                log_prefix, host, (unsigned)ctrl_port, (unsigned)pct, (int)muted);
       return true;
     }
   } else {
     // 1) Try Snapserver raw TCP JSON-RPC port (stream_port + 1, default 1705).
-    if (sendTcpRequest(host, ctrl_port, tcp_msg, (size_t)jlen + 2, nullptr, 0, nullptr)) {
+    if (try_tcp()) {
       ESP_LOGI(TAG, "%s -> %s:%u pct=%u muted=%d",
                log_prefix, host, (unsigned)ctrl_port, (unsigned)pct, (int)muted);
       return true;
@@ -300,10 +312,21 @@ void snapVolTask(void*) {
   }
 }
 
+std::atomic<bool> s_vol_creating{false};
+
 void ensureVolTask() {
-  if (!s_vol_task) {
-    // Keep stack in internal DRAM on S3 per FreeRTOS stack rule.
-    xTaskCreatePinnedToCore(snapVolTask, "snap-vol", 4096, nullptr, 4, &s_vol_task, 0);
+  if (!s_vol_task && !s_vol_creating.exchange(true, std::memory_order_acq_rel)) {
+    // Keep stack in internal DRAM on S3 per FreeRTOS stack rule; 6144 B
+    // accommodates lwIP TCP/HTTP RPC + ESP_LOG/SSE hook formatting with margin.
+    const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        snapVolTask, "snap-vol", 6144, nullptr, 4, &s_vol_task, 0,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (ok != pdPASS) {
+      s_vol_task = nullptr;
+      s_vol_creating.store(false, std::memory_order_release);
+      ESP_LOGE(TAG, "snap-vol task create failed");
+      return;
+    }
   }
   if (s_vol_task) xTaskNotifyGive(s_vol_task);
 }
