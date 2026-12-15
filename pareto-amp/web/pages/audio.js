@@ -34,6 +34,7 @@ function readVolume(s) {
       protocols: v.protocols || {},
       enc_double_click_ms: typeof v.enc_double_click_ms === "number" ? clamp(v.enc_double_click_ms, 100, 2000) : 400,
       enc_hold_ms: typeof v.enc_hold_ms === "number" ? clamp(v.enc_hold_ms, 150, 3000) : 401,
+      enc_step_master: typeof v.enc_step_master === "number" ? clamp(v.enc_step_master, 1, 50) : 3,
     };
   }
   if (typeof v.volume === "number") {
@@ -158,6 +159,135 @@ const IDLE_SPECS = {
   },
 };
 
+const KNOB_STEP_PRESETS = [1, 2, 3, 5, 10, 20];
+const USB_STEP_PRESETS = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
+
+function KnobStepControl({
+  label,
+  value,
+  presets,
+  min,
+  max,
+  sliderStep = 1,
+  allowCustom = true,
+  onChangeValue,
+}) {
+  const [localV, setLocalV] = useState(value);
+  const [draft, setDraft] = useState(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const dragging = useRef(false);
+  const echoUntil = useRef(0);
+  const commitT = useRef(null);
+  const customInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!dragging.current && Date.now() >= echoUntil.current) {
+      setLocalV(value);
+    }
+  }, [value]);
+
+  function commit(next) {
+    echoUntil.current = Date.now() + 450;
+    clearTimeout(commitT.current);
+    commitT.current = setTimeout(() => onChangeValue(next), 40);
+  }
+
+  const isPreset = presets.includes(localV);
+  const showCustom = allowCustom && (!isPreset || customOpen);
+  const sliderMax = allowCustom ? Math.max(20, localV) : max;
+  const fillPct = Math.round(((localV - min) / Math.max(1, sliderMax - min)) * 100);
+
+  return html`
+    <div style="margin-top: var(--sp-2);">
+      <div class="row--between" style="gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-1);">
+        <span style="font-size: var(--text-xs); color: var(--fg-1);">${label}</span>
+        <div class="pill-group" style="flex-wrap: wrap;">
+          ${presets.map((p) => html`
+            <button
+              key=${p}
+              type="button"
+              class=${"btn" + (localV === p && !customOpen ? " btn--primary" : "")}
+              style="padding: 3px 8px; font-size: var(--text-xs);"
+              onClick=${() => {
+                setCustomOpen(false);
+                setDraft(null);
+                setLocalV(p);
+                commit(p);
+              }}>${p}%</button>
+          `)}
+          ${allowCustom ? html`
+            <button
+              type="button"
+              class=${"btn" + (showCustom ? " btn--primary" : "")}
+              style="padding: 3px 8px; font-size: var(--text-xs);"
+              onClick=${() => {
+                setCustomOpen(true);
+                setDraft(String(localV));
+                setTimeout(() => customInputRef.current?.focus(), 0);
+              }}>${t("aud.step.custom")}</button>
+          ` : ""}
+        </div>
+      </div>
+      <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
+        <input
+          class="slider"
+          type="range"
+          min=${min}
+          max=${sliderMax}
+          step=${sliderStep}
+          value=${localV}
+          style=${`flex: 1; min-width: 160px; --fill:${fillPct}`}
+          onInput=${(e) => {
+            dragging.current = true;
+            const n = parseInt(e.target.value, 10);
+            setCustomOpen(false);
+            setDraft(null);
+            setLocalV(n);
+          }}
+          onChange=${(e) => {
+            dragging.current = false;
+            const n = clamp(parseInt(e.target.value, 10) || min, min, max);
+            setLocalV(n);
+            commit(n);
+          }} />
+        <span class="chip">${localV}%</span>
+        ${showCustom ? html`
+          <label class="row" style="gap: 4px; font-size: var(--text-xs); color: var(--fg-1);">
+            <input
+              ref=${customInputRef}
+              type="number"
+              min=${min}
+              max=${max}
+              step="1"
+              value=${draft !== null ? draft : String(localV)}
+              style="width: 60px; padding: 4px 6px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-0); font-size: var(--text-xs);"
+              onFocus=${() => {
+                dragging.current = true;
+                setDraft(String(localV));
+              }}
+              onInput=${(e) => setDraft(e.target.value)}
+              onBlur=${(e) => {
+                dragging.current = false;
+                const n = parseInt(e.target.value, 10);
+                setDraft(null);
+                if (Number.isFinite(n)) {
+                  const cl = clamp(n, min, max);
+                  setLocalV(cl);
+                  if (presets.includes(cl)) setCustomOpen(false);
+                  commit(cl);
+                }
+              }}
+              onKeyDown=${(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }} />
+            <span>%</span>
+          </label>
+        ` : ""}
+      </div>
+    </div>
+  `;
+}
+
 function ProtocolVolumeRow({
   def,
   entry,
@@ -171,6 +301,7 @@ function ProtocolVolumeRow({
   const serverV = typeof entry?.v === "number" ? entry.v : 100;
   const serverMuted = !!entry?.muted;
   const serverInit = typeof entry?.init === "number" ? entry.init : -1;
+  const serverStep = typeof entry?.enc_step === "number" ? clamp(entry.enc_step, 1, 50) : 3;
   const serverIdleS = typeof entry?.idle_disconnect_s === "number"
     ? entry.idle_disconnect_s
     : (idleSpec ? idleSpec.defaultSec : 0);
@@ -303,7 +434,19 @@ function ProtocolVolumeRow({
           }} />
         <span class="chip">${v}%</span>
       </div>
-
+      <${KnobStepControl}
+        label=${t("aud.step.knob")}
+        value=${serverStep}
+        presets=${KNOB_STEP_PRESETS}
+        min=${1}
+        max=${50}
+        onChangeValue=${async (nextStep) => {
+          try {
+            await api.setVolumeSettings({ enc_step: { [def.key]: nextStep } });
+          } catch (e) {
+            toast(String(e), "err");
+          }
+        }} />
       <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
           <span style="font-size: var(--text-xs); color: var(--fg-1);">${t("aud.protos.initial")}</span>
@@ -449,6 +592,7 @@ export default function Audio({ api, toast }) {
   const [dblDraft, setDblDraft] = useState(null);
   const [holdMs, setHoldMs] = useState(401);
   const [holdDraft, setHoldDraft] = useState(null);
+  const [stepMaster, setStepMaster] = useState(3);
 
   const [master, setMaster] = useState(80);
   const [balance, setBalance] = useState(0);
@@ -485,6 +629,9 @@ export default function Audio({ api, toast }) {
       }
       if (!draggingHold.current && Date.now() >= echoHoldUntil.current && typeof vol.enc_hold_ms === "number") {
         setHoldMs(vol.enc_hold_ms);
+      }
+      if (typeof vol.enc_step_master === "number") {
+        setStepMaster(clamp(vol.enc_step_master, 1, 50));
       }
       if (Date.now() >= modeEchoUntil.current) {
         setVolMode(vol.mode);
@@ -699,6 +846,22 @@ export default function Audio({ api, toast }) {
           </div>
         </div>
       `}
+      <div style="margin-top: var(--sp-4); padding-top: var(--sp-3); border-top: 1px solid var(--line);">
+        <${KnobStepControl}
+          label=${t("aud.step.knob")}
+          value=${stepMaster}
+          presets=${KNOB_STEP_PRESETS}
+          min=${1}
+          max=${50}
+          onChangeValue=${async (nextStep) => {
+            setStepMaster(nextStep);
+            try {
+              await api.setVolumeSettings({ enc_step_master: nextStep });
+            } catch (e) {
+              toast(String(e), "err");
+            }
+          }} />
+      </div>
     </div>
 
     <div class="card">
@@ -921,6 +1084,21 @@ export default function Audio({ api, toast }) {
                    style=${`--fill:${usbEntry.v ?? 100}; opacity: .75;`} />
             <span class="chip">${usbEntry.v ?? 100}%</span>
           </div>
+          <${KnobStepControl}
+            label=${t("aud.step.usb")}
+            value=${typeof usbEntry.enc_step === "number" ? clamp(usbEntry.enc_step, 2, 20) : 2}
+            presets=${USB_STEP_PRESETS}
+            min=${2}
+            max=${20}
+            sliderStep=${2}
+            allowCustom=${false}
+            onChangeValue=${async (nextStep) => {
+              try {
+                await api.setVolumeSettings({ enc_step: { usb: nextStep } });
+              } catch (e) {
+                toast(String(e), "err");
+              }
+            }} />
         </div>
       ` : ""}
     </div>

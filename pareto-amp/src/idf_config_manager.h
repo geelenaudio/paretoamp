@@ -148,6 +148,12 @@ struct Config {
   uint16_t spotify_idle_sec; // 0 = never, 1..600 = stop-track disconnect s (default 1)
   uint16_t enc_double_click_ms; // 100..2000 ms double-click skip window (default 400)
   uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 401)
+  uint8_t enc_step_master;      // 1..50 % per encoder detent on Master (default 3)
+  uint8_t enc_step_snap;        // 1..50 % per encoder detent on Snapclient (default 3)
+  uint8_t enc_step_airplay;     // 1..50 % per encoder detent on AirPlay (default 3)
+  uint8_t enc_step_spotify;     // 1..50 % per encoder detent on Spotify (default 3)
+  uint8_t enc_step_dlna;        // 1..50 % per encoder detent on DLNA (default 3)
+  uint8_t enc_step_usb;         // 2..20 even % per encoder detent on USB Host (default 2)
   StereoMode stereo_mode;
   bool ch_l_on;
   bool ch_r_on;
@@ -228,6 +234,18 @@ class ConfigManager {
   void setEncDoubleClickMs(uint16_t ms);
   uint16_t getEncHoldMs() const { return config_.enc_hold_ms; }
   void setEncHoldMs(uint16_t ms);
+  uint8_t getEncStepMaster() const { return config_.enc_step_master; }
+  void setEncStepMaster(uint8_t pct);
+  uint8_t getEncStepSnap() const { return config_.enc_step_snap; }
+  void setEncStepSnap(uint8_t pct);
+  uint8_t getEncStepAirPlay() const { return config_.enc_step_airplay; }
+  void setEncStepAirPlay(uint8_t pct);
+  uint8_t getEncStepSpotify() const { return config_.enc_step_spotify; }
+  void setEncStepSpotify(uint8_t pct);
+  uint8_t getEncStepDlna() const { return config_.enc_step_dlna; }
+  void setEncStepDlna(uint8_t pct);
+  uint8_t getEncStepUsb() const { return config_.enc_step_usb; }
+  void setEncStepUsb(uint8_t pct);
 
   // ---- Channels ---------------------------------------------------------
   StereoMode getStereoMode() const { return config_.stereo_mode; }

@@ -154,13 +154,28 @@ void encoder_task(void*) {
       }
       if (detents != 0) {
         const bool usb_sw = (!hw_target && active_proto == VolProto::Usb);
+        int step_pct = usb_sw ? kUsbSoftwareDetentStepPct : kDetentVolumeStepPct;
+        if (s_cfg) {
+          if (hw_target) {
+            step_pct = (int)s_cfg->getEncStepMaster();
+          } else {
+            switch (active_proto) {
+              case VolProto::Snapclient: step_pct = (int)s_cfg->getEncStepSnap(); break;
+              case VolProto::AirPlay:    step_pct = (int)s_cfg->getEncStepAirPlay(); break;
+              case VolProto::Spotify:    step_pct = (int)s_cfg->getEncStepSpotify(); break;
+              case VolProto::DLNA:       step_pct = (int)s_cfg->getEncStepDlna(); break;
+              case VolProto::Usb:        step_pct = (int)s_cfg->getEncStepUsb(); break;
+              default:                   step_pct = (int)s_cfg->getEncStepMaster(); break;
+            }
+          }
+        }
         int v = 0;
         if (usb_sw) {
           // Match Windows' native 2% HID volume step and align onto even steps.
           const int aligned = (detents > 0) ? ((int)live_pct & ~1) : (((int)live_pct + 1) & ~1);
-          v = aligned + (int)detents * kUsbSoftwareDetentStepPct;
+          v = aligned + (int)detents * step_pct;
         } else {
-          v = (int)live_pct + (int)detents * kDetentVolumeStepPct;
+          v = (int)live_pct + (int)detents * step_pct;
         }
         if (v < 0) v = 0;
         if (v > 100) v = 100;

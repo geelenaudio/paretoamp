@@ -59,6 +59,23 @@ static const char* NVS_KEY_AP_IDLE_S     = "ap_idle_s";
 static const char* NVS_KEY_SPOT_IDLE_S   = "spot_idle_s";
 static const char* NVS_KEY_ENC_DBL_MS    = "enc_dbl_ms";
 static const char* NVS_KEY_ENC_HOLD_MS   = "enc_hold_ms";
+static const char* NVS_KEY_ENC_STEP_MST  = "enc_step_mst";
+static const char* NVS_KEY_ENC_STEP_SNP  = "enc_step_snp";
+static const char* NVS_KEY_ENC_STEP_AP   = "enc_step_ap";
+static const char* NVS_KEY_ENC_STEP_SPT  = "enc_step_spt";
+static const char* NVS_KEY_ENC_STEP_DLN  = "enc_step_dln";
+static const char* NVS_KEY_ENC_STEP_USB  = "enc_step_usb";
+
+static uint8_t sanitizeEncStep(uint8_t pct, bool even_usb) {
+  if (even_usb) {
+    if (pct <= 2u) return 2u;
+    if (pct >= 20u) return 20u;
+    return static_cast<uint8_t>((pct + 1u) & ~1u);
+  }
+  if (pct < 1u) return 1u;
+  if (pct > 50u) return 50u;
+  return pct;
+}
 static const char* NVS_KEY_CH_MODE       = "ch_mode";
 static const char* NVS_KEY_CH_L_ON       = "ch_l_on";
 static const char* NVS_KEY_CH_R_ON       = "ch_r_on";
@@ -266,6 +283,12 @@ void ConfigManager::loadDefaults() {
   config_.spotify_idle_sec = 1;
   config_.enc_double_click_ms = 400;
   config_.enc_hold_ms = 401;
+  config_.enc_step_master = 3;
+  config_.enc_step_snap = 3;
+  config_.enc_step_airplay = 3;
+  config_.enc_step_spotify = 3;
+  config_.enc_step_dlna = 3;
+  config_.enc_step_usb = 2;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
@@ -441,6 +464,17 @@ bool ConfigManager::load() {
       config_.enc_hold_ms = raw;
     }
   }
+  const auto load_step = [&](const char* key, uint8_t& out, bool even_usb) {
+    if (nvs_get_u8(h, key, &tmp8) == ESP_OK) {
+      out = sanitizeEncStep(tmp8, even_usb);
+    }
+  };
+  load_step(NVS_KEY_ENC_STEP_MST, config_.enc_step_master, false);
+  load_step(NVS_KEY_ENC_STEP_SNP, config_.enc_step_snap, false);
+  load_step(NVS_KEY_ENC_STEP_AP,  config_.enc_step_airplay, false);
+  load_step(NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify, false);
+  load_step(NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna, false);
+  load_step(NVS_KEY_ENC_STEP_USB, config_.enc_step_usb, true);
 
   if (nvs_get_u8(h, NVS_KEY_CH_MODE, &tmp8) == ESP_OK)
     config_.stereo_mode = (tmp8 == 1) ? StereoMode::Mono : StereoMode::Stereo;
@@ -845,6 +879,12 @@ bool ConfigManager::save() {
     nvs_set_u16(h, NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec);
     nvs_set_u16(h, NVS_KEY_ENC_DBL_MS, config_.enc_double_click_ms);
     nvs_set_u16(h, NVS_KEY_ENC_HOLD_MS, config_.enc_hold_ms);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_MST, config_.enc_step_master);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_SNP, config_.enc_step_snap);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_AP,  config_.enc_step_airplay);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_USB, config_.enc_step_usb);
     nvs_set_u8(h, NVS_KEY_CH_MODE, config_.stereo_mode == StereoMode::Mono ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_L_ON, config_.ch_l_on ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_R_ON, config_.ch_r_on ? 1 : 0);
@@ -1066,6 +1106,30 @@ void ConfigManager::setEncHoldMs(uint16_t ms) {
   if (ms < 150u) ms = 150u;
   if (ms > 3000u) ms = 3000u;
   config_.enc_hold_ms = ms;
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepMaster(uint8_t pct) {
+  config_.enc_step_master = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepSnap(uint8_t pct) {
+  config_.enc_step_snap = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepAirPlay(uint8_t pct) {
+  config_.enc_step_airplay = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepSpotify(uint8_t pct) {
+  config_.enc_step_spotify = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepDlna(uint8_t pct) {
+  config_.enc_step_dlna = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepUsb(uint8_t pct) {
+  config_.enc_step_usb = sanitizeEncStep(pct, true);
   markDirtyAudio();
 }
 
@@ -1585,6 +1649,12 @@ void ConfigManager::resetAudio() {
   config_.spotify_idle_sec = 1;
   config_.enc_double_click_ms = 400;
   config_.enc_hold_ms = 401;
+  config_.enc_step_master = 3;
+  config_.enc_step_snap = 3;
+  config_.enc_step_airplay = 3;
+  config_.enc_step_spotify = 3;
+  config_.enc_step_dlna = 3;
+  config_.enc_step_usb = 2;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;

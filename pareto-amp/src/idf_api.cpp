@@ -425,19 +425,29 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
   cJSON_AddStringToObject(vol, "active_protocol", volProtoName(volumeActiveProto()));
   cJSON_AddNumberToObject(vol, "enc_double_click_ms", cfg->getEncDoubleClickMs());
   cJSON_AddNumberToObject(vol, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON_AddNumberToObject(vol, "enc_step_master", cfg->getEncStepMaster());
   cJSON* protos = cJSON_CreateObject();
   const auto add_p = [&](VolProto p) {
     cJSON* po = cJSON_CreateObject();
     cJSON_AddNumberToObject(po, "v", volumeGetProtoPct(p));
     cJSON_AddBoolToObject(po, "muted", volumeGetProtoMuted(p));
     cJSON_AddNumberToObject(po, "init", volumeGetProtoInit(p));
+    uint8_t step = 3;
     if (p == VolProto::Snapclient) {
+      step = cfg->getEncStepSnap();
       cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getSnapIdleSec());
     } else if (p == VolProto::AirPlay) {
+      step = cfg->getEncStepAirPlay();
       cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getAirplayIdleSec());
     } else if (p == VolProto::Spotify) {
+      step = cfg->getEncStepSpotify();
       cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getSpotifyIdleSec());
+    } else if (p == VolProto::DLNA) {
+      step = cfg->getEncStepDlna();
+    } else if (p == VolProto::Usb) {
+      step = cfg->getEncStepUsb();
     }
+    cJSON_AddNumberToObject(po, "enc_step", step);
     cJSON_AddItemToObject(protos, volProtoName(p), po);
   };
   add_p(VolProto::Snapclient);
@@ -930,6 +940,32 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
     const int v = hold_ms->valueint;
     cfg->setEncHoldMs(v < 150 ? 150u : (v > 3000 ? 3000u : (uint16_t)v));
   }
+  const cJSON* step_mst = cJSON_GetObjectItemCaseSensitive(body, "enc_step_master");
+  if (step_mst && cJSON_IsNumber(step_mst)) {
+    const int v = step_mst->valueint;
+    cfg->setEncStepMaster(v < 1 ? 1u : (v > 50 ? 50u : (uint8_t)v));
+  }
+  const cJSON* steps = cJSON_GetObjectItemCaseSensitive(body, "enc_step");
+  if (cJSON_IsObject(steps)) {
+    struct StepRow {
+      const char* name;
+      void (ConfigManager::*setter)(uint8_t);
+    };
+    const StepRow kStepRows[] = {
+      {"snapclient", &ConfigManager::setEncStepSnap},
+      {"airplay",    &ConfigManager::setEncStepAirPlay},
+      {"spotify",    &ConfigManager::setEncStepSpotify},
+      {"dlna",       &ConfigManager::setEncStepDlna},
+      {"usb",        &ConfigManager::setEncStepUsb},
+    };
+    for (const auto& row : kStepRows) {
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(steps, row.name);
+      if (it && cJSON_IsNumber(it)) {
+        const int v = it->valueint;
+        (cfg->*row.setter)(v < 1 ? 1u : (v > 50 ? 50u : (uint8_t)v));
+      }
+    }
+  }
   cJSON_Delete(body);
 
   if (spot_idle_changed) spotifyOnIdleSettingChanged();
@@ -950,6 +986,14 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   cJSON_AddNumberToObject(rj, "spotify_idle_s", (double)cfg->getSpotifyIdleSec());
   cJSON_AddNumberToObject(rj, "enc_double_click_ms", cfg->getEncDoubleClickMs());
   cJSON_AddNumberToObject(rj, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON_AddNumberToObject(rj, "enc_step_master", cfg->getEncStepMaster());
+  cJSON* r_steps = cJSON_CreateObject();
+  cJSON_AddNumberToObject(r_steps, "snapclient", cfg->getEncStepSnap());
+  cJSON_AddNumberToObject(r_steps, "airplay", cfg->getEncStepAirPlay());
+  cJSON_AddNumberToObject(r_steps, "spotify", cfg->getEncStepSpotify());
+  cJSON_AddNumberToObject(r_steps, "dlna", cfg->getEncStepDlna());
+  cJSON_AddNumberToObject(r_steps, "usb", cfg->getEncStepUsb());
+  cJSON_AddItemToObject(rj, "enc_step", r_steps);
   return send_json(req, rj);
 }
 

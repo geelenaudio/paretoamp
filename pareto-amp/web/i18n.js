@@ -259,6 +259,9 @@ const MESSAGES = {
   "aud.protos.stopTrack": ["Stop track to disconnect:", "Zatrzymanie utworu do rozłączenia:"],
   "aud.protos.usbHost": ["USB Host", "Host USB"],
   "aud.protos.usbHint": ["Controlled by USB host (Windows / macOS)", "Sterowane przez host USB (Windows / macOS)"],
+  "aud.step.knob": ["Knob step:", "Krok pokrętła:"],
+  "aud.step.usb": ["USB step:", "Krok USB:"],
+  "aud.step.custom": ["Custom", "Własny"],
 
   "aud.hint.snapclient": ["Initial level applies before Snapserver pushes ServerSettings.", "Poziom początkowy działa przed wysłaniem ServerSettings przez Snapserver."],
   "aud.hint.airplay": ["Applied when a new AirPlay 1 / AirPlay 2 session starts.", "Ustawiana przy starcie nowej sesji AirPlay 1 / AirPlay 2."],
