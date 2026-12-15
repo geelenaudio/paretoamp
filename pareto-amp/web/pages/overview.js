@@ -208,6 +208,7 @@ export default function Overview({ api, navigate, toast }) {
   if (!state) return html`<div class="stub">${t("ov.loading")}</div>`;
 
   const mode = state.mode || (state.source === 0 ? "bluetooth" : "snapclient");
+  const effMuted = !!(state.volume?.muted || state.volume?.protocols?.[state.volume?.active_protocol]?.muted);
 
   // Derived metrics.
   const heapPct = sys && sys.free_heap != null && sys.min_free_heap != null
@@ -281,7 +282,7 @@ export default function Overview({ api, navigate, toast }) {
         <div class="card__value">${modeLabel(mode)}</div>
         <div class="card__sub">
           <span class="pill pill--ok">${t("common.active")}</span>
-          ${state.volume?.muted ? html`<span class="pill pill--warn" style="margin-left:6px">${t("common.muted")}</span>` : ""}
+          ${effMuted ? html`<span class="pill pill--warn" style="margin-left:6px">${t("common.muted")}</span>` : ""}
         </div>
       </div>
 
@@ -298,7 +299,7 @@ export default function Overview({ api, navigate, toast }) {
           ${state.channels?.stereo_mono === "mono" ? t("ov.monoSum") : t("ov.stereo")} ·
           ${state.channels?.l_on === false ? t("ov.lOff") : ""}
           ${state.channels?.r_on === false ? t("ov.rOff") : ""}
-          ${t("ov.mutedFlag", { val: state.volume?.muted ? t("ov.yes") : t("ov.no") })}
+          ${t("ov.mutedFlag", { val: effMuted ? t("ov.yes") : t("ov.no") })}
         </div>
       </div>
 

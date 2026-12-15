@@ -16,6 +16,7 @@
 #include "idf_usb_audio.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include <atomic>
 #include <cmath>
@@ -36,6 +37,7 @@ std::atomic<bool> s_proto_muted[kNumProtos];
 std::atomic<bool> s_live_muted{false};
 std::atomic<bool> s_hold_alt{false};
 std::atomic<bool> s_initialized{false};
+std::atomic<int64_t> s_spot_local_zero_until_us{0};
 
 VolProto protoFromOwner(ArbOwner o) {
   switch (o) {
@@ -93,6 +95,11 @@ void pushToRemote(VolProto p, uint8_t pct, bool muted) {
   if (p == VolProto::Snapclient) {
     snapclientSetRemoteVolumePct(pct, muted);
   } else if (p == VolProto::Spotify) {
+    if (pct == 0 && !muted) {
+      s_spot_local_zero_until_us.store(esp_timer_get_time() + 1500000LL, std::memory_order_release);
+    } else {
+      s_spot_local_zero_until_us.store(0, std::memory_order_release);
+    }
     spotifySetRemoteVolumePct(eff);
   } else if (p == VolProto::AirPlay) {
     airplaySetRemoteVolumePct(eff);
@@ -330,10 +337,21 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
-  // Spotify Connect has no separate mute flag and sends 0% volume after local mute push.
-  if (p == VolProto::Spotify && pct == 0 && !muted &&
-      arbitrator().isInMuteGrace(ArbOwner::Spotify)) {
-    return;
+  if (p == VolProto::Spotify && pct == 0 && !muted) {
+    // 1) Echo of a local mute push (eff=0): keep saved pre-mute pct & muted=true.
+    if (s_proto_muted[idx].load(std::memory_order_acquire) ||
+        arbitrator().isInMuteGrace(ArbOwner::Spotify)) {
+      return;
+    }
+    // 2) Spotify Connect has no separate mute flag; muting in the Spotify app
+    // sends 0%. Preserve pre-mute pct and treat as muted unless caused by a
+    // local unmuted 0% adjustment from the encoder or Web UI.
+    const int64_t zero_guard = s_spot_local_zero_until_us.load(std::memory_order_acquire);
+    const uint8_t prev_pct = s_proto_vol[idx].load(std::memory_order_acquire);
+    if (is_active_owner && prev_pct > 0 && esp_timer_get_time() >= zero_guard) {
+      pct = prev_pct;
+      muted = true;
+    }
   }
 
   s_proto_vol[idx].store(pct, std::memory_order_release);

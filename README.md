@@ -126,7 +126,7 @@ Full wiring & verification walkthrough: [docs/hardware/amped-s3-n16r8-wiring-fla
 
 Default `16 MB` factory binary (`bootloader` + `partitions_s3_16mb.csv` + `ota_data` + `app` + `3 MB` SPIFFS Web UI & 8 voice prompts):
 
-- **Newest / Default (`v0.2.7` `feat/encoder` build, `48 kHz` UAC2 + HID sync + AirPlay 2 + VolumeMode + EN/PL UI):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin) (`11,665,408` bytes, SHA-256 `32D477514D59BCF8E57226C1BA93D63C0E4589EEB3910C89BED789EAFF34171B`)
+- **Newest / Default (`v0.2.7` `feat/encoder` build, `48 kHz` UAC2 + HID sync + AirPlay 2 + VolumeMode + EN/PL UI):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin) (`11,665,408` bytes, SHA-256 `1C9B6D4AE636A93F0B3850D3684EC94C41D31DAA2F83B79F0DF95610E3FFAEE6`)
 - All variants & checksums: [`firmware/README.md`](firmware/README.md) · [`firmware/SHA256SUMS.txt`](firmware/SHA256SUMS.txt)
 
 ```sh
