@@ -154,8 +154,8 @@ static uint8_t map_ap2_db_to_pct(float volume_db) {
 
 static void cb_set_volume_db(float volume_db) {
   if (!s_engine) return;
-  const bool muted = (volume_db <= -30.0f);
-  const uint8_t pct = muted ? 0 : map_ap2_db_to_pct(volume_db);
+  const bool muted = (volume_db <= -100.0f);
+  const uint8_t pct = map_ap2_db_to_pct(volume_db);
   s_ap_vol_inited.store(true, std::memory_order_release);
   const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
   volumeOnProtocolRemote(VolProto::AirPlay, pct, muted, is_active);

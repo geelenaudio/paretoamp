@@ -24,6 +24,7 @@
 
 #include "idf_audio_arbitrator.h"
 #include "idf_config_manager.h"
+#include "idf_events.h"
 #include "idf_identity.h"
 #include "idf_mp3_streamer.h"
 #include "idf_voice_feedback.h"
@@ -38,6 +39,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 
 #include "lwip/sockets.h"
@@ -68,6 +70,8 @@ bool s_running = false;
 bool s_uris_registered = false;
 int s_ssdp_sock = -1;
 std::atomic<bool> s_dlna_explicit_vol{false};
+esp_timer_handle_t s_idle_timer = nullptr;
+std::atomic<bool> s_idle_armed{false};
 
 // ============================ [UUID] ================================
 
@@ -100,6 +104,47 @@ char     s_album[64] = {0};
 uint32_t s_duration_s = 0;
 
 void parse_didl_metadata(const char* didl, size_t n);
+
+void clear_dlna_idle() {
+  s_idle_armed.store(false, std::memory_order_release);
+  if (s_idle_timer) (void)esp_timer_stop(s_idle_timer);
+}
+
+void arm_dlna_idle() {
+  if (!arbitrator().isActive() || !s_cfg) return;
+  const uint16_t idle_s = s_cfg->getDlnaIdleSec();
+  if (idle_s == 0) {
+    clear_dlna_idle();
+    return;
+  }
+  s_idle_armed.store(true, std::memory_order_release);
+  if (s_idle_timer) {
+    (void)esp_timer_stop(s_idle_timer);
+    esp_timer_start_once(s_idle_timer, (uint64_t)idle_s * 1000000ULL);
+  }
+}
+
+void on_dlna_idle_timer(void*) {
+  if (s_idle_armed.load(std::memory_order_acquire)) {
+    eventPost(EV_DLNA_IDLE_TIMEOUT, nullptr, 0);
+  }
+}
+
+void on_dlna_idle_timeout_event(void*, esp_event_base_t, int32_t, void*) {
+  if (!s_idle_armed.exchange(false, std::memory_order_acq_rel)) return;
+  if (!arbitrator().isActive() || !arbitrator().canFeed(ArbOwner::DLNA)) return;
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const bool playing = (s_state == TransportState::Playing);
+    xSemaphoreGive(s_mutex);
+    if (playing) return;
+  }
+  const uint16_t idle_s = s_cfg ? s_cfg->getDlnaIdleSec() : 0;
+  ESP_LOGI(TAG, "DLNA idle for %u s with no track — releasing", (unsigned)idle_s);
+  stopPlayback();
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
+  arbitrator().releaseOwnership(ArbOwner::DLNA);
+}
 
 // ============================ [SOAP util] ===========================
 
@@ -297,6 +342,7 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (s_current_uri[0]) {
       s_state = TransportState::Playing;
+      clear_dlna_idle();
       mp3::streamer()->play(s_current_uri);
     }
     xSemaphoreGive(s_mutex);
@@ -308,6 +354,9 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = TransportState::Paused;
     mp3::streamer()->pause();
     xSemaphoreGive(s_mutex);
+    if (arbitrator().isActive() && arbitrator().canFeed(ArbOwner::DLNA)) {
+      arm_dlna_idle();
+    }
     return send_soap_response(req, AVT_URN, "Pause", "");
   }
 
@@ -316,9 +365,16 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = TransportState::Stopped;
     mp3::streamer()->stop();
     xSemaphoreGive(s_mutex);
-    s_dlna_explicit_vol.store(false, std::memory_order_release);
-    if (arbitrator().isActive()) {
-      arbitrator().releaseOwnership(ArbOwner::DLNA);
+    if (arbitrator().isActive() && arbitrator().canFeed(ArbOwner::DLNA)) {
+      const uint16_t idle_s = s_cfg ? s_cfg->getDlnaIdleSec() : 0;
+      if (idle_s > 0) {
+        arm_dlna_idle();
+      } else {
+        s_dlna_explicit_vol.store(false, std::memory_order_release);
+        arbitrator().releaseOwnership(ArbOwner::DLNA);
+      }
+    } else {
+      s_dlna_explicit_vol.store(false, std::memory_order_release);
     }
     return send_soap_response(req, AVT_URN, "Stop", "");
   }
@@ -1039,9 +1095,16 @@ static void dlna_on_stream_ended() {
     }
     xSemaphoreGive(s_mutex);
   }
-  s_dlna_explicit_vol.store(false, std::memory_order_release);
-  if (arbitrator().isActive()) {
+  if (arbitrator().isActive() && arbitrator().canFeed(ArbOwner::DLNA)) {
+    const uint16_t idle_s = s_cfg ? s_cfg->getDlnaIdleSec() : 0;
+    if (idle_s > 0) {
+      arm_dlna_idle();
+      return;
+    }
+    s_dlna_explicit_vol.store(false, std::memory_order_release);
     arbitrator().releaseOwnership(ArbOwner::DLNA);
+  } else {
+    s_dlna_explicit_vol.store(false, std::memory_order_release);
   }
 }
 
@@ -1050,6 +1113,13 @@ bool start(httpd_handle_t server, ConfigManager* cfg) {
   s_http = server;
   s_cfg = cfg;
   if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+  if (!s_idle_timer) {
+    esp_timer_create_args_t targs{};
+    targs.callback = &on_dlna_idle_timer;
+    targs.name = "dlna-idle";
+    esp_timer_create(&targs, &s_idle_timer);
+    eventRegister(EV_DLNA_IDLE_TIMEOUT, &on_dlna_idle_timeout_event, nullptr);
+  }
   init_uuid_from_mac();
   populate_host_ip();
 
@@ -1066,6 +1136,7 @@ bool start(httpd_handle_t server, ConfigManager* cfg) {
 }
 
 void stopPlayback() {
+  clear_dlna_idle();
   if (s_mutex) {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_state = TransportState::Stopped;
@@ -1074,7 +1145,19 @@ void stopPlayback() {
   mp3::streamer()->stop();
 }
 
+void onIdleSettingChanged() {
+  if (!arbitrator().isActive() || !arbitrator().canFeed(ArbOwner::DLNA)) return;
+  bool playing = false;
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    playing = (s_state == TransportState::Playing);
+    xSemaphoreGive(s_mutex);
+  }
+  if (!playing) arm_dlna_idle();
+}
+
 void stop() {
+  clear_dlna_idle();
   s_running = false;
   // Give the SSDP task a tick to cleanly send byebye.
   for (int i = 0; i < 20 && s_ssdp_task; ++i) {

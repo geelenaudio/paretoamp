@@ -17,6 +17,7 @@
 #include "idf_volume.h"
 
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -40,6 +41,44 @@ std::atomic<bool> s_enabled{true};
 std::atomic<bool> s_session_active{false};
 std::atomic<bool> s_paused{false};
 std::atomic<bool> s_track_started_seen{false};
+esp_timer_handle_t s_idle_timer = nullptr;
+std::atomic<bool> s_idle_armed{false};
+
+void clear_spotify_idle() {
+  s_idle_armed.store(false, std::memory_order_release);
+  if (s_idle_timer) (void)esp_timer_stop(s_idle_timer);
+}
+
+void arm_spotify_idle() {
+  if (!arbitrator().isActive() || !s_cfg) return;
+  const uint16_t idle_s = s_cfg->getSpotifyIdleSec();
+  if (idle_s == 0) {
+    clear_spotify_idle();
+    return;
+  }
+  s_idle_armed.store(true, std::memory_order_release);
+  if (s_idle_timer) {
+    (void)esp_timer_stop(s_idle_timer);
+    esp_timer_start_once(s_idle_timer, (uint64_t)idle_s * 1000000ULL);
+  }
+}
+
+void on_spotify_idle_timer(void*) {
+  if (s_idle_armed.load(std::memory_order_acquire)) {
+    eventPost(EV_SPOTIFY_IDLE_TIMEOUT, nullptr, 0);
+  }
+}
+
+void on_spotify_idle_timeout_event(void*, esp_event_base_t, int32_t, void*) {
+  if (!s_idle_armed.exchange(false, std::memory_order_acq_rel)) return;
+  if (!arbitrator().isActive() || !arbitrator().canFeed(ArbOwner::Spotify)) return;
+  if (!s_paused.load(std::memory_order_acquire)) return;
+  const uint16_t idle_s = s_cfg ? s_cfg->getSpotifyIdleSec() : 1;
+  ESP_LOGI(TAG, "Spotify idle for %u s with no track — disconnecting", (unsigned)idle_s);
+  s_session_active.store(false, std::memory_order_release);
+  s_paused.store(false, std::memory_order_release);
+  arbitrator().releaseOwnership(ArbOwner::Spotify);
+}
 
 bool spotify_cmd_cb(cspot_event_t event, ...) {
   va_list args;
@@ -60,6 +99,7 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
         break;
       }
       const bool new_session = !s_session_active.exchange(true, std::memory_order_acq_rel);
+      clear_spotify_idle();
       s_paused.store(false, std::memory_order_release);
       s_track_started_seen.store(false, std::memory_order_release);
       if (s_engine && !arbitrator().isActive()) {
@@ -80,25 +120,31 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
           break;
         }
       }
+      clear_spotify_idle();
       s_paused.store(false, std::memory_order_release);
       s_session_active.store(true, std::memory_order_release);
       ESP_LOGI(TAG, "CSPOT_PLAY");
       break;
 
     case CSPOT_PAUSE:
+    case CSPOT_STOP:
       s_paused.store(true, std::memory_order_release);
-      if (s_session_active.exchange(false, std::memory_order_acq_rel)) {
-        if (arbitrator().isActive()) {
-          arbitrator().releaseOwnership(ArbOwner::Spotify);
-        } else if (s_engine && !voiceFeedbackActive()) {
-          s_engine->flush();
-        }
+      if (s_engine && (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify)) &&
+          !voiceFeedbackActive()) {
+        s_engine->flush();
       }
-      ESP_LOGI(TAG, "CSPOT_PAUSE");
+      if (arbitrator().isActive()) {
+        if (arbitrator().canFeed(ArbOwner::Spotify)) {
+          arm_spotify_idle();
+        }
+      } else {
+        s_session_active.store(false, std::memory_order_release);
+      }
+      ESP_LOGI(TAG, "%s", event == CSPOT_STOP ? "CSPOT_STOP" : "CSPOT_PAUSE");
       break;
 
-    case CSPOT_STOP:
     case CSPOT_DISC:
+      clear_spotify_idle();
       s_paused.store(false, std::memory_order_release);
       if (s_session_active.exchange(false, std::memory_order_acq_rel)) {
         if (arbitrator().isActive()) {
@@ -107,7 +153,7 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
           s_engine->flush();
         }
       }
-      ESP_LOGI(TAG, "%s", event == CSPOT_STOP ? "CSPOT_STOP" : "CSPOT_DISC");
+      ESP_LOGI(TAG, "CSPOT_DISC");
       break;
 
     case CSPOT_FLUSH:
@@ -136,7 +182,7 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
       if (vol16 > 65535) vol16 = 65535;
       uint8_t pct = (uint8_t)((vol16 * 100 + 32767) / 65535);
       const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify));
-      volumeOnProtocolRemote(VolProto::Spotify, pct, pct == 0, is_active);
+      volumeOnProtocolRemote(VolProto::Spotify, pct, false, is_active);
       ESP_LOGI(TAG, "CSPOT_VOLUME: %d -> %u%%", vol16, (unsigned)pct);
       break;
     }
@@ -251,6 +297,13 @@ bool spotifyStart(geelen::AudioEngine* engine, ConfigManager* cfg) {
   cspot_set_enabled(s_cspot, s_enabled.load(std::memory_order_acquire));
   s_running.store(true, std::memory_order_release);
 
+  if (!s_idle_timer) {
+    esp_timer_create_args_t targs{};
+    targs.callback = &on_spotify_idle_timer;
+    targs.name = "spot-idle";
+    esp_timer_create(&targs, &s_idle_timer);
+  }
+  eventRegister(EV_SPOTIFY_IDLE_TIMEOUT, &on_spotify_idle_timeout_event, nullptr);
   eventRegister(EV_WIFI_UP, &on_wifi_up, nullptr);
   eventRegister(EV_WIFI_DOWN, &on_wifi_down, nullptr);
   eventRegister(EV_WIFI_AP_FALLBACK, &on_wifi_down, nullptr);
@@ -273,6 +326,7 @@ void spotifyApplyIdentity() {
 }
 
 void spotifyStop() {
+  clear_spotify_idle();
   s_enabled.store(false, std::memory_order_release);
   s_session_active.store(false, std::memory_order_release);
   if (s_cspot) {
@@ -289,6 +343,7 @@ bool spotifyIsRunning() {
 void spotifySetEnabled(bool enabled) {
   s_enabled.store(enabled, std::memory_order_release);
   if (!enabled) {
+    clear_spotify_idle();
     s_session_active.store(false, std::memory_order_release);
     s_paused.store(false, std::memory_order_release);
   }
@@ -301,9 +356,17 @@ void spotifySetEnabled(bool enabled) {
 }
 
 void spotifyStopSession() {
+  clear_spotify_idle();
   s_session_active.store(false, std::memory_order_release);
   s_paused.store(false, std::memory_order_release);
   if (s_cspot) cspot_stop_session(s_cspot);
+}
+
+void spotifyOnIdleSettingChanged() {
+  if (s_paused.load(std::memory_order_acquire) &&
+      arbitrator().isActive() && arbitrator().canFeed(ArbOwner::Spotify)) {
+    arm_spotify_idle();
+  }
 }
 
 void spotifySetRemoteVolumePct(uint8_t pct) {

@@ -78,6 +78,68 @@ function fmtDurationSec(sec) {
   return s === 0 ? `${m}m` : `${m}m ${s}s`;
 }
 
+function fmtGraceMs(ms) {
+  const s = ms / 1000;
+  return `${(ms % 1000) ? s.toFixed(1) : s.toFixed(0)}s`;
+}
+
+// 1..60 s (step 1 s), then 90..600 s (step 30 s up to 10 min).
+const SHORT_IDLE_STEPS = [
+  ...Array.from({ length: 60 }, (_, i) => i + 1),
+  ...Array.from({ length: 18 }, (_, i) => 90 + i * 30),
+];
+
+function snapShortIdleIdx(sec) {
+  let best = 0;
+  for (let i = 1; i < SHORT_IDLE_STEPS.length; i++) {
+    if (Math.abs(SHORT_IDLE_STEPS[i] - sec) < Math.abs(SHORT_IDLE_STEPS[best] - sec)) {
+      best = i;
+    }
+  }
+  return best;
+}
+
+const IDLE_SPECS = {
+  snapclient: {
+    field: "snap_idle_s",
+    stepped: true,
+    min: 1,
+    max: 600,
+    defaultSec: 1,
+    label: "1s – 10m",
+    offHint: "Stays active during silence until another source preempts.",
+  },
+  airplay: {
+    field: "airplay_idle_s",
+    stepped: false,
+    min: 30,
+    max: 3600,
+    step: 30,
+    defaultSec: 120,
+    label: "30s – 60m",
+    offHint: "Stays connected until sender disconnects.",
+  },
+  spotify: {
+    field: "spotify_idle_s",
+    stepped: true,
+    min: 1,
+    max: 600,
+    defaultSec: 1,
+    label: "1s – 10m",
+    offHint: "Stays connected while paused until another player takes control.",
+  },
+  dlna: {
+    field: "dlna_idle_s",
+    stepped: false,
+    min: 30,
+    max: 3600,
+    step: 30,
+    defaultSec: 120,
+    label: "30s – 60m",
+    offHint: "Releases on Stop/stream end; paused state stays connected.",
+  },
+};
+
 function ProtocolVolumeRow({
   def,
   entry,
@@ -87,17 +149,24 @@ function ProtocolVolumeRow({
   api,
   toast,
 }) {
+  const idleSpec = IDLE_SPECS[def.key];
   const serverV = typeof entry?.v === "number" ? entry.v : 100;
   const serverMuted = !!entry?.muted;
   const serverInit = typeof entry?.init === "number" ? entry.init : -1;
-  const serverIdleS = typeof entry?.idle_disconnect_s === "number" ? entry.idle_disconnect_s : 0;
+  const serverIdleS = typeof entry?.idle_disconnect_s === "number"
+    ? entry.idle_disconnect_s
+    : (idleSpec ? idleSpec.defaultSec : 0);
 
   const [v, setV] = useState(serverV);
   const [pMuted, setPMuted] = useState(serverMuted);
   const [initMode, setInitMode] = useState(serverInit >= 0 ? "fixed" : "inherit");
   const [initV, setInitV] = useState(serverInit >= 0 ? serverInit : 100);
-  const [idleOn, setIdleOn] = useState(serverIdleS >= 30);
-  const [idleS, setIdleS] = useState(serverIdleS >= 30 ? Math.min(3600, serverIdleS) : 120);
+  const [idleOn, setIdleOn] = useState(idleSpec ? serverIdleS >= idleSpec.min : false);
+  const [idleS, setIdleS] = useState(
+    idleSpec
+      ? (serverIdleS >= idleSpec.min ? clamp(serverIdleS, idleSpec.min, idleSpec.max) : idleSpec.defaultSec)
+      : 0,
+  );
 
   const draggingV = useRef(false);
   const echoVUntil = useRef(0);
@@ -126,10 +195,12 @@ function ProtocolVolumeRow({
   }, [serverInit]);
 
   useEffect(() => {
-    if (def.key !== "airplay") return;
+    if (!idleSpec) return;
     if (!draggingIdle.current && Date.now() >= echoIdleUntil.current) {
-      setIdleOn(serverIdleS >= 30);
-      if (serverIdleS >= 30) setIdleS(Math.min(3600, serverIdleS));
+      setIdleOn(serverIdleS >= idleSpec.min);
+      if (serverIdleS >= idleSpec.min) {
+        setIdleS(clamp(serverIdleS, idleSpec.min, idleSpec.max));
+      }
     }
   }, [def.key, serverIdleS]);
 
@@ -158,11 +229,12 @@ function ProtocolVolumeRow({
   }
 
   function commitIdle(nextSec) {
+    if (!idleSpec) return;
     echoIdleUntil.current = Date.now() + 400;
     clearTimeout(commitIdleT.current);
     commitIdleT.current = setTimeout(async () => {
       try {
-        await api.setVolumeSettings({ airplay_idle_s: nextSec });
+        await api.setVolumeSettings({ [idleSpec.field]: nextSec });
       } catch (e) {
         toast(String(e), "err");
       }
@@ -260,7 +332,7 @@ function ProtocolVolumeRow({
         `}
       </div>
 
-      ${def.key === "airplay" ? html`
+      ${idleSpec ? html`
         <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
           <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
             <span style="font-size: var(--text-xs); color: var(--fg-1);">No-track disconnect:</span>
@@ -280,31 +352,58 @@ function ProtocolVolumeRow({
                 onClick=${() => {
                   setIdleOn(true);
                   commitIdle(idleS);
-                }}>30s – 60m</button>
+                }}>${idleSpec.label}</button>
             </div>
           </div>
           ${idleOn ? html`
             <div class="row" style="gap: var(--sp-2); flex: 1; min-width: 170px;">
-              <input
-                class="slider"
-                type="range"
-                min="30"
-                max="3600"
-                step="30"
-                value=${idleS}
-                style=${`--fill:${Math.round(((idleS - 30) / 3570) * 100)}`}
-                onInput=${(e) => {
-                  draggingIdle.current = true;
-                  setIdleS(parseInt(e.target.value, 10));
-                }}
-                onChange=${() => {
-                  draggingIdle.current = false;
-                  commitIdle(idleS);
-                }} />
-              <span class="chip">${fmtDurationSec(idleS)}</span>
+              ${idleSpec.stepped ? (() => {
+                const idx = snapShortIdleIdx(idleS);
+                const maxIdx = SHORT_IDLE_STEPS.length - 1;
+                return html`
+                  <input
+                    class="slider"
+                    type="range"
+                    min="0"
+                    max=${maxIdx}
+                    step="1"
+                    value=${idx}
+                    style=${`--fill:${Math.round((idx / maxIdx) * 100)}`}
+                    onInput=${(e) => {
+                      draggingIdle.current = true;
+                      const sec = SHORT_IDLE_STEPS[parseInt(e.target.value, 10)] || idleSpec.defaultSec;
+                      setIdleS(sec);
+                    }}
+                    onChange=${(e) => {
+                      draggingIdle.current = false;
+                      const sec = SHORT_IDLE_STEPS[parseInt(e.target.value, 10)] || idleSpec.defaultSec;
+                      setIdleS(sec);
+                      commitIdle(sec);
+                    }} />
+                  <span class="chip">${fmtDurationSec(SHORT_IDLE_STEPS[idx])}</span>
+                `;
+              })() : html`
+                <input
+                  class="slider"
+                  type="range"
+                  min=${idleSpec.min}
+                  max=${idleSpec.max}
+                  step=${idleSpec.step}
+                  value=${idleS}
+                  style=${`--fill:${Math.round(((idleS - idleSpec.min) / (idleSpec.max - idleSpec.min)) * 100)}`}
+                  onInput=${(e) => {
+                    draggingIdle.current = true;
+                    setIdleS(parseInt(e.target.value, 10));
+                  }}
+                  onChange=${() => {
+                    draggingIdle.current = false;
+                    commitIdle(idleS);
+                  }} />
+                <span class="chip">${fmtDurationSec(idleS)}</span>
+              `}
             </div>
           ` : html`
-            <span style="font-size: var(--text-xs); color: var(--fg-2);">Stays connected until sender disconnects.</span>
+            <span style="font-size: var(--text-xs); color: var(--fg-2);">${idleSpec.offHint}</span>
           `}
         </div>
       ` : ""}
@@ -325,6 +424,7 @@ export default function Audio({ api, toast }) {
   const [lon, setLon] = useState(true);
   const [ron, setRon] = useState(true);
   const [stereo, setStereo] = useState(true);
+  const [graceMs, setGraceMs] = useState(4000);
 
   const [master, setMaster] = useState(80);
   const [balance, setBalance] = useState(0);
@@ -334,10 +434,18 @@ export default function Audio({ api, toast }) {
   const seeded = useRef(false);
   const echoUntil = useRef(0);
   const modeEchoUntil = useRef(0);
+  const draggingGrace = useRef(false);
+  const echoGraceUntil = useRef(0);
+  const commitGraceT = useRef(null);
 
   useEffect(() => {
     const stop = api.subscribeState((s) => {
       setState(s);
+      if (typeof s.arb_grace_ms === "number" &&
+          !draggingGrace.current &&
+          Date.now() >= echoGraceUntil.current) {
+        setGraceMs(clamp(s.arb_grace_ms, 500, 30000));
+      }
       const vol = readVolume(s);
       if (!vol) return;
       setActiveProto(vol.active_protocol);
@@ -388,6 +496,17 @@ export default function Audio({ api, toast }) {
     } catch (e) {
       toast(String(e), "err");
     }
+  }
+  function commitGrace(nextMs) {
+    echoGraceUntil.current = Date.now() + 400;
+    clearTimeout(commitGraceT.current);
+    commitGraceT.current = setTimeout(async () => {
+      try {
+        await api.setVolumeSettings({ arb_grace_ms: nextMs });
+      } catch (e) {
+        toast(String(e), "err");
+      }
+    }, 40);
   }
 
   function onMasterInput(v) {
@@ -559,6 +678,33 @@ export default function Audio({ api, toast }) {
           ? "Hardware (Master): knob normally steers Master output ceiling. Hold ≥ 0.7 s to temporarily steer the active app's software volume."
           : "Software (Active App): knob normally steers the active app's software volume without overwriting Master. Hold ≥ 0.7 s to temporarily steer Master output ceiling."}
       </p>
+    </div>
+
+    <div class="card">
+      <div class="card__title">Auto-Switch Grace Period</div>
+      <p style="color: var(--fg-1); margin-top: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--text-sm);">
+        Wait time after disconnecting a protocol or muting it (via encoder / app) before returning to default audio.
+        Lowering software volume to 0% keeps the protocol connected; paused / idle release timing is set per protocol below.
+      </p>
+      <div class="row" style="gap: var(--sp-3);">
+        <input
+          class="slider"
+          type="range"
+          min="500"
+          max="30000"
+          step="500"
+          value=${graceMs}
+          style=${`--fill:${Math.round(((graceMs - 500) / 29500) * 100)}`}
+          onInput=${(e) => {
+            draggingGrace.current = true;
+            setGraceMs(parseInt(e.target.value, 10));
+          }}
+          onChange=${() => {
+            draggingGrace.current = false;
+            commitGrace(graceMs);
+          }} />
+        <span class="chip">${fmtGraceMs(graceMs)}</span>
+      </div>
     </div>
 
     <div class="card">

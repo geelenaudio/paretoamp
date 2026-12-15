@@ -540,7 +540,7 @@ export default function Overview({ api, navigate, toast }) {
                           ? "DLNA active"
                           : state.active_owner === "spotify"
                             ? "Spotify active"
-                            : "Grace wait (1 s)"}
+                            : `Grace wait (${((state.arb_grace_ms ?? 4000) / 1000).toFixed((state.arb_grace_ms ?? 4000) % 1000 ? 1 : 0)} s)`}
                 </span>`
               : ""}
           </div>
@@ -593,7 +593,7 @@ export default function Overview({ api, navigate, toast }) {
                         ? "DLNA active"
                         : state.active_owner === "spotify"
                           ? "Spotify active"
-                          : "Grace wait (1 s)"}
+                          : `Grace wait (${((state.arb_grace_ms ?? 4000) / 1000).toFixed((state.arb_grace_ms ?? 4000) % 1000 ? 1 : 0)} s)`}
                 </span>`
               : ""}
           </div>

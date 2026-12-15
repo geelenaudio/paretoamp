@@ -64,6 +64,8 @@ class AudioArbitrator {
 
   bool requestOwnership(ArbOwner requester);
   void releaseOwnership(ArbOwner releaser);
+  void onProtocolMuteChanged(ArbOwner owner, bool muted);
+  bool isInMuteGrace(ArbOwner owner) const;
 
   bool canFeed(ArbOwner caller) const;
   bool isSnapclientPaused() const;
@@ -88,6 +90,8 @@ class AudioArbitrator {
   void applyMixer(bool, bool, bool, bool) {}
   bool requestOwnership(ArbOwner r) { return r == ArbOwner::Snapclient; }
   void releaseOwnership(ArbOwner) {}
+  void onProtocolMuteChanged(ArbOwner, bool) {}
+  bool isInMuteGrace(ArbOwner) const { return false; }
   bool canFeed(ArbOwner) const { return true; }
   bool isSnapclientPaused() const { return false; }
   ArbOwner defaultOwner() const { return ArbOwner::Snapclient; }

@@ -480,8 +480,10 @@ void Snapclient::applyCachedVolume() {
 void Snapclient::checkSilenceRelease(int64_t now_ms) {
   if (!silence_arb_ || !arbitrator().isActive()) return;
   if (!arbitrator().canFeed(ArbOwner::Snapclient)) return;
-  constexpr int64_t kSnapSilenceIdleMs = 3000;
-  if (last_nonzero_ms_ > 0 && (now_ms - last_nonzero_ms_) >= kSnapSilenceIdleMs) {
+  const uint16_t idle_s = cfg_ ? cfg_->getSnapIdleSec() : 1;
+  if (idle_s == 0) return;
+  const int64_t idle_ms = (int64_t)idle_s * 1000LL;
+  if (last_nonzero_ms_ > 0 && (now_ms - last_nonzero_ms_) >= idle_ms) {
     active_chunk_streak_ = 0;
     arbitrator().releaseOwnership(ArbOwner::Snapclient);
   }
@@ -687,10 +689,11 @@ void Snapclient::tick() {
       }
     }
 
+    const bool snap_muted = last_muted_ || volumeGetProtoMuted(VolProto::Snapclient);
     if (!geelen_idf::voiceFeedbackActive() && pcm_len > 0) {
       if (arbitrator().canFeed(ArbOwner::Snapclient)) {
         feedStereoAligned(buf_ + off, pcm_len);
-      } else if (silence_arb_ && chunk_has_audio && active_chunk_streak_ >= 2) {
+      } else if (!snap_muted && silence_arb_ && chunk_has_audio && active_chunk_streak_ >= 2) {
         // Preemption on the final slice of a streak so audio starts immediately.
         if (arbitrator().requestOwnership(ArbOwner::Snapclient)) {
           last_nonzero_ms_ = esp_timer_get_time() / 1000LL;
@@ -703,7 +706,8 @@ void Snapclient::tick() {
 
   if (silence_arb_ && type == geelen::SNAPCAST_MSG_WIRE_CHUNK) {
     const int64_t now_ms = esp_timer_get_time() / 1000LL;
-    if (chunk_has_audio) {
+    const bool snap_muted = last_muted_ || volumeGetProtoMuted(VolProto::Snapclient);
+    if (chunk_has_audio && !snap_muted) {
       last_nonzero_ms_ = now_ms;
       if (active_chunk_streak_ < 255) active_chunk_streak_++;
       if (!arbitrator().canFeed(ArbOwner::Snapclient) && active_chunk_streak_ >= 3) {

@@ -32,6 +32,7 @@ bool spotifyNextTrack();
 void spotifySetEnabled(bool enabled);
 void spotifyStopSession();
 void spotifySetRemoteVolumePct(uint8_t pct);
+void spotifyOnIdleSettingChanged();
 void spotifyApplyIdentity();
 bool spotifyRegisterHttpHandlers(httpd_handle_t server);
 #else
@@ -43,6 +44,7 @@ inline bool spotifyNextTrack() { return false; }
 inline void spotifySetEnabled(bool) {}
 inline void spotifyStopSession() {}
 inline void spotifySetRemoteVolumePct(uint8_t) {}
+inline void spotifyOnIdleSettingChanged() {}
 inline void spotifyApplyIdentity() {}
 inline bool spotifyRegisterHttpHandlers(httpd_handle_t) { return true; }
 #endif

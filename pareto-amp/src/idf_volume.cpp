@@ -48,6 +48,27 @@ VolProto protoFromOwner(ArbOwner o) {
   return VolProto::Snapclient;
 }
 
+ArbOwner ownerFromProto(VolProto p) {
+  switch (p) {
+    case VolProto::Snapclient: return ArbOwner::Snapclient;
+    case VolProto::AirPlay:    return ArbOwner::AirPlay;
+    case VolProto::DLNA:       return ArbOwner::DLNA;
+    case VolProto::Spotify:    return ArbOwner::Spotify;
+    case VolProto::Usb:        return ArbOwner::Usb;
+    default:                   return ArbOwner::Snapclient;
+  }
+}
+
+void notifyArbMuteState(VolProto p, bool muted) {
+  if (!arbitrator().isActive()) return;
+  const ArbOwner o = ownerFromProto(p);
+  if (muted && arbitrator().canFeed(o)) {
+    arbitrator().onProtocolMuteChanged(o, true);
+  } else if (!muted && arbitrator().isInMuteGrace(o)) {
+    arbitrator().onProtocolMuteChanged(o, false);
+  }
+}
+
 void computeScaledMasterLR(uint8_t target_pct, uint8_t* out_l, uint8_t* out_r) {
   if (target_pct > VOLUME_MAX) target_pct = VOLUME_MAX;
   if (!s_cfg) {
@@ -264,6 +285,7 @@ void volumeCommitProto(VolProto p, uint8_t pct, bool muted) {
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }
+  notifyArbMuteState(p, muted);
   stateStreamMarkDirty();
 }
 
@@ -308,6 +330,12 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
+  // Spotify Connect has no separate mute flag and sends 0% volume after local mute push.
+  if (p == VolProto::Spotify && pct == 0 && !muted &&
+      arbitrator().isInMuteGrace(ArbOwner::Spotify)) {
+    return;
+  }
+
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
 
@@ -315,6 +343,7 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }
+  notifyArbMuteState(p, muted);
   stateStreamMarkDirty();
 }
 
@@ -331,6 +360,7 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted) {
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }
+  notifyArbMuteState(p, muted);
   stateStreamMarkDirty();
 }
 

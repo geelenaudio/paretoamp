@@ -76,6 +76,10 @@ typedef enum {
   // Unified Audio Arbitrator grace timer expiry (S3 Network mode).
   EV_ARB_GRACE_EXPIRED,
 
+  // Per-protocol no-track idle disconnect timers (S3 Arbitrator mode).
+  EV_SPOTIFY_IDLE_TIMEOUT,
+  EV_DLNA_IDLE_TIMEOUT,
+
   // Sentinel — keep last so handlers can range-check for forward compat.
   EV_COUNT_,
 } geelen_event_id_t;
