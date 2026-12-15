@@ -3,8 +3,8 @@
 //
 // Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% volume
 // (2% aligned when steering USB Software volume). Switch release under 0.7 s
-// toggles mute on the active target (double click within 200 ms while Spotify
-// or USB audio is active skips to next track); hold >= 0.7 s opens BT pairing
+// toggles mute on the active target (double click < 400 ms default while Spotify
+// or USB audio is active skips to next track); hold >= 401 ms default opens BT pairing
 // (when BT enabled) or temporarily switches to the opposite encoder mode
 // (Hardware Master <-> Active App Software, blinking Green UART TX LED while
 // held) and restores the configured mode on release.
@@ -39,8 +39,8 @@ namespace {
 
 constexpr const char* TAG = "encoder";
 constexpr int64_t kPersistUs = 250000;
-constexpr int64_t kPairHoldUs = 700000;
-constexpr int64_t kDoubleClickUs = 200000;
+constexpr int64_t kPairHoldUs = 401000;
+constexpr int64_t kDoubleClickUs = 400000;
 constexpr int64_t kHoldBlinkUs = 250000;
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
@@ -178,13 +178,16 @@ void encoder_task(void*) {
       }
     }
 
+    const int64_t hold_us = s_cfg ? ((int64_t)s_cfg->getEncHoldMs() * 1000LL) : kPairHoldUs;
+    const int64_t dbl_us = s_cfg ? ((int64_t)s_cfg->getEncDoubleClickMs() * 1000LL) : kDoubleClickUs;
+
     const bool sw_down = switch_down();
     if (sw_down && !sw_was_down) {
       press_start_us = now;
       pairing_fired = false;
       hold_alt = false;
     }
-    if (sw_down && !pairing_fired && (now - press_start_us) >= kPairHoldUs) {
+    if (sw_down && !pairing_fired && (now - press_start_us) >= hold_us) {
       pairing_fired = true;
       last_click_us = 0;
 #if CONFIG_BT_ENABLED
@@ -232,7 +235,7 @@ void encoder_task(void*) {
         }
         persist_now(live_pct, live_muted, hw_target, active_proto);
         dirty = false;
-        if (last_click_us != 0 && (now - last_click_us) <= kDoubleClickUs) {
+        if (last_click_us != 0 && (now - last_click_us) < dbl_us) {
           last_click_us = 0;
           if (spotifyIsActive()) {
             (void)spotifyNextTrack();

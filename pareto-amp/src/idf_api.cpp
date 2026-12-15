@@ -423,6 +423,8 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
   const bool eff_hw = (cfg->getVolumeMode() == VolumeMode::Hardware) != volumeIsHoldAltActive();
   cJSON_AddStringToObject(vol, "mode", eff_hw ? "hardware" : "software");
   cJSON_AddStringToObject(vol, "active_protocol", volProtoName(volumeActiveProto()));
+  cJSON_AddNumberToObject(vol, "enc_double_click_ms", cfg->getEncDoubleClickMs());
+  cJSON_AddNumberToObject(vol, "enc_hold_ms", cfg->getEncHoldMs());
   cJSON* protos = cJSON_CreateObject();
   const auto add_p = [&](VolProto p) {
     cJSON* po = cJSON_CreateObject();
@@ -918,6 +920,16 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   parse_idle("snap_idle_s", &ConfigManager::setSnapIdleSec);
   parse_idle("airplay_idle_s", &ConfigManager::setAirplayIdleSec);
   const bool spot_idle_changed = parse_idle("spotify_idle_s", &ConfigManager::setSpotifyIdleSec);
+  const cJSON* dbl_ms = cJSON_GetObjectItemCaseSensitive(body, "enc_double_click_ms");
+  if (dbl_ms && cJSON_IsNumber(dbl_ms)) {
+    const int v = dbl_ms->valueint;
+    cfg->setEncDoubleClickMs(v < 100 ? 100u : (v > 2000 ? 2000u : (uint16_t)v));
+  }
+  const cJSON* hold_ms = cJSON_GetObjectItemCaseSensitive(body, "enc_hold_ms");
+  if (hold_ms && cJSON_IsNumber(hold_ms)) {
+    const int v = hold_ms->valueint;
+    cfg->setEncHoldMs(v < 150 ? 150u : (v > 3000 ? 3000u : (uint16_t)v));
+  }
   cJSON_Delete(body);
 
   if (spot_idle_changed) spotifyOnIdleSettingChanged();
@@ -936,6 +948,8 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   cJSON_AddNumberToObject(rj, "snap_idle_s", (double)cfg->getSnapIdleSec());
   cJSON_AddNumberToObject(rj, "airplay_idle_s", (double)cfg->getAirplayIdleSec());
   cJSON_AddNumberToObject(rj, "spotify_idle_s", (double)cfg->getSpotifyIdleSec());
+  cJSON_AddNumberToObject(rj, "enc_double_click_ms", cfg->getEncDoubleClickMs());
+  cJSON_AddNumberToObject(rj, "enc_hold_ms", cfg->getEncHoldMs());
   return send_json(req, rj);
 }
 

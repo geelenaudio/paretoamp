@@ -32,6 +32,8 @@ function readVolume(s) {
       mode: v.mode === "hardware" ? "hardware" : "software",
       active_protocol: v.active_protocol || "snapclient",
       protocols: v.protocols || {},
+      enc_double_click_ms: typeof v.enc_double_click_ms === "number" ? clamp(v.enc_double_click_ms, 100, 2000) : 400,
+      enc_hold_ms: typeof v.enc_hold_ms === "number" ? clamp(v.enc_hold_ms, 150, 3000) : 401,
     };
   }
   if (typeof v.volume === "number") {
@@ -443,6 +445,10 @@ export default function Audio({ api, toast }) {
   const [stereo, setStereo] = useState(true);
   const [graceMs, setGraceMs] = useState(4000);
   const [graceDraft, setGraceDraft] = useState(null);
+  const [dblMs, setDblMs] = useState(400);
+  const [dblDraft, setDblDraft] = useState(null);
+  const [holdMs, setHoldMs] = useState(401);
+  const [holdDraft, setHoldDraft] = useState(null);
 
   const [master, setMaster] = useState(80);
   const [balance, setBalance] = useState(0);
@@ -455,6 +461,12 @@ export default function Audio({ api, toast }) {
   const draggingGrace = useRef(false);
   const echoGraceUntil = useRef(0);
   const commitGraceT = useRef(null);
+  const draggingDbl = useRef(false);
+  const echoDblUntil = useRef(0);
+  const commitDblT = useRef(null);
+  const draggingHold = useRef(false);
+  const echoHoldUntil = useRef(0);
+  const commitHoldT = useRef(null);
 
   useEffect(() => {
     const stop = api.subscribeState((s) => {
@@ -468,6 +480,12 @@ export default function Audio({ api, toast }) {
       if (!vol) return;
       setActiveProto(vol.active_protocol);
       setProtos(vol.protocols);
+      if (!draggingDbl.current && Date.now() >= echoDblUntil.current && typeof vol.enc_double_click_ms === "number") {
+        setDblMs(vol.enc_double_click_ms);
+      }
+      if (!draggingHold.current && Date.now() >= echoHoldUntil.current && typeof vol.enc_hold_ms === "number") {
+        setHoldMs(vol.enc_hold_ms);
+      }
       if (Date.now() >= modeEchoUntil.current) {
         setVolMode(vol.mode);
       }
@@ -506,7 +524,7 @@ export default function Audio({ api, toast }) {
     try {
       await api.setVolumeSettings({ mode: nextMode });
       toast(
-        t(nextMode === "hardware" ? "aud.beh.hwToast" : "aud.beh.swToast"),
+        t(nextMode === "hardware" ? "aud.beh.hwToast" : "aud.beh.swToast", { ms: holdMs }),
         "ok",
       );
     } catch (e) {
@@ -519,6 +537,17 @@ export default function Audio({ api, toast }) {
     commitGraceT.current = setTimeout(async () => {
       try {
         await api.setVolumeSettings({ arb_grace_ms: nextMs });
+      } catch (e) {
+        toast(String(e), "err");
+      }
+    }, 40);
+  }
+  function commitEncTiming(field, nextMs, echoRef, timerRef) {
+    echoRef.current = Date.now() + 400;
+    clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(async () => {
+      try {
+        await api.setVolumeSettings({ [field]: nextMs });
       } catch (e) {
         toast(String(e), "err");
       }
@@ -676,7 +705,7 @@ export default function Audio({ api, toast }) {
       <div class="row--between" style="margin-bottom: var(--sp-3); gap: var(--sp-3); flex-wrap: wrap;">
         <div>
           <div class="card__title">${t("aud.beh.title")}</div>
-          <div class="card__sub">${t("aud.beh.sub")}</div>
+          <div class="card__sub">${t("aud.beh.sub", { ms: holdMs })}</div>
         </div>
         <div class="pill-group">
           <button
@@ -689,9 +718,117 @@ export default function Audio({ api, toast }) {
             onClick=${() => changeVolMode("hardware")}>${t("aud.beh.hwBtn")}</button>
         </div>
       </div>
-      <p style="color: var(--fg-1); margin: 0; font-size: var(--text-sm);">
-        ${t(isHw ? "aud.beh.hwDesc" : "aud.beh.swDesc")}
+      <p style="color: var(--fg-1); margin: 0 0 var(--sp-4) 0; font-size: var(--text-sm);">
+        ${t(isHw ? "aud.beh.hwDesc" : "aud.beh.swDesc", { ms: holdMs })}
       </p>
+
+      <div class="field" style="padding-top: var(--sp-3); border-top: 1px solid var(--line);">
+        <label class="field__label" for="enc-dbl">${t("aud.beh.dblLabel", { ms: dblMs })}</label>
+        <div class="row" style="gap: var(--sp-3); flex-wrap: wrap;">
+          <input
+            id="enc-dbl"
+            class="slider"
+            type="range"
+            min="100"
+            max="2000"
+            step="10"
+            value=${dblMs}
+            style=${`flex:1; min-width:180px; --fill:${Math.round(((dblMs - 100) / 1900) * 100)}`}
+            onInput=${(e) => {
+              draggingDbl.current = true;
+              setDblMs(parseInt(e.target.value, 10));
+            }}
+            onChange=${(e) => {
+              draggingDbl.current = false;
+              const v = clamp(parseInt(e.target.value, 10) || 400, 100, 2000);
+              setDblMs(v);
+              commitEncTiming("enc_double_click_ms", v, echoDblUntil, commitDblT);
+            }} />
+          <span class="chip">${dblMs} ms</span>
+          <label class="row" style="gap: 4px; font-size: var(--text-xs); color: var(--fg-1);">
+            <input
+              type="number"
+              min="100"
+              max="2000"
+              step="1"
+              value=${dblDraft !== null ? dblDraft : String(dblMs)}
+              style="width: 72px; padding: 4px 6px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-0); font-size: var(--text-xs);"
+              onFocus=${() => {
+                draggingDbl.current = true;
+                setDblDraft(String(dblMs));
+              }}
+              onInput=${(e) => setDblDraft(e.target.value)}
+              onBlur=${(e) => {
+                draggingDbl.current = false;
+                const v = parseInt(e.target.value, 10);
+                setDblDraft(null);
+                if (Number.isFinite(v)) {
+                  const cl = clamp(v, 100, 2000);
+                  setDblMs(cl);
+                  commitEncTiming("enc_double_click_ms", cl, echoDblUntil, commitDblT);
+                }
+              }}
+              onKeyDown=${(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }} />
+            <span>ms</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: var(--sp-3);">
+        <label class="field__label" for="enc-hold">${t("aud.beh.holdLabel", { ms: holdMs })}</label>
+        <div class="row" style="gap: var(--sp-3); flex-wrap: wrap;">
+          <input
+            id="enc-hold"
+            class="slider"
+            type="range"
+            min="150"
+            max="3000"
+            step="10"
+            value=${holdMs}
+            style=${`flex:1; min-width:180px; --fill:${Math.round(((holdMs - 150) / 2850) * 100)}`}
+            onInput=${(e) => {
+              draggingHold.current = true;
+              setHoldMs(parseInt(e.target.value, 10));
+            }}
+            onChange=${(e) => {
+              draggingHold.current = false;
+              const v = clamp(parseInt(e.target.value, 10) || 401, 150, 3000);
+              setHoldMs(v);
+              commitEncTiming("enc_hold_ms", v, echoHoldUntil, commitHoldT);
+            }} />
+          <span class="chip">${holdMs} ms</span>
+          <label class="row" style="gap: 4px; font-size: var(--text-xs); color: var(--fg-1);">
+            <input
+              type="number"
+              min="150"
+              max="3000"
+              step="1"
+              value=${holdDraft !== null ? holdDraft : String(holdMs)}
+              style="width: 72px; padding: 4px 6px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-0); font-size: var(--text-xs);"
+              onFocus=${() => {
+                draggingHold.current = true;
+                setHoldDraft(String(holdMs));
+              }}
+              onInput=${(e) => setHoldDraft(e.target.value)}
+              onBlur=${(e) => {
+                draggingHold.current = false;
+                const v = parseInt(e.target.value, 10);
+                setHoldDraft(null);
+                if (Number.isFinite(v)) {
+                  const cl = clamp(v, 150, 3000);
+                  setHoldMs(cl);
+                  commitEncTiming("enc_hold_ms", cl, echoHoldUntil, commitHoldT);
+                }
+              }}
+              onKeyDown=${(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }} />
+            <span>ms</span>
+          </label>
+        </div>
+      </div>
     </div>
 
     <div class="card">

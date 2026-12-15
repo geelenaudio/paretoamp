@@ -57,6 +57,8 @@ static const char* NVS_KEY_LEGACY_GRACE  = "arb_grace_ms";
 static const char* NVS_KEY_SNAP_IDLE_S   = "snap_idle_s";
 static const char* NVS_KEY_AP_IDLE_S     = "ap_idle_s";
 static const char* NVS_KEY_SPOT_IDLE_S   = "spot_idle_s";
+static const char* NVS_KEY_ENC_DBL_MS    = "enc_dbl_ms";
+static const char* NVS_KEY_ENC_HOLD_MS   = "enc_hold_ms";
 static const char* NVS_KEY_CH_MODE       = "ch_mode";
 static const char* NVS_KEY_CH_L_ON       = "ch_l_on";
 static const char* NVS_KEY_CH_R_ON       = "ch_r_on";
@@ -262,6 +264,8 @@ void ConfigManager::loadDefaults() {
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 0;
   config_.spotify_idle_sec = 1;
+  config_.enc_double_click_ms = 400;
+  config_.enc_hold_ms = 401;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
@@ -424,6 +428,19 @@ bool ConfigManager::load() {
   load_idle_range(NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec, 1u, 600u);
   load_idle_range(NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec, 30u, 3600u);
   load_idle_range(NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec, 1u, 600u);
+  {
+    uint16_t raw = 0;
+    if (nvs_get_u16(h, NVS_KEY_ENC_DBL_MS, &raw) == ESP_OK) {
+      if (raw < 100u) raw = 100u;
+      if (raw > 2000u) raw = 2000u;
+      config_.enc_double_click_ms = raw;
+    }
+    if (nvs_get_u16(h, NVS_KEY_ENC_HOLD_MS, &raw) == ESP_OK) {
+      if (raw < 150u) raw = 150u;
+      if (raw > 3000u) raw = 3000u;
+      config_.enc_hold_ms = raw;
+    }
+  }
 
   if (nvs_get_u8(h, NVS_KEY_CH_MODE, &tmp8) == ESP_OK)
     config_.stereo_mode = (tmp8 == 1) ? StereoMode::Mono : StereoMode::Stereo;
@@ -826,6 +843,8 @@ bool ConfigManager::save() {
     nvs_set_u16(h, NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec);
     nvs_set_u16(h, NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec);
     nvs_set_u16(h, NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec);
+    nvs_set_u16(h, NVS_KEY_ENC_DBL_MS, config_.enc_double_click_ms);
+    nvs_set_u16(h, NVS_KEY_ENC_HOLD_MS, config_.enc_hold_ms);
     nvs_set_u8(h, NVS_KEY_CH_MODE, config_.stereo_mode == StereoMode::Mono ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_L_ON, config_.ch_l_on ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_R_ON, config_.ch_r_on ? 1 : 0);
@@ -1035,6 +1054,18 @@ void ConfigManager::setAirplayIdleSec(uint16_t s) {
 }
 void ConfigManager::setSpotifyIdleSec(uint16_t s) {
   config_.spotify_idle_sec = sanitizeIdleSec(s, 1u, 600u);
+  markDirtyAudio();
+}
+void ConfigManager::setEncDoubleClickMs(uint16_t ms) {
+  if (ms < 100u) ms = 100u;
+  if (ms > 2000u) ms = 2000u;
+  config_.enc_double_click_ms = ms;
+  markDirtyAudio();
+}
+void ConfigManager::setEncHoldMs(uint16_t ms) {
+  if (ms < 150u) ms = 150u;
+  if (ms > 3000u) ms = 3000u;
+  config_.enc_hold_ms = ms;
   markDirtyAudio();
 }
 
@@ -1552,6 +1583,8 @@ void ConfigManager::resetAudio() {
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 0;
   config_.spotify_idle_sec = 1;
+  config_.enc_double_click_ms = 400;
+  config_.enc_hold_ms = 401;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;

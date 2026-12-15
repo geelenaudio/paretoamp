@@ -146,6 +146,8 @@ struct Config {
   uint16_t snap_idle_sec;    // 0 = never, 1..600 = no-audio release s (default 1)
   uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = stop-track disconnect s
   uint16_t spotify_idle_sec; // 0 = never, 1..600 = stop-track disconnect s (default 1)
+  uint16_t enc_double_click_ms; // 100..2000 ms double-click skip window (default 400)
+  uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 401)
   StereoMode stereo_mode;
   bool ch_l_on;
   bool ch_r_on;
@@ -222,6 +224,10 @@ class ConfigManager {
   void setAirplayIdleSec(uint16_t s);
   uint16_t getSpotifyIdleSec() const { return config_.spotify_idle_sec; }
   void setSpotifyIdleSec(uint16_t s);
+  uint16_t getEncDoubleClickMs() const { return config_.enc_double_click_ms; }
+  void setEncDoubleClickMs(uint16_t ms);
+  uint16_t getEncHoldMs() const { return config_.enc_hold_ms; }
+  void setEncHoldMs(uint16_t ms);
 
   // ---- Channels ---------------------------------------------------------
   StereoMode getStereoMode() const { return config_.stereo_mode; }
