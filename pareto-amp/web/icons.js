@@ -204,3 +204,20 @@ export function IcoSpotify({ class: cls = "ico" } = {}) {
     <path d="M9.2 15.6 Q12 14.7 14.7 15.8" />
   </svg>`;
 }
+
+export function IcoFlagPl({ class: cls = "flag-ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 18" aria-hidden="true">
+    <rect x="0" y="0" width="24" height="9" fill="#ffffff" />
+    <rect x="0" y="9" width="24" height="9" fill="#dc143c" />
+  </svg>`;
+}
+
+export function IcoFlagEn({ class: cls = "flag-ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 18" aria-hidden="true">
+    <rect width="24" height="18" fill="#012169" />
+    <path d="M0,0 L24,18 M24,0 L0,18" stroke="#ffffff" stroke-width="3.2" />
+    <path d="M0,0 L24,18 M24,0 L0,18" stroke="#c8102e" stroke-width="1.6" />
+    <path d="M12,0 V18 M0,9 H24" stroke="#ffffff" stroke-width="5.2" />
+    <path d="M12,0 V18 M0,9 H24" stroke="#c8102e" stroke-width="3" />
+  </svg>`;
+}

@@ -5,24 +5,25 @@
 import { html, render, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { startRouter, onRouteChange, currentRoute, navigate } from "/router.js";
 import { api } from "/api.js";
+import { t, useLang, setLang } from "/i18n.js";
 import {
   IcoHome, IcoMode, IcoKnob, IcoNote, IcoFlask, IcoWifi,
-  IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon,
+  IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon, IcoFlagPl, IcoFlagEn,
 } from "/icons.js";
 
-// Static registry: (hash path) -> (label, icon, loader). Loader is a callable
+// Static registry: (hash path) -> (labelKey, icon, loader). Loader is a callable
 // returning Promise<{ default: Component }>. Each page lives in its own file so
 // the SPA ships a small shell and streams per-page chunks as the user clicks.
 const ROUTES = [
-  { path: "/",         label: "Overview",  icon: IcoHome,    loader: () => import("/pages/overview.js") },
-  { path: "/mode",     label: "Mode",      icon: IcoMode,    loader: () => import("/pages/mode.js") },
-  { path: "/audio",    label: "Audio",     icon: IcoKnob,    loader: () => import("/pages/audio.js") },
-  { path: "/dsp",      label: "DSP / EQ",  icon: IcoNote,    loader: () => import("/pages/dsp.js") },
-  { path: "/test",     label: "Testing",   icon: IcoFlask,   loader: () => import("/pages/test.js") },
-  { path: "/wifi",     label: "Wi-Fi",     icon: IcoWifi,    loader: () => import("/pages/wifi.js") },
-  { path: "/reset",    label: "Reset",     icon: IcoRefresh, loader: () => import("/pages/reset.js") },
-  { path: "/logs",     label: "Logs",      icon: IcoLogs,    loader: () => import("/pages/logs.js") },
-  { path: "/about",    label: "About",     icon: IcoInfo,    loader: () => import("/pages/about.js") },
+  { path: "/",         labelKey: "nav.overview", icon: IcoHome,    loader: () => import("/pages/overview.js") },
+  { path: "/mode",     labelKey: "nav.mode",     icon: IcoMode,    loader: () => import("/pages/mode.js") },
+  { path: "/audio",    labelKey: "nav.audio",    icon: IcoKnob,    loader: () => import("/pages/audio.js") },
+  { path: "/dsp",      labelKey: "nav.dsp",      icon: IcoNote,    loader: () => import("/pages/dsp.js") },
+  { path: "/test",     labelKey: "nav.test",     icon: IcoFlask,   loader: () => import("/pages/test.js") },
+  { path: "/wifi",     labelKey: "nav.wifi",     icon: IcoWifi,    loader: () => import("/pages/wifi.js") },
+  { path: "/reset",    labelKey: "nav.reset",    icon: IcoRefresh, loader: () => import("/pages/reset.js") },
+  { path: "/logs",     labelKey: "nav.logs",     icon: IcoLogs,    loader: () => import("/pages/logs.js") },
+  { path: "/about",    labelKey: "nav.about",    icon: IcoInfo,    loader: () => import("/pages/about.js") },
 ];
 
 // Toast bus: page code imports `toast()` from here and gets a quick transient
@@ -68,7 +69,7 @@ function ThemeToggle() {
     try { localStorage.setItem("ga-theme", theme); } catch { /* ignore */ }
   }, [theme]);
   const next = theme === "dark" ? "light" : "dark";
-  const title = `Switch to ${next} theme`;
+  const title = t("shell.themeTitle", { theme: t(`shell.theme.${next}`) });
   return html`<button
     type="button"
     class="icon-btn"
@@ -76,6 +77,20 @@ function ThemeToggle() {
     aria-label=${title}
     onClick=${() => setThemeState(next)}>
     ${theme === "dark" ? html`<${IcoSun} />` : html`<${IcoMoon} />`}
+  </button>`;
+}
+
+function LangToggle({ lang }) {
+  const next = lang === "pl" ? "en" : "pl";
+  const title = t("shell.langTitle");
+  return html`<button
+    type="button"
+    class="icon-btn lang-btn"
+    title=${title}
+    aria-label=${title}
+    onClick=${() => setLang(next)}>
+    ${lang === "pl" ? html`<${IcoFlagPl} />` : html`<${IcoFlagEn} />`}
+    <span>${lang === "pl" ? "PL" : "EN"}</span>
   </button>`;
 }
 
@@ -100,13 +115,14 @@ function Nav({ active }) {
         class=${"nav-item" + (active === r.path ? " nav-item--active" : "")}
         onClick=${(e) => onNavClick(e, r.path)}>
         <span class="nav-item__icon"><${r.icon} /></span>
-        <span class="nav-item__label">${r.label}</span>
+        <span class="nav-item__label">${t(r.labelKey)}</span>
       </a>`,
     )}
   </nav>`;
 }
 
 function App() {
+  const lang = useLang();
   const [route, setRoute] = useState(currentRoute());
   const [Page, setPage] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -145,7 +161,7 @@ function App() {
     setLoadError(null);
     setPage(null);
     const entry = ROUTES.find((r) => r.path === route);
-    if (!entry) { setLoadError("No such page"); return; }
+    if (!entry) { setLoadError("shell.noPage"); return; }
     let cancelled = false;
     entry
       .loader()
@@ -156,12 +172,12 @@ function App() {
 
   const body = loadError
     ? html`<div class="card" style="border-color: var(--err)">
-        <h2 class="page__title">Could not load page</h2>
-        <p class="page__subtitle">${loadError}</p>
+        <h2 class="page__title">${t("shell.loadErr")}</h2>
+        <p class="page__subtitle">${loadError === "shell.noPage" ? t("shell.noPage") : loadError}</p>
       </div>`
     : Page
-      ? html`<${Page} api=${api} toast=${toast} navigate=${navigate} />`
-      : html`<div class="stub">Loading…</div>`;
+      ? html`<${Page} api=${api} toast=${toast} navigate=${navigate} lang=${lang} />`
+      : html`<div class="stub">${t("shell.loading")}</div>`;
 
   return html`
     <div class="shell">
@@ -172,20 +188,21 @@ function App() {
         <span class="shell__brand-text">${deviceName}</span>
       </div>
       <header class="shell__header">
-        <div class="shell__header-title">Pareto Firmware</div>
+        <div class="shell__header-title">${t("shell.title")}</div>
         <div class="shell__header-actions">
           <div class="shell__header-meta" id="hdr-meta"></div>
+          <${LangToggle} lang=${lang} />
           <${ThemeToggle} />
         </div>
       </header>
       <${Nav} active=${route} />
       <main class="shell__main">
         ${apOnly ? html`<div class="banner banner--warn" style="margin-bottom:var(--sp-4)">
-          <strong>Setup hotspot.</strong>
-          This device is not on your home Wi-Fi. Use
-          <a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>
-          or open <span style="font-family:var(--font-mono)">http://192.168.4.1/</span>
-          (${apSsid}). Snapcast needs home Wi-Fi.
+          <strong>${t("shell.apTitle")}</strong>${" "}
+          ${t("shell.apBody1")}${" "}
+          <a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>${" "}
+          ${t("shell.apBody2")}${" "}<span style="font-family:var(--font-mono)">http://192.168.4.1/</span>${" "}
+          (${apSsid}). ${t("shell.apBody3")}
         </div>` : ""}
         ${body}
       </main>

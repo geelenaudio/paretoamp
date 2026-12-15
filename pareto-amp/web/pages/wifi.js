@@ -15,14 +15,15 @@
 // is reflected immediately.
 
 import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
+import { t, useLang } from "/i18n.js";
 
 // Wi-Fi power-save options. `value` matches the firmware's wire format
 // (POST /api/wifi/power-save accepts these strings); `label` is what the
 // user sees in the segmented control.
 const WIFI_PS_OPTIONS = [
-  { value: "none",      label: "Off",        hint: "Best for streaming. Highest power draw." },
-  { value: "min_modem", label: "Min modem",  hint: "Modem-sleep. ~1–2 ms extra inbound latency." },
-  { value: "max_modem", label: "Max modem",  hint: "Aggressive sleep. Visible audio glitches likely." },
+  { value: "none",      labelKey: "wifi.ps.none", hintKey: "wifi.ps.noneHint" },
+  { value: "min_modem", labelKey: "wifi.ps.min",  hintKey: "wifi.ps.minHint" },
+  { value: "max_modem", labelKey: "wifi.ps.max",  hintKey: "wifi.ps.maxHint" },
 ];
 
 function rssiPct(rssi) {
@@ -46,6 +47,7 @@ function isHostnameValid(v) {
 }
 
 export default function Wifi({ api, toast }) {
+  useLang();
   const [state, setState] = useState(null);
   const [scan, setScan] = useState(null);
   const [scanErr, setScanErr] = useState(null);
@@ -120,10 +122,10 @@ export default function Wifi({ api, toast }) {
     setPs(next); // optimistic — SSE will reaffirm
     try {
       await api.setWifiPowerSave(next);
-      toast && toast("Saved. Reboot to apply.", "ok");
+      toast && toast(t("wifi.psSaved"), "ok");
     } catch (e) {
       setPs(prev);
-      toast && toast(`Save failed: ${e.message || e}`, "err", 5000);
+      toast && toast(t("wifi.psFail", { msg: e.message || e }), "err", 5000);
     } finally {
       setPsBusy(false);
     }
@@ -151,12 +153,12 @@ export default function Wifi({ api, toast }) {
     if (busy || validating) return;
     const target = manual ? ssid.trim() : ssid;
     if (!target) {
-      toast && toast("Pick or type a network name first.", "err");
+      toast && toast(t("wifi.pickErr"), "err");
       return;
     }
     const effHost = normHostname(hostname || "geelen-audio");
     if (!isHostnameValid(effHost)) {
-      toast && toast("Hostname must be 1–31 chars [a-z0-9-], no leading/trailing hyphen.", "err");
+      toast && toast(t("wifi.hostErr"), "err");
       return;
     }
     const effName = slaveName ? effHost : ((deviceName || "").trim() || effHost);
@@ -170,7 +172,7 @@ export default function Wifi({ api, toast }) {
         toast && toast(`${reason}${detail}`, "err", 6000);
         return;
       }
-      toast && toast("Credentials validated. Saving and rebooting…", "ok", 4000);
+      toast && toast(t("wifi.valOk"), "ok", 4000);
       setBusy(true);
       const payload = {
         hostname: effHost,
@@ -187,7 +189,7 @@ export default function Wifi({ api, toast }) {
       startedCountdown = true;
       setCountdown(8);
     } catch (e) {
-      toast && toast(`Validate failed: ${e.message || e}`, "err", 5000);
+      toast && toast(t("wifi.valFail", { msg: e.message || e }), "err", 5000);
     } finally {
       setValidating(false);
       if (!startedCountdown) setBusy(false);
@@ -216,40 +218,39 @@ export default function Wifi({ api, toast }) {
   if (countdown != null) {
     const url = redirectUrl || `http://${normHostname(hostname || "geelen-audio") || "geelen-audio"}.local/`;
     return html`
-      <h1 class="page__title">Wi-Fi &amp; Device Setup</h1>
-      <p class="page__subtitle">Device is rebooting and joining ${ssid || "your network"}.</p>
+      <h1 class="page__title">${t("wifi.rebotTitle")}</h1>
+      <p class="page__subtitle">${t("wifi.rebotSub", { ssid: ssid || t("wifi.yourNet") })}</p>
       <div class="card" style="text-align:center;padding:32px">
         <div style="font-size:42px;font-weight:600;font-family:var(--font-mono)">${Math.max(0, countdown)}</div>
         <div class="page__subtitle">
-          Redirecting to <a href=${url} style="color:var(--accent)">${url}</a>…
+          ${t("wifi.redir")} <a href=${url} style="color:var(--accent)">${url}</a>…
         </div>
         <p class="page__subtitle" style="margin-top:16px">
-          If you were on the <strong>Geelen-Audio</strong> setup hotspot,
-          switch your phone/laptop back to your normal Wi-Fi.
+          ${t("wifi.apHint")}
         </p>
       </div>
     `;
   }
 
   return html`
-    <h1 class="page__title">Wi-Fi setup</h1>
-    <p class="page__subtitle">Change the network the amplifier connects to.</p>
+    <h1 class="page__title">${t("wifi.title")}</h1>
+    <p class="page__subtitle">${t("wifi.sub")}</p>
 
     <div class="card" style="margin-bottom:var(--sp-4)">
-      <div class="card__title">Status</div>
+      <div class="card__title">${t("wifi.status")}</div>
       ${!state
-        ? html`<div class="page__subtitle">Loading…</div>`
+        ? html`<div class="page__subtitle">${t("shell.loading")}</div>`
         : state._err
-          ? html`<div class="page__subtitle">Could not read Wi-Fi state.</div>`
+          ? html`<div class="page__subtitle">${t("wifi.readErr")}</div>`
           : html`
             <dl class="kv" style="margin-top:var(--sp-3)">
-              <dt>Mode</dt>
+              <dt>${t("wifi.mode")}</dt>
               <dd>
                 ${state.ap_only
-                  ? html`<span class="pill pill--warn">Setup hotspot</span>`
+                  ? html`<span class="pill pill--warn">${t("wifi.setupAp")}</span>`
                   : state.sta_connected
-                    ? html`<span class="pill pill--ok">Joined ${state.ssid || "network"}</span>`
-                    : html`<span class="pill pill--err">Disconnected</span>`}
+                    ? html`<span class="pill pill--ok">${t("wifi.joined", { ssid: state.ssid || t("wifi.network") })}</span>`
+                    : html`<span class="pill pill--err">${t("common.disconnected")}</span>`}
               </dd>
               ${state.sta_connected ? html`
                 <dt>SSID</dt><dd style="font-family:var(--font-mono)">${state.ssid || "—"}</dd>
@@ -257,28 +258,28 @@ export default function Wifi({ api, toast }) {
                 <dt>RSSI</dt><dd>${state.rssi} dBm (${rssiPct(state.rssi)}%)</dd>
               ` : ""}
               ${state.ap_only ? html`
-                <dt>Hotspot SSID</dt><dd style="font-family:var(--font-mono)">${state.ap_ssid || "Geelen-Audio"}</dd>
-                <dt>Hotspot IP</dt><dd style="font-family:var(--font-mono)">${state.ap_ip || "192.168.4.1"}</dd>
+                <dt>${t("wifi.hsSsid")}</dt><dd style="font-family:var(--font-mono)">${state.ap_ssid || "Geelen-Audio"}</dd>
+                <dt>${t("wifi.hsIp")}</dt><dd style="font-family:var(--font-mono)">${state.ap_ip || "192.168.4.1"}</dd>
               ` : ""}
             </dl>`}
     </div>
 
     <form class="card" onSubmit=${onSubmit}>
       <div class="card__title" style="display:flex;justify-content:space-between;align-items:center">
-        <span>Connect to network</span>
+        <span>${t("wifi.connect")}</span>
         <button type="button" class="btn btn--ghost" onClick=${rescan} disabled=${scanning}>
-          ${scanning ? "Scanning…" : "Rescan"}
+          ${t(scanning ? "wifi.scanning" : "wifi.rescan")}
         </button>
       </div>
 
       <label style="display:block;margin-top:var(--sp-3)">
-        <div class="page__subtitle" style="margin-bottom:4px">Network</div>
+        <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.netLabel")}</div>
         ${manual
           ? html`<input
               type="text"
               value=${ssid}
               onInput=${(e) => setSsid(e.target.value)}
-              placeholder="Network name (SSID)"
+              placeholder=${t("wifi.ssidPh")}
               style="width:100%" />`
           : html`<select
               value=${ssid}
@@ -286,35 +287,35 @@ export default function Wifi({ api, toast }) {
               style="width:100%">
               ${(scan || []).map((n) => html`
                 <option value=${n.ssid}>
-                  ${n.ssid} — ${n.rssi} dBm · ch ${n.channel} · ${authLabel(n.auth)}
+                  ${n.ssid} — ${n.rssi} dBm · ${t("ov.ch")} ${n.channel} · ${authLabel(n.auth)}
                 </option>
               `)}
               ${!scan || scan.length === 0
-                ? html`<option value="">${scanning ? "Scanning…" : "No networks found"}</option>`
+                ? html`<option value="">${t(scanning ? "wifi.scanning" : "wifi.noNets")}</option>`
                 : ""}
             </select>`}
         <div style="margin-top:6px">
           <button type="button" class="btn btn--ghost" onClick=${() => setManual((m) => !m)}>
-            ${manual ? "Pick from list" : "Type SSID manually"}
+            ${t(manual ? "wifi.pickList" : "wifi.typeManual")}
           </button>
         </div>
         ${scanErr ? html`<div class="page__subtitle" style="color:var(--err);margin-top:4px">${scanErr}</div>` : ""}
       </label>
 
       <label style="display:block;margin-top:var(--sp-3)">
-        <div class="page__subtitle" style="margin-bottom:4px">Password</div>
+        <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.pass")}</div>
         <input
           type="password"
           value=${pass}
           onInput=${(e) => setPass(e.target.value)}
           autocomplete="new-password"
-          placeholder=${state && state.sta_connected ? "(leave blank to keep current)" : "WPA2 password"}
+          placeholder=${t(state && state.sta_connected ? "wifi.passKeep" : "wifi.passPh")}
           style="width:100%" />
       </label>
 
       <label style="display:block;margin-top:var(--sp-3)">
         <div class="page__subtitle" style="margin-bottom:4px">
-          Hostname <span style="opacity:.75">${hostname ? `(${hostname}.local/)` : ""}</span>
+          ${t("wifi.hostname")} <span style="opacity:.75">${hostname ? `(${hostname}.local/)` : ""}</span>
         </div>
         <input
           type="text"
@@ -325,7 +326,7 @@ export default function Wifi({ api, toast }) {
             setHostname(hn);
             if (slaveName) setDeviceName(hn || "geelen-audio");
           }}
-          placeholder="e.g. living-room"
+          placeholder=${t("wifi.hostPh")}
           style="width:100%" />
       </label>
 
@@ -341,11 +342,11 @@ export default function Wifi({ api, toast }) {
             }} />
           <span class="switch__slider"></span>
         </span>
-        <span>Slave friendly name to hostname</span>
+        <span>${t("wifi.slaveName")}</span>
       </label>
 
       <label style="display:block;margin-top:var(--sp-3)">
-        <div class="page__subtitle" style="margin-bottom:4px">Friendly name</div>
+        <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.friendlyName")}</div>
         <input
           type="text"
           maxlength="31"
@@ -357,7 +358,7 @@ export default function Wifi({ api, toast }) {
       </label>
 
       <label style="display:block;margin-top:var(--sp-3)">
-        <div class="page__subtitle" style="margin-bottom:4px">Snapserver <span style="opacity:.75">(optional, host or host:port)</span></div>
+        <div class="page__subtitle" style="margin-bottom:4px">Snapserver <span style="opacity:.75">${t("wifi.snapOpt")}</span></div>
         <input
           type="text"
           maxlength="63"
@@ -376,27 +377,27 @@ export default function Wifi({ api, toast }) {
               onChange=${(e) => setUsbAutoSwitch(e.target.checked)} />
             <span class="switch__slider"></span>
           </span>
-          <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 1, DLNA, or Spotify plays</span>
+          <span>${t("wifi.usbAuto")}</span>
         </label>
       ` : ""}
 
       <div style="margin-top:var(--sp-4);display:flex;gap:8px;align-items:center">
         <button type="submit" class="btn btn--primary" disabled=${busy || validating}>
-          ${validating ? "Checking…" : busy ? "Saving…" : "Validate & save"}
+          ${t(validating ? "wifi.checking" : busy ? "wifi.saving" : "wifi.valSave")}
         </button>
-        <span class="page__subtitle">Credentials are checked before the device reboots.</span>
+        <span class="page__subtitle">${t("wifi.valHint")}</span>
       </div>
     </form>
 
     <div class="card" style="margin-top:var(--sp-4)">
-      <div class="card__title">Settings</div>
+      <div class="card__title">${t("wifi.settings")}</div>
 
       <div style="margin-top:var(--sp-3)">
         <div class="page__subtitle" style="margin-bottom:6px">
-          Wi-Fi power-save
+          ${t("wifi.ps")}
         </div>
         <div role="radiogroup"
-             aria-label="Wi-Fi power-save mode"
+             aria-label=${t("wifi.ps")}
              style="display:flex;gap:6px;flex-wrap:wrap">
           ${WIFI_PS_OPTIONS.map((opt) => {
             const active = ps === opt.value;
@@ -406,21 +407,19 @@ export default function Wifi({ api, toast }) {
               aria-checked=${active}
               class=${"btn " + (active ? "btn--primary" : "btn--ghost")}
               disabled=${psBusy || ps == null}
-              title=${opt.hint}
+              title=${t(opt.hintKey)}
               onClick=${() => onChangePs(opt.value)}>
-              ${opt.label}
+              ${t(opt.labelKey)}
             </button>`;
           })}
         </div>
         <div class="page__subtitle" style="margin-top:8px">
           ${ps == null
-            ? "Loading current setting…"
-            : (WIFI_PS_OPTIONS.find((o) => o.value === ps) || {}).hint || ""}
+            ? t("wifi.psLoad")
+            : ((WIFI_PS_OPTIONS.find((o) => o.value === ps) || {}).hintKey ? t(WIFI_PS_OPTIONS.find((o) => o.value === ps).hintKey) : "")}
         </div>
         <div class="page__subtitle" style="margin-top:6px">
-          Persisted in NVS, applies on next boot. Default <strong>Off</strong>
-          is the right answer for any device that streams audio; the modem-sleep
-          options trade audio reliability for ≈30–80 mA of saved current.
+          ${t("wifi.psNote1")} <strong>${t("wifi.ps.none")}</strong> ${t("wifi.psNote2")}
         </div>
       </div>
     </div>

@@ -17,6 +17,7 @@
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
 import { MixerRow } from "/components/mixer.js";
+import { t, useLang } from "/i18n.js";
 
 // 3 s is "live enough" for heap / RSSI / CPU while still costing the device
 // ~20 % of what the original 1 Hz poll did. The page only mounts when the
@@ -62,34 +63,34 @@ function rssiToPct(rssi) {
 }
 
 function modeLabel(mode) {
-  if (mode === "bluetooth") return "Bluetooth A2DP";
-  if (mode === "snapclient") return "Snapclient";
-  if (mode === "dlna") return "DLNA renderer";
-  if (mode === "test_tone") return "Test bench";
-  if (mode === "usb") return "USB audio";
-  if (mode === "airplay") return "AirPlay 2";
-  if (mode === "spotify") return "Spotify Connect";
+  if (mode === "bluetooth") return t("ov.mode.bt");
+  if (mode === "snapclient") return t("ov.mode.snap");
+  if (mode === "dlna") return t("ov.mode.dlna");
+  if (mode === "test_tone") return t("ov.mode.test");
+  if (mode === "usb") return t("ov.mode.usb");
+  if (mode === "airplay") return t("ov.mode.airplay");
+  if (mode === "spotify") return t("ov.mode.spotify");
   return mode || "—";
 }
 
 function ledPhaseLabel(phase) {
-  if (phase === "boot") return "Waiting for Wi-Fi";
-  if (phase === "wifi") return "Wi-Fi connected";
-  if (phase === "pairing") return "Bluetooth pairing";
-  if (phase === "user") return "Active";
+  if (phase === "boot") return t("ov.led.phase.boot");
+  if (phase === "wifi") return t("ov.led.phase.wifi");
+  if (phase === "pairing") return t("ov.led.phase.pairing");
+  if (phase === "user") return t("ov.led.phase.user");
   return phase || "—";
 }
 
 const LED_COLOR_MODES = [
-  { value: "off", label: "Off" },
-  { value: "solid", label: "Solid" },
-  { value: "protocol", label: "Protocol Mapped" },
-  { value: "rainbow", label: "Rainbow Cycle" },
+  { value: "off", labelKey: "ov.led.mode.off" },
+  { value: "solid", labelKey: "ov.led.mode.solid" },
+  { value: "protocol", labelKey: "ov.led.mode.protocol" },
+  { value: "rainbow", labelKey: "ov.led.mode.rainbow" },
 ];
 
 const LED_PATTERNS = [
-  { value: "static", label: "Static" },
-  { value: "breathing", label: "Breathing" },
+  { value: "static", labelKey: "ov.led.pat.static" },
+  { value: "breathing", labelKey: "ov.led.pat.breathing" },
 ];
 
 const LED_PROTO_DEFS = [
@@ -98,7 +99,7 @@ const LED_PROTO_DEFS = [
   { key: "dlna",       label: "DLNA / UPnP",     def: "#7A00F5" },
   { key: "snapclient", label: "Snapclient",      def: "#FF6600" },
   { key: "usb",        label: "USB Audio (DAC)", def: "#FFDD00" },
-  { key: "muted",      label: "Muted",           def: "#FF0000" },
+  { key: "muted",      labelKey: "ov.led.proto.muted", def: "#FF0000" },
 ];
 
 const LED_PREDEFINED = [
@@ -107,16 +108,17 @@ const LED_PREDEFINED = [
   { label: "DLNA",       hex: "#7A00F5" },
   { label: "Snapclient", hex: "#FF6600" },
   { label: "USB DAC",    hex: "#FFDD00" },
-  { label: "Muted",      hex: "#FF0000" },
-  { label: "White",      hex: "#FFFFFF" },
+  { labelKey: "ov.led.proto.muted",  hex: "#FF0000" },
+  { labelKey: "ov.led.swatch.white", hex: "#FFFFFF" },
 ];
 
 function ledStateLabel(key) {
   const found = LED_PROTO_DEFS.find((d) => d.key === key);
-  return found ? found.label : (key || "—");
+  return found ? (found.labelKey ? t(found.labelKey) : found.label) : (key || "—");
 }
 
 export default function Overview({ api, navigate, toast }) {
+  useLang();
   const [state, setState] = useState(null);
   const [sys, setSys] = useState(null);
   const [err, setErr] = useState(null);
@@ -203,7 +205,7 @@ export default function Overview({ api, navigate, toast }) {
   }, [bt.discoverable, bt.window_ms_left, bt.connected]);
 
   if (err) return html`<div class="card">${err}</div>`;
-  if (!state) return html`<div class="stub">Loading device state…</div>`;
+  if (!state) return html`<div class="stub">${t("ov.loading")}</div>`;
 
   const mode = state.mode || (state.source === 0 ? "bluetooth" : "snapclient");
 
@@ -225,7 +227,7 @@ export default function Overview({ api, navigate, toast }) {
     setPairBusy(true);
     try {
       await api.setBluetooth({ discoverable: true });
-      toast && toast("Discoverable for 3 minutes", "ok");
+      toast && toast(t("ov.bt.toast"), "ok");
     } catch (e) {
       toast && toast(String(e), "err");
     } finally {
@@ -239,7 +241,7 @@ export default function Overview({ api, navigate, toast }) {
     setNameBusy(true);
     try {
       await api.setDeviceName(n);
-      toast && toast("Device renamed", "ok");
+      toast && toast(t("ov.renamed"), "ok");
     } catch (e) {
       toast && toast(String(e), "err");
     } finally {
@@ -248,12 +250,12 @@ export default function Overview({ api, navigate, toast }) {
   }
 
   return html`
-    <h1 class="page__title">Overview</h1>
-    <p class="page__subtitle">Live status for ${state.device_name || "this device"}.</p>
+    <h1 class="page__title">${t("ov.title")}</h1>
+    <p class="page__subtitle">${t("ov.subtitle", { name: state.device_name || t("ov.thisDev") })}</p>
 
     <div class="grid">
       <div class="card card--metric">
-        <div class="card__title">Device</div>
+        <div class="card__title">${t("ov.device")}</div>
         <div class="field" style="margin-top:6px">
           <input
             class="input"
@@ -261,30 +263,30 @@ export default function Overview({ api, navigate, toast }) {
             maxlength="31"
             value=${nameDraft}
             placeholder="Pareto Amp"
-            aria-label="Device name"
+            aria-label=${t("ov.deviceName")}
             onInput=${(e) => setNameDraft(e.target.value)}
             onKeyDown=${(e) => { if (e.key === "Enter" && nameDirty) saveName(); }}
             disabled=${nameBusy}
           />
         </div>
         <div class="card__sub" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
-          <span>Firmware ${state.firmware || "dev"} · up ${fmtUptime(sys?.uptime_s)}</span>
+          <span>${t("ov.fwUptime", { fw: state.firmware || "dev", up: fmtUptime(sys?.uptime_s) })}</span>
           ${nameDirty ? html`<button type="button" class="btn btn--primary" style="padding:4px 10px"
-              disabled=${nameBusy} onClick=${saveName}>Save name</button>` : ""}
+              disabled=${nameBusy} onClick=${saveName}>${t("ov.saveName")}</button>` : ""}
         </div>
       </div>
 
       <div class="card card--metric">
-        <div class="card__title">Mode</div>
+        <div class="card__title">${t("ov.mode")}</div>
         <div class="card__value">${modeLabel(mode)}</div>
         <div class="card__sub">
-          <span class="pill pill--ok">active</span>
-          ${state.volume?.muted ? html`<span class="pill pill--warn" style="margin-left:6px">muted</span>` : ""}
+          <span class="pill pill--ok">${t("common.active")}</span>
+          ${state.volume?.muted ? html`<span class="pill pill--warn" style="margin-left:6px">${t("common.muted")}</span>` : ""}
         </div>
       </div>
 
       <div class="card card--metric">
-        <div class="card__title">Volume</div>
+        <div class="card__title">${t("ov.volume")}</div>
         <div class="card__value">
           ${state.volume?.l ?? "—"}%${
             state.volume && state.volume.l !== state.volume.r
@@ -293,43 +295,43 @@ export default function Overview({ api, navigate, toast }) {
           }
         </div>
         <div class="card__sub">
-          ${state.channels?.stereo_mono === "mono" ? "Mono sum" : "Stereo"} ·
-          ${state.channels?.l_on === false ? "L off · " : ""}
-          ${state.channels?.r_on === false ? "R off · " : ""}
-          muted=${state.volume?.muted ? "yes" : "no"}
+          ${state.channels?.stereo_mono === "mono" ? t("ov.monoSum") : t("ov.stereo")} ·
+          ${state.channels?.l_on === false ? t("ov.lOff") : ""}
+          ${state.channels?.r_on === false ? t("ov.rOff") : ""}
+          ${t("ov.mutedFlag", { val: state.volume?.muted ? t("ov.yes") : t("ov.no") })}
         </div>
       </div>
 
       <div class="card card--metric">
-        <div class="card__title">WiFi</div>
+        <div class="card__title">${t("ov.wifi")}</div>
         <div class="card__value" style="font-size:18px;font-family:var(--font-mono)">
-          ${sys?.wifi?.ssid || (sys?.wifi?.connected === false ? "disconnected" : "—")}
+          ${sys?.wifi?.ssid || (sys?.wifi?.connected === false ? t("ov.wifiDisc") : "—")}
         </div>
         <div class="card__sub">
           ${sys?.wifi?.connected
-            ? html`${sys.wifi.rssi} dBm · ch ${sys.wifi.channel ?? "?"} · ${sys.wifi.ip}`
-            : "No link"}
+            ? html`${sys.wifi.rssi} dBm · ${t("ov.ch")} ${sys.wifi.channel ?? "?"} · ${sys.wifi.ip}`
+            : t("ov.noLink")}
         </div>
         <div class="bar" data-level=${levelFor(rssiPct, true)} style=${`--fill:${rssiPct}`}></div>
       </div>
 
       <div class="card card--metric">
-        <div class="card__title">CPU</div>
-        <div class="card__value">${c0 || 0}% <span style="color:var(--fg-2);font-size:14px">core 0</span></div>
+        <div class="card__title">${t("ov.cpu")}</div>
+        <div class="card__value">${c0 || 0}% <span style="color:var(--fg-2);font-size:14px">${t("ov.core", { n: 0 })}</span></div>
         <div class="bar" data-level=${levelFor(c0)} style=${`--fill:${c0}`}></div>
-        <div class="card__sub" style="margin-top:var(--sp-3)">${c1 || 0}% core 1</div>
+        <div class="card__sub" style="margin-top:var(--sp-3)">${c1 || 0}% ${t("ov.core", { n: 1 })}</div>
         <div class="bar" data-level=${levelFor(c1)} style=${`--fill:${c1}`}></div>
       </div>
 
       <div class="card card--metric">
-        <div class="card__title">Memory</div>
-        <div class="card__value">${fmtBytes(sys?.free_heap)} <span style="color:var(--fg-2);font-size:14px">free heap</span></div>
+        <div class="card__title">${t("ov.memory")}</div>
+        <div class="card__value">${fmtBytes(sys?.free_heap)} <span style="color:var(--fg-2);font-size:14px">${t("ov.freeHeap")}</span></div>
         ${heapPct != null
           ? html`<div class="bar" data-level=${levelFor(heapPct)} style=${`--fill:${heapPct}`}></div>`
           : ""}
         <div class="card__sub" style="margin-top:var(--sp-3)">
-          Min free: ${fmtBytes(sys?.min_free_heap)}
-          ${sys?.free_psram ? html` · PSRAM free: ${fmtBytes(sys.free_psram)}` : ""}
+          ${t("ov.minFree", { v: fmtBytes(sys?.min_free_heap) })}
+          ${sys?.free_psram ? t("ov.psramFree", { v: fmtBytes(sys.free_psram) }) : ""}
         </div>
       </div>
     </div>
@@ -337,7 +339,7 @@ export default function Overview({ api, navigate, toast }) {
     ${state.led?.present ? html`
       <div class="card" style="margin-top:var(--sp-4)">
         <div class="row--between" style="flex-wrap:wrap;gap:var(--sp-2)">
-          <div class="card__title" style="margin:0">Status LED</div>
+          <div class="card__title" style="margin:0">${t("ov.led.title")}</div>
           <div class="row" style="gap:var(--sp-2)">
             ${ledColorMode !== "off" && state.led.active_color ? html`
               <span class="led-dot" style=${`background:${state.led.active_color}`}></span>
@@ -352,8 +354,8 @@ export default function Overview({ api, navigate, toast }) {
         </div>
 
         <div class="field" style="margin-top:var(--sp-4)">
-          <label class="field__label">Color Mode</label>
-          <div class="pill-group" role="group" aria-label="LED Color Mode">
+          <label class="field__label">${t("ov.led.colorMode")}</label>
+          <div class="pill-group" role="group" aria-label=${t("ov.led.colorMode")}>
             ${LED_COLOR_MODES.map((m) => html`
               <button key=${m.value}
                       class=${"btn" + (ledColorMode === m.value ? " btn--primary" : "")}
@@ -362,7 +364,7 @@ export default function Overview({ api, navigate, toast }) {
                         ledEchoUntil.current = Date.now() + 700;
                         api.setLed({ color_mode: m.value }).catch((e) => toast && toast(String(e), "err"));
                       }}>
-                ${m.label}
+                ${t(m.labelKey)}
               </button>
             `)}
           </div>
@@ -370,8 +372,8 @@ export default function Overview({ api, navigate, toast }) {
 
         ${ledColorMode !== "off" ? html`
           <div class="field" style="margin-top:var(--sp-4)">
-            <label class="field__label">Pattern</label>
-            <div class="pill-group" role="group" aria-label="LED Pattern">
+            <label class="field__label">${t("ov.led.pattern")}</label>
+            <div class="pill-group" role="group" aria-label=${t("ov.led.pattern")}>
               ${LED_PATTERNS.map((p) => html`
                 <button key=${p.value}
                         class=${"btn" + (ledPattern === p.value ? " btn--primary" : "")}
@@ -380,7 +382,7 @@ export default function Overview({ api, navigate, toast }) {
                           ledEchoUntil.current = Date.now() + 700;
                           api.setLed({ pattern: p.value }).catch((e) => toast && toast(String(e), "err"));
                         }}>
-                  ${p.label}
+                  ${t(p.labelKey)}
                 </button>
               `)}
             </div>
@@ -389,7 +391,7 @@ export default function Overview({ api, navigate, toast }) {
 
         ${ledColorMode === "solid" ? html`
           <div class="field" style="margin-top:var(--sp-4)">
-            <label class="field__label">Predefined colours</label>
+            <label class="field__label">${t("ov.led.predef")}</label>
             <div class="led-swatches">
               ${LED_PREDEFINED.map((item) => {
                 const active = ledColor.toLowerCase() === item.hex.toLowerCase();
@@ -403,14 +405,14 @@ export default function Overview({ api, navigate, toast }) {
                             api.setLed({ color_mode: "solid", color: hex }).catch((e) => toast && toast(String(e), "err"));
                           }}>
                     <span class="led-dot" style=${`background:${item.hex}`}></span>
-                    <span>${item.label}</span>
+                    <span>${item.labelKey ? t(item.labelKey) : item.label}</span>
                   </button>
                 `;
               })}
             </div>
           </div>
           <div class="field" style="margin-top:var(--sp-3)">
-            <label class="field__label" for="led-color">Custom colour</label>
+            <label class="field__label" for="led-color">${t("ov.led.custom")}</label>
             <div class="row" style="gap:var(--sp-3)">
               <input id="led-color" type="color" value=${ledColor}
                      onInput=${(e) => setLedColor(e.target.value)}
@@ -428,7 +430,7 @@ export default function Overview({ api, navigate, toast }) {
         ${ledColorMode === "protocol" ? html`
           <div class="field" style="margin-top:var(--sp-4)">
             <div class="row--between" style="margin-bottom:var(--sp-2)">
-              <label class="field__label" style="margin:0">Protocol &amp; State colours</label>
+              <label class="field__label" style="margin:0">${t("ov.led.protoMap")}</label>
               <button type="button" class="btn" style="padding:3px 10px;font-size:12px"
                       onClick=${() => {
                         const next = {};
@@ -437,21 +439,22 @@ export default function Overview({ api, navigate, toast }) {
                         ledEchoUntil.current = Date.now() + 700;
                         api.setLed({ reset_protocol_colors: true }).catch((e) => toast && toast(String(e), "err"));
                       }}>
-                Reset defaults
+                ${t("ov.led.reset")}
               </button>
             </div>
             <div class="led-map">
               ${LED_PROTO_DEFS.map((d) => {
+                const label = d.labelKey ? t(d.labelKey) : d.label;
                 const hex = (ledProtoColors[d.key] || d.def).toLowerCase();
                 const isAct = state.led.active_state === d.key;
                 return html`
                   <div key=${d.key} class=${"led-map__row" + (isAct ? " led-map__row--active" : "")}>
                     <div class="row" style="gap:var(--sp-2);min-width:0">
-                      <span style="font-size:13px;font-weight:500">${d.label}</span>
-                      ${isAct ? html`<span class="chip chip--accent" style="min-width:auto">Active</span>` : ""}
+                      <span style="font-size:13px;font-weight:500">${label}</span>
+                      ${isAct ? html`<span class="chip chip--accent" style="min-width:auto">${t("common.Active")}</span>` : ""}
                     </div>
                     <div class="row" style="gap:var(--sp-2)">
-                      <input type="color" class="led-map__picker" value=${hex} aria-label=${`${d.label} colour`}
+                      <input type="color" class="led-map__picker" value=${hex} aria-label=${t("ov.led.colourAria", { label })}
                              onInput=${(e) => setLedProtoColors((prev) => ({ ...prev, [d.key]: e.target.value }))}
                              onChange=${(e) => {
                                const c = e.target.value;
@@ -470,13 +473,13 @@ export default function Overview({ api, navigate, toast }) {
 
         ${ledColorMode === "rainbow" ? html`
           <p class="card__sub" style="margin-top:var(--sp-3)">
-            Cycles smoothly through the colour wheel${ledPattern === "breathing" ? " with a breathing pulse" : ""}.
+            ${t("ov.led.rainbowHint", { breath: ledPattern === "breathing" ? t("ov.led.rainbowBreath") : "" })}
           </p>
         ` : ""}
 
         ${ledColorMode !== "off" ? html`
           <div class="field" style="margin-top:var(--sp-4)">
-            <label class="field__label" for="led-bri">Brightness</label>
+            <label class="field__label" for="led-bri">${t("ov.led.brightness")}</label>
             <div class="row" style="gap:var(--sp-3)">
               <input id="led-bri" class="slider" type="range" min="0" max="100"
                      value=${ledBri}
@@ -504,21 +507,20 @@ export default function Overview({ api, navigate, toast }) {
           <div class="card__title">Bluetooth</div>
           <div class="card__value" style="font-size:18px">
             ${bt.connected
-              ? "Connected"
+              ? t("common.connected")
               : bt.discoverable
-                ? `Pairing — ${Math.ceil(pairLeftMs / 1000)}s left`
-                : "Hidden — last paired phone can reconnect"}
+                ? t("ov.bt.pairing", { s: Math.ceil(pairLeftMs / 1000) })
+                : t("ov.bt.hidden")}
           </div>
           <p class="card__sub" style="margin:8px 0 12px">
-            Discoverable for 3 minutes after Bluetooth starts, after a disconnect,
-            or when you tap Pair. Only one phone at a time.
+            ${t("ov.bt.blurb")}
           </p>
           <button
             type="button"
             class="btn btn--primary"
             disabled=${pairBusy || !!bt.connected}
             onClick=${pairNew}>
-            ${pairBusy ? "…" : "Pair new device"}
+            ${pairBusy ? "…" : t("ov.bt.pairBtn")}
           </button>
         </div>`
       : ""}
@@ -527,27 +529,27 @@ export default function Overview({ api, navigate, toast }) {
       ? html`
         <div class="card" style="margin-top:var(--sp-4)">
           <div style="display:flex; align-items:center; justify-content:space-between; gap: var(--sp-3);">
-            <div class="card__title">USB audio</div>
+            <div class="card__title">${t("ov.usb.title")}</div>
             ${state.usb_auto_switch && state.active_owner
               ? html`<span class=${"pill " + (state.active_owner === "usb" ? "" : state.active_owner === "grace" ? "pill--warn" : "pill--ok")}>
                   ${state.active_owner === "usb"
-                    ? "USB soundcard"
+                    ? t("ov.usb.card")
                     : state.active_owner === "snapclient"
-                      ? "Snapcast active"
+                      ? t("ov.arb.snapActive")
                       : state.active_owner === "airplay"
-                        ? "AirPlay 2 active"
+                        ? t("ov.arb.airplayActive")
                         : state.active_owner === "dlna"
-                          ? "DLNA active"
+                          ? t("ov.arb.dlnaActive")
                           : state.active_owner === "spotify"
-                            ? "Spotify active"
-                            : `Mute wait (${((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000)})`}
+                            ? t("ov.arb.spotifyActive")
+                            : t("ov.arb.muteWait", { time: ((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000) })}
                 </span>`
               : ""}
           </div>
           <dl class="kv" style="margin-top:var(--sp-3)">
-            <dt>USB host</dt><dd>${state.usb?.connected ? "Connected" : "Waiting"}</dd>
-            <dt>Playback</dt><dd>${state.usb?.streaming ? "Streaming" : "Idle"}</dd>
-            <dt>Sample rate</dt><dd>${state.usb?.rate_hz ? `${(state.usb.rate_hz / 1000).toFixed(0)} kHz` : "48 kHz"} stereo</dd>
+            <dt>${t("ov.usb.host")}</dt><dd>${state.usb?.connected ? t("common.connected") : t("ov.usb.waiting")}</dd>
+            <dt>${t("ov.usb.playback")}</dt><dd>${state.usb?.streaming ? t("ov.usb.streaming") : t("ov.usb.idle")}</dd>
+            <dt>${t("ov.usb.rate")}</dt><dd>${state.usb?.rate_hz ? `${(state.usb.rate_hz / 1000).toFixed(0)} kHz` : "48 kHz"} stereo</dd>
           </dl>
           <label style="display:flex; align-items:center; gap: var(--sp-3); margin-top: var(--sp-4); padding-top: var(--sp-3); border-top: 1px solid var(--line);">
             <span class="switch">
@@ -559,9 +561,9 @@ export default function Overview({ api, navigate, toast }) {
                   try {
                     const r = await api.setUsbAutoSwitch(next);
                     if (r.reboot) {
-                      toast && toast("Rebooting to apply USB mode…", "warn", 6000);
+                      toast && toast(t("ov.usb.rebootToast"), "warn", 6000);
                     } else {
-                      toast && toast(next ? "USB + Auto-Switch enabled" : "USB soundcard-only mode", "ok");
+                      toast && toast(t(next ? "ov.usb.onToast" : "ov.usb.offToast"), "ok");
                     }
                   } catch (err) {
                     toast && toast(String(err), "err");
@@ -570,7 +572,7 @@ export default function Overview({ api, navigate, toast }) {
               />
               <span class="switch__slider"></span>
             </span>
-            <span>USB + Auto-Switch (Snapcast / AirPlay 2 / DLNA / Spotify)</span>
+            <span>${t("ov.usb.toggle")}</span>
           </label>
           ${state.usb_auto_switch
             ? html`<${MixerRow} state=${state} includeSnap=${true} api=${api} toast=${toast} />`
@@ -588,17 +590,17 @@ export default function Overview({ api, navigate, toast }) {
                   ${state.active_owner === "snapclient"
                     ? "Snapcast"
                     : state.active_owner === "airplay"
-                      ? "AirPlay 2 active"
+                      ? t("ov.arb.airplayActive")
                       : state.active_owner === "dlna"
-                        ? "DLNA active"
+                        ? t("ov.arb.dlnaActive")
                         : state.active_owner === "spotify"
-                          ? "Spotify active"
-                          : `Mute wait (${((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000)})`}
+                          ? t("ov.arb.spotifyActive")
+                          : t("ov.arb.muteWait", { time: ((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000) })}
                 </span>`
               : ""}
           </div>
           <dl class="kv" style="margin-top:var(--sp-3)">
-            <dt>Host</dt><dd>${state.snapcast?.host || "(not set)"}</dd>
+            <dt>Host</dt><dd>${state.snapcast?.host || t("ov.snap.notSet")}</dd>
             <dt>Port</dt><dd>${state.snapcast?.port ?? 1704}</dd>
           </dl>
           ${(state.supports_airplay || state.supports_spotify)
@@ -612,7 +614,7 @@ export default function Overview({ api, navigate, toast }) {
                       const next = e.target.checked;
                       try {
                         await api.setAutoSwitch(next);
-                        toast && toast(next ? "Auto-switch enabled" : "Auto-switch disabled", "ok");
+                        toast && toast(t(next ? "ov.snap.asOn" : "ov.snap.asOff"), "ok");
                       } catch (err) {
                         toast && toast(String(err), "err");
                       }
@@ -620,7 +622,7 @@ export default function Overview({ api, navigate, toast }) {
                   />
                   <span class="switch__slider"></span>
                 </span>
-                <span>Auto-switch on AirPlay 2 / DLNA / Spotify</span>
+                <span>${t("ov.snap.autoSwitch")}</span>
               </label>
               ${state.auto_switch !== false
                 ? html`<${MixerRow} state=${state} includeSnap=${false} api=${api} toast=${toast} />`

@@ -19,69 +19,57 @@
 import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { IcoHeadphones, IcoCast, IcoTv, IcoFlask, IcoUsb, IcoAirPlay, IcoSpotify } from "/icons.js";
 import { MixerRow } from "/components/mixer.js";
+import { t, useLang } from "/i18n.js";
 
 // Static descriptor. `configure()` returns the inline settings subtree for
 // each mode so the card renderer stays declarative.
 const MODES = [
   {
     id: "bluetooth",
-    label: "Bluetooth",
+    labelKey: "ov.mode.bt",
+    shortLabel: "Bluetooth",
     requiresBt: true,
     icon: IcoHeadphones,
-    blurb:
-      "Pair your phone, laptop, or tablet directly. Best when you're the " +
-      "only listener and don't need multi-room sync.",
+    blurbKey: "mode.blurb.bluetooth",
   },
   {
     id: "snapclient",
     label: "Snapcast",
     icon: IcoCast,
-    blurb:
-      "Join a Snapcast server for sample-accurate multi-room audio. Works " +
-      "great with Mopidy, Home Assistant, Spotifyd, and shairport-sync.",
+    blurbKey: "mode.blurb.snapclient",
   },
   {
     id: "dlna",
-    label: "DLNA renderer",
+    labelKey: "ov.mode.dlna",
     icon: IcoTv,
-    blurb:
-      "Appear as a UPnP/AV MediaRenderer on the LAN. Control from BubbleUPnP, " +
-      "VLC, Kodi, or the native app of most NAS/streaming services.",
+    blurbKey: "mode.blurb.dlna",
   },
   {
     id: "airplay",
     label: "AirPlay 2",
     icon: IcoAirPlay,
-    blurb:
-      "Standalone AirPlay 2 receiver with PTP multi-room sync and video lip-sync. " +
-      "Stream AAC or lossless ALAC directly from Apple devices without Snapserver.",
+    blurbKey: "mode.blurb.airplay",
     requiresAirplay: true,
   },
   {
     id: "spotify",
     label: "Spotify Connect",
     icon: IcoSpotify,
-    blurb:
-      "Standalone Spotify Connect receiver using Zeroconf LAN discovery. " +
-      "Control playback and volume directly from the Spotify app.",
+    blurbKey: "mode.blurb.spotify",
     requiresSpotify: true,
   },
   {
     id: "usb",
-    label: "USB audio",
+    labelKey: "ov.mode.usb",
     icon: IcoUsb,
-    blurb:
-      "Appear as a USB sound card on a computer. Playback only, through the " +
-      "on-device EQ. ESP32-S3 boards with native USB; not the WROVER UART jack.",
+    blurbKey: "mode.blurb.usb",
     requiresUsb: true,
   },
   {
     id: "test_tone",
-    label: "Test bench",
+    labelKey: "ov.mode.test",
     icon: IcoFlask,
-    blurb:
-      "Built-in sine generator through the full DSP chain. Use for room checks " +
-      "and wiring verification. Adjust frequency and level on the Test page after boot.",
+    blurbKey: "mode.blurb.test_tone",
   },
 ];
 
@@ -102,7 +90,7 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
         ? html`
           <div style="margin-bottom: var(--sp-4); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line);">
             <div style="display:flex; align-items:center; justify-content:space-between; gap: var(--sp-3); margin-bottom: var(--sp-2);">
-              <span class="field__label" style="margin:0">Auto-switch (AirPlay 2, DLNA & Spotify)</span>
+              <span class="field__label" style="margin:0">${t("mode.snap.title")}</span>
               ${state.active_owner
                 ? html`<span class=${"pill " + (state.active_owner === "airplay" || state.active_owner === "dlna" || state.active_owner === "spotify" ? "pill--ok" : state.active_owner === "grace" ? "pill--warn" : "")}>
                     ${state.active_owner}
@@ -119,7 +107,7 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
                 />
                 <span class="switch__slider"></span>
               </span>
-              <span>Take over in-place from Snapcast without rebooting</span>
+              <span>${t("mode.snap.takeover")}</span>
             </label>
             ${state.auto_switch !== false
               ? html`<${MixerRow} state=${state} includeSnap=${false} api=${api} toast=${toast} disabled=${busy} />`
@@ -127,19 +115,19 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
           </div>`
         : ""}
       <div class="field">
-        <label class="field__label" for="snap-host">Server host</label>
+        <label class="field__label" for="snap-host">${t("mode.snap.host")}</label>
         <input
           id="snap-host"
           class="input"
           type="text"
           value=${host}
-          placeholder="snapserver.local or 10.0.80.34"
+          placeholder=${t("mode.snap.hostPh")}
           onInput=${(e) => { setHost(e.target.value); setDirty(true); }}
           disabled=${busy}
         />
       </div>
       <div class="field">
-        <label class="field__label" for="snap-port">Port</label>
+        <label class="field__label" for="snap-port">${t("mode.snap.port")}</label>
         <input
           id="snap-port"
           class="input"
@@ -154,7 +142,7 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
         class="btn btn--primary"
         disabled=${busy || !dirty || !host}
         onClick=${() => onSave({ host, port })}>
-        Save Snapcast settings
+        ${t("mode.snap.save")}
       </button>
     </div>
   `;
@@ -174,14 +162,14 @@ function DlnaSettings({ state, onSave, busy }) {
   return html`
     <div style="margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line)">
       <div class="field">
-        <label class="field__label" for="dlna-name">Friendly name (shown on the network)</label>
+        <label class="field__label" for="dlna-name">${t("mode.dlna.name")}</label>
         <input
           id="dlna-name"
           class="input"
           type="text"
           maxLength="32"
           value=${name}
-          placeholder="Living Room Amp"
+          placeholder=${t("mode.dlna.namePh")}
           onInput=${(e) => { setName(e.target.value); setDirty(true); }}
           disabled=${busy}
         />
@@ -196,13 +184,13 @@ function DlnaSettings({ state, onSave, busy }) {
           />
           <span class="switch__slider"></span>
         </span>
-        <span>Advertise as a renderer when this mode is active</span>
+        <span>${t("mode.dlna.adv")}</span>
       </label>
       <button
         class="btn btn--primary"
         disabled=${busy || !dirty}
         onClick=${() => onSave({ name, enabled })}>
-        Save DLNA settings
+        ${t("mode.dlna.save")}
       </button>
     </div>
   `;
@@ -213,7 +201,7 @@ function UsbSettings({ state, onToggleUsbAutoSwitch, api, toast, busy }) {
   return html`
     <div style="margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line)">
       <div style="display:flex; align-items:center; justify-content:space-between; gap: var(--sp-3); margin-bottom: var(--sp-2);">
-        <span class="field__label" style="margin:0">USB + Auto-Switch</span>
+        <span class="field__label" style="margin:0">${t("mode.usb.title")}</span>
         ${showPill
           ? html`<span class=${"pill " + (state.active_owner === "usb" ? "" : state.active_owner === "grace" ? "pill--warn" : "pill--ok")}>
               ${state.active_owner}
@@ -230,19 +218,20 @@ function UsbSettings({ state, onToggleUsbAutoSwitch, api, toast, busy }) {
           />
           <span class="switch__slider"></span>
         </span>
-        <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays</span>
+        <span>${t("mode.usb.keep")}</span>
       </label>
       ${state.usb_auto_switch
         ? html`<${MixerRow} state=${state} includeSnap=${true} api=${api} toast=${toast} disabled=${busy} />`
         : ""}
       <p class="card__sub" style="margin: var(--sp-2) 0 0;">
-        When off: USB soundcard-only mode. Snapcast stays connected when enabled so it overrides immediately on audio.
+        ${t("mode.usb.offHint")}
       </p>
     </div>
   `;
 }
 
 export default function Mode({ api, toast }) {
+  useLang();
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState(false);
   const [apOnly, setApOnly] = useState(false);
@@ -276,10 +265,10 @@ export default function Mode({ api, toast }) {
     try {
       const r = await api.setMode(mode);
       if (r.reboot) {
-        toast("Rebooting to switch source. Reconnect in ~15 s.", "warn", 6000);
+        toast(t("mode.rebootToast"), "warn", 6000);
         return;
       }
-      toast(`Mode: ${mode}`, "ok");
+      toast(t("mode.modeToast", { mode }), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
@@ -288,7 +277,7 @@ export default function Mode({ api, toast }) {
     setBusy(true);
     try {
       await api.setSnapcast(host, port);
-      toast("Snapcast settings saved", "ok");
+      toast(t("mode.snap.saved"), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
@@ -297,7 +286,7 @@ export default function Mode({ api, toast }) {
     setBusy(true);
     try {
       await api.setDlna(patch);
-      toast("DLNA settings saved", "ok");
+      toast(t("mode.dlna.saved"), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
@@ -306,7 +295,7 @@ export default function Mode({ api, toast }) {
     setBusy(true);
     try {
       await api.setVoiceFeedback(enabled);
-      toast("Voice feedback saved", "ok");
+      toast(t("mode.voice.saved"), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
@@ -315,7 +304,7 @@ export default function Mode({ api, toast }) {
     setBusy(true);
     try {
       await api.setAutoSwitch(enabled);
-      toast(enabled ? "Auto-switch enabled" : "Auto-switch disabled", "ok");
+      toast(t(enabled ? "ov.snap.asOn" : "ov.snap.asOff"), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
@@ -325,35 +314,31 @@ export default function Mode({ api, toast }) {
     try {
       const r = await api.setUsbAutoSwitch(enabled);
       if (r.reboot) {
-        toast("Rebooting to apply USB mode…", "warn", 6000);
+        toast(t("ov.usb.rebootToast"), "warn", 6000);
         return;
       }
-      toast(enabled ? "USB + Auto-Switch enabled" : "USB soundcard-only mode selected", "ok");
+      toast(t(enabled ? "ov.usb.onToast" : "mode.usb.onlyToast"), "ok");
     } catch (e) { toast(String(e), "err"); }
     finally { setBusy(false); }
   }
 
-  if (!state) return html`<div class="stub">Loading…</div>`;
+  if (!state) return html`<div class="stub">${t("shell.loading")}</div>`;
 
   const supportsBt = state.supports_bt !== false;
 
   return html`
-    <h1 class="page__title">Mode</h1>
+    <h1 class="page__title">${t("mode.title")}</h1>
     <p class="page__subtitle">
-      Pick which source drives the amplifier. Any mode change reboots the device
-      so the firmware can start or stop ${supportsBt ? "Bluetooth, " : ""}Snapclient, DLNA, AirPlay, USB, or the test generator.
+      ${t("mode.subtitle", { bt: supportsBt ? "Bluetooth, " : "" })}
     </p>
     ${apOnly ? html`<p class="banner banner--warn" style="margin-bottom:var(--sp-4)">
-      Setup hotspot only — Snapcast to a home-LAN server and DLNA from a phone on
-      home Wi-Fi cannot reach this device until it joins that network.
+      ${t("mode.apWarn")}
     </p>` : ""}
 
     <div class="card" style="margin-bottom: var(--sp-5); max-width: 520px;">
-      <div class="card__title">Voice feedback</div>
+      <div class="card__title">${t("mode.voice.title")}</div>
       <p style="color: var(--fg-1); margin: var(--sp-3) 0;">
-        Short spoken cues from built-in clips (${supportsBt
-          ? "Wi-Fi and input mode at boot; Bluetooth connected and pairing while in BT mode"
-          : "Wi-Fi and input mode at boot"}).
+        ${t(supportsBt ? "mode.voice.blurbBt" : "mode.voice.blurbNoBt")}
       </p>
       <label style="display:flex; align-items:center; gap: var(--sp-3);">
         <span class="switch">
@@ -365,13 +350,14 @@ export default function Mode({ api, toast }) {
           />
           <span class="switch__slider"></span>
         </span>
-        <span>Enable voice prompts</span>
+        <span>${t("mode.voice.enable")}</span>
       </label>
     </div>
 
     <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))">
       ${MODES.filter((m) => (!m.requiresBt || supportsBt) && (!m.requiresUsb || state.supports_usb) && (!m.requiresAirplay || state.supports_airplay) && (!m.requiresSpotify || state.supports_spotify)).map((m) => {
         const isActive = active === m.id;
+        const label = m.shortLabel || (m.labelKey ? t(m.labelKey) : m.label);
         return html`
           <div key=${m.id} class="card" style=${{
             borderColor: isActive ? "var(--accent)" : "var(--line)",
@@ -382,20 +368,20 @@ export default function Mode({ api, toast }) {
                 <${m.icon} />
               </div>
               <div style="flex:1">
-                <div class="card__title">${isActive ? "Active source" : "Available"}</div>
-                <div class="card__value" style="font-size: 20px;">${m.label}</div>
+                <div class="card__title">${t(isActive ? "mode.activeSource" : "mode.available")}</div>
+                <div class="card__value" style="font-size: 20px;">${label}</div>
               </div>
               ${isActive
-                ? html`<span class="pill pill--ok" style="align-self:center">active</span>`
+                ? html`<span class="pill pill--ok" style="align-self:center">${t("common.active")}</span>`
                 : ""}
             </div>
-            <p style="color: var(--fg-1); margin: var(--sp-3) 0 0;">${m.blurb}</p>
+            <p style="color: var(--fg-1); margin: var(--sp-3) 0 0;">${t(m.blurbKey)}</p>
             <div style="margin-top: var(--sp-4)">
               <button
                 class=${"btn" + (isActive ? "" : " btn--primary")}
                 disabled=${busy || isActive}
                 onClick=${() => select(m.id)}>
-                ${isActive ? "Selected" : "Switch to " + m.label}
+                ${isActive ? t("mode.selected") : t("mode.switchTo", { label })}
               </button>
             </div>
             ${m.id === "snapclient"

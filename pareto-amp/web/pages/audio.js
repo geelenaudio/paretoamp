@@ -3,6 +3,7 @@
 // volumes, and channel routing.
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
+import { t, useLang } from "/i18n.js";
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -50,24 +51,24 @@ const PROTO_DEFS = [
   {
     key: "snapclient",
     label: "Snapclient",
-    hint: "Initial level applies before Snapserver pushes ServerSettings.",
+    hintKey: "aud.hint.snapclient",
   },
   {
     key: "airplay",
     label: "AirPlay",
     requiresAirplay: true,
-    hint: "Applied when a new AirPlay 1 / AirPlay 2 session starts.",
+    hintKey: "aud.hint.airplay",
   },
   {
     key: "spotify",
     label: "Spotify Connect",
     requiresSpotify: true,
-    hint: "Pushed to the Spotify app on new session start.",
+    hintKey: "aud.hint.spotify",
   },
   {
     key: "dlna",
     label: "DLNA",
-    hint: "Applied when DLNA playback starts or reports GetVolume.",
+    hintKey: "aud.hint.dlna",
   },
 ];
 
@@ -132,7 +133,7 @@ const IDLE_SPECS = {
     max: 600,
     defaultSec: 1,
     label: "1s – 10m",
-    offHint: "Stays active during silence until another source preempts.",
+    offHintKey: "aud.idleOff.snapclient",
   },
   airplay: {
     field: "airplay_idle_s",
@@ -142,7 +143,7 @@ const IDLE_SPECS = {
     step: 30,
     defaultSec: 120,
     label: "30s – 60m",
-    offHint: "Stays connected until sender disconnects.",
+    offHintKey: "aud.idleOff.airplay",
   },
   spotify: {
     field: "spotify_idle_s",
@@ -151,7 +152,7 @@ const IDLE_SPECS = {
     max: 600,
     defaultSec: 1,
     label: "1s – 10m",
-    offHint: "Stays connected while paused until another player takes control.",
+    offHintKey: "aud.idleOff.spotify",
   },
 };
 
@@ -263,10 +264,10 @@ function ProtocolVolumeRow({
       <div class="row--between" style="margin-bottom: var(--sp-2); gap: var(--sp-2); flex-wrap: wrap;">
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
           <strong style="font-size: var(--text-md);">${def.label}</strong>
-          ${isActive ? html`<span class="chip chip--accent">Active</span>` : ""}
-          ${pMuted ? html`<span class="chip" style="color: var(--warn)">Muted</span>` : ""}
+          ${isActive ? html`<span class="chip chip--accent">${t("common.Active")}</span>` : ""}
+          ${pMuted ? html`<span class="chip" style="color: var(--warn)">${t("common.Muted")}</span>` : ""}
           ${isActive
-            ? html`<span style="font-size: var(--text-xs); color: var(--fg-2);">Output: ${effOut}%</span>`
+            ? html`<span style="font-size: var(--text-xs); color: var(--fg-2);">${t("aud.protos.output", { v: effOut })}</span>`
             : ""}
         </div>
         <button
@@ -278,7 +279,7 @@ function ProtocolVolumeRow({
             setPMuted(nextM);
             commitLive(v, nextM);
           }}>
-          ${pMuted ? "Un-mute" : "Mute"}
+          ${t(pMuted ? "common.unmute" : "common.mute")}
         </button>
       </div>
 
@@ -303,7 +304,7 @@ function ProtocolVolumeRow({
 
       <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
-          <span style="font-size: var(--text-xs); color: var(--fg-1);">Initial:</span>
+          <span style="font-size: var(--text-xs); color: var(--fg-1);">${t("aud.protos.initial")}</span>
           <div class="pill-group">
             <button
               type="button"
@@ -312,7 +313,7 @@ function ProtocolVolumeRow({
               onClick=${() => {
                 setInitMode("inherit");
                 commitInitial(-1);
-              }}>Inherit Master</button>
+              }}>${t("aud.protos.inherit")}</button>
             <button
               type="button"
               class=${"btn" + (initMode === "fixed" ? " btn--primary" : "")}
@@ -320,7 +321,7 @@ function ProtocolVolumeRow({
               onClick=${() => {
                 setInitMode("fixed");
                 commitInitial(initV);
-              }}>Fixed %</button>
+              }}>${t("aud.protos.fixed")}</button>
           </div>
         </div>
         ${initMode === "fixed" ? html`
@@ -343,14 +344,14 @@ function ProtocolVolumeRow({
             <span class="chip">${initV}%</span>
           </div>
         ` : html`
-          <span style="font-size: var(--text-xs); color: var(--fg-2);">${def.hint}</span>
+          <span style="font-size: var(--text-xs); color: var(--fg-2);">${t(def.hintKey)}</span>
         `}
       </div>
 
       ${idleSpec ? html`
         <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
           <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
-            <span style="font-size: var(--text-xs); color: var(--fg-1);">Stop track to disconnect:</span>
+            <span style="font-size: var(--text-xs); color: var(--fg-1);">${t("aud.protos.stopTrack")}</span>
             <div class="pill-group">
               <button
                 type="button"
@@ -359,7 +360,7 @@ function ProtocolVolumeRow({
                 onClick=${() => {
                   setIdleOn(false);
                   commitIdle(0);
-                }}>Off</button>
+                }}>${t("common.off")}</button>
               <button
                 type="button"
                 class=${"btn" + (idleOn ? " btn--primary" : "")}
@@ -418,7 +419,7 @@ function ProtocolVolumeRow({
               `}
             </div>
           ` : html`
-            <span style="font-size: var(--text-xs); color: var(--fg-2);">${idleSpec.offHint}</span>
+            <span style="font-size: var(--text-xs); color: var(--fg-2);">${t(idleSpec.offHintKey)}</span>
           `}
         </div>
       ` : ""}
@@ -427,6 +428,7 @@ function ProtocolVolumeRow({
 }
 
 export default function Audio({ api, toast }) {
+  useLang();
   const [state, setState] = useState(null);
   const [mode, setMode] = useState("ganged"); // "ganged" | "split"
 
@@ -504,9 +506,7 @@ export default function Audio({ api, toast }) {
     try {
       await api.setVolumeSettings({ mode: nextMode });
       toast(
-        nextMode === "hardware"
-          ? "Hardware Master: knob steers Master (hold ≥ 0.7 s for active app)"
-          : "Software App: knob steers active app (hold ≥ 0.7 s for Master)",
+        t(nextMode === "hardware" ? "aud.beh.hwToast" : "aud.beh.swToast"),
         "ok",
       );
     } catch (e) {
@@ -576,7 +576,7 @@ export default function Audio({ api, toast }) {
     });
   }
 
-  if (!state) return html`<div class="stub">Loading…</div>`;
+  if (!state) return html`<div class="stub">${t("shell.loading")}</div>`;
 
   const headline = mode === "ganged" ? master : Math.max(l, r);
   const isHw = volMode === "hardware";
@@ -593,39 +593,39 @@ export default function Audio({ api, toast }) {
   const usbEntry = protos.usb;
 
   return html`
-    <h1 class="page__title">Audio</h1>
+    <h1 class="page__title">${t("aud.title")}</h1>
     <p class="page__subtitle">
-      Volume, master behavior, protocol soft volumes, and channel routing.
-      ${muted ? html`<strong style="color:var(--warn)"> Muted.</strong>` : ""}
+      ${t("aud.subtitle")}
+      ${muted ? html`<strong style="color:var(--warn)">${t("aud.mutedSuffix")}</strong>` : ""}
     </p>
 
     <div class="card">
       <div class="row--between" style="margin-bottom: var(--sp-5)">
         <div>
-          <div class="card__title">Master Volume</div>
+          <div class="card__title">${t("aud.masterVol")}</div>
           <div class="vol-big">
             ${headline}%
             <span class="vol-big__sub">
-              L ${l}% · R ${r}% · ${activeProto} ${activeProtoPct}% → Out ${effectivePct}%
+              ${t("aud.outSub", { l, r, proto: activeProto, pv: activeProtoPct, eff: effectivePct })}
             </span>
           </div>
         </div>
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap; justify-content: flex-end">
           <div class="pill-group">
             <button class=${"btn" + (mode === "ganged" ? " btn--primary" : "")}
-                    onClick=${() => setMode("ganged")}>Ganged</button>
+                    onClick=${() => setMode("ganged")}>${t("aud.ganged")}</button>
             <button class=${"btn" + (mode === "split" ? " btn--primary" : "")}
-                    onClick=${() => setMode("split")}>Split L/R</button>
+                    onClick=${() => setMode("split")}>${t("aud.split")}</button>
           </div>
           <button class=${"btn" + (muted ? " btn--danger" : "")} onClick=${toggleMute}>
-            ${muted ? "Un-mute" : "Mute"}
+            ${t(muted ? "common.unmute" : "common.mute")}
           </button>
         </div>
       </div>
 
       ${mode === "ganged" ? html`
         <div class="field">
-          <label class="field__label" for="master">Master</label>
+          <label class="field__label" for="master">${t("aud.master")}</label>
           <div class="row" style="gap: var(--sp-3)">
             <input id="master" class="slider" type="range" min="0" max="100"
                    value=${master}
@@ -636,19 +636,19 @@ export default function Audio({ api, toast }) {
           </div>
         </div>
         <div class="field" style="margin-top: var(--sp-4)">
-          <label class="field__label" for="balance">Balance</label>
+          <label class="field__label" for="balance">${t("aud.balance")}</label>
           <div class="row" style="gap: var(--sp-3)">
             <input id="balance" class="slider" type="range" min="-100" max="100"
                    value=${balance}
                    style=${`--fill:${(balance + 100) / 2}`}
                    onInput=${(e) => onBalanceInput(parseInt(e.target.value, 10))}
                    onChange=${onGangedCommit} />
-            <span class="chip">${balance === 0 ? "centre" : balance > 0 ? `R ${balance}` : `L ${Math.abs(balance)}`}</span>
+            <span class="chip">${balance === 0 ? t("aud.centre") : balance > 0 ? `R ${balance}` : `L ${Math.abs(balance)}`}</span>
           </div>
         </div>
       ` : html`
         <div class="field">
-          <label class="field__label" for="lvol">Left</label>
+          <label class="field__label" for="lvol">${t("aud.left")}</label>
           <div class="row" style="gap: var(--sp-3)">
             <input id="lvol" class="slider" type="range" min="0" max="100"
                    value=${l}
@@ -659,7 +659,7 @@ export default function Audio({ api, toast }) {
           </div>
         </div>
         <div class="field" style="margin-top: var(--sp-4)">
-          <label class="field__label" for="rvol">Right</label>
+          <label class="field__label" for="rvol">${t("aud.right")}</label>
           <div class="row" style="gap: var(--sp-3)">
             <input id="rvol" class="slider" type="range" min="0" max="100"
                    value=${r}
@@ -675,31 +675,29 @@ export default function Audio({ api, toast }) {
     <div class="card">
       <div class="row--between" style="margin-bottom: var(--sp-3); gap: var(--sp-3); flex-wrap: wrap;">
         <div>
-          <div class="card__title">Encoder &amp; Master Volume Behavior</div>
-          <div class="card__sub">Master ceiling and per-protocol soft volumes stay independent (Output = Master × Active App). Choose what the rotary knob normally steers; hold ≥ 0.7 s to temporarily steer the opposite target.</div>
+          <div class="card__title">${t("aud.beh.title")}</div>
+          <div class="card__sub">${t("aud.beh.sub")}</div>
         </div>
         <div class="pill-group">
           <button
             type="button"
             class=${"btn" + (volMode === "software" ? " btn--primary" : "")}
-            onClick=${() => changeVolMode("software")}>Software (Active App)</button>
+            onClick=${() => changeVolMode("software")}>${t("aud.beh.swBtn")}</button>
           <button
             type="button"
             class=${"btn" + (volMode === "hardware" ? " btn--primary" : "")}
-            onClick=${() => changeVolMode("hardware")}>Hardware (Master)</button>
+            onClick=${() => changeVolMode("hardware")}>${t("aud.beh.hwBtn")}</button>
         </div>
       </div>
       <p style="color: var(--fg-1); margin: 0; font-size: var(--text-sm);">
-        ${isHw
-          ? "Hardware (Master): knob normally steers Master output ceiling. Hold ≥ 0.7 s to temporarily steer the active app's software volume."
-          : "Software (Active App): knob normally steers the active app's software volume without overwriting Master. Hold ≥ 0.7 s to temporarily steer Master output ceiling."}
+        ${t(isHw ? "aud.beh.hwDesc" : "aud.beh.swDesc")}
       </p>
     </div>
 
     <div class="card">
-      <div class="card__title">Enkoder mute to disconnect</div>
+      <div class="card__title">${t("aud.muteDisc.title")}</div>
       <p style="color: var(--fg-1); margin-top: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--text-sm);">
-        Wait time after muting a protocol before returning to default audio. (Lowering software volume to 0% keeps the protocol connected)
+        ${t("aud.muteDisc.desc")}
       </p>
       <div class="row" style="gap: var(--sp-3); flex-wrap: wrap;">
         <input
@@ -751,10 +749,9 @@ export default function Audio({ api, toast }) {
     </div>
 
     <div class="card">
-      <div class="card__title">Protocol Volumes & Initial Levels</div>
+      <div class="card__title">${t("aud.protos.title")}</div>
       <p style="color: var(--fg-1); margin-top: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--text-sm);">
-        Live per-protocol soft volume and initial level applied on new streams (for protocols that allow it).
-        Set e.g. DLNA to Fixed 100% so it always starts loud even if another source was quiet. Set the time after stop of in-protocol track to return to default audio.
+        ${t("aud.protos.desc")}
       </p>
 
       ${visibleProtos.map((def) => html`
@@ -773,11 +770,11 @@ export default function Audio({ api, toast }) {
         <div style="padding-top: var(--sp-3); border-top: 1px solid var(--line);">
           <div class="row--between" style="margin-bottom: var(--sp-2); gap: var(--sp-2); flex-wrap: wrap;">
             <div class="row" style="gap: var(--sp-2);">
-              <strong style="font-size: var(--text-md);">USB Host</strong>
-              ${activeProto === "usb" ? html`<span class="chip chip--accent">Active</span>` : ""}
-              ${usbEntry.muted ? html`<span class="chip" style="color: var(--warn)">Muted</span>` : ""}
+              <strong style="font-size: var(--text-md);">${t("aud.protos.usbHost")}</strong>
+              ${activeProto === "usb" ? html`<span class="chip chip--accent">${t("common.Active")}</span>` : ""}
+              ${usbEntry.muted ? html`<span class="chip" style="color: var(--warn)">${t("common.Muted")}</span>` : ""}
             </div>
-            <span style="font-size: var(--text-xs); color: var(--fg-2);">Controlled by USB host (Windows / macOS)</span>
+            <span style="font-size: var(--text-xs); color: var(--fg-2);">${t("aud.protos.usbHint")}</span>
           </div>
           <div class="row" style="gap: var(--sp-3);">
             <input class="slider" type="range" min="0" max="100" disabled
@@ -790,11 +787,9 @@ export default function Audio({ api, toast }) {
     </div>
 
     <div class="card">
-      <div class="card__title">Channel routing</div>
+      <div class="card__title">${t("aud.route.title")}</div>
       <p style="color: var(--fg-1); margin-top: var(--sp-2)">
-        Turn a channel off to route to a single speaker, or sum the signal
-        to mono before the per-channel volume so a single subwoofer or mono
-        system receives L+R mixed together.
+        ${t("aud.route.desc")}
       </p>
 
       <label class="toggle-row">
@@ -803,8 +798,8 @@ export default function Audio({ api, toast }) {
           <span class="switch__slider"></span>
         </span>
         <span>
-          <span class="toggle-row__label">Left channel output</span>
-          <span class="toggle-row__help">Disable to route only Right to both outputs.</span>
+          <span class="toggle-row__label">${t("aud.route.lLabel")}</span>
+          <span class="toggle-row__help">${t("aud.route.lHelp")}</span>
         </span>
       </label>
 
@@ -814,8 +809,8 @@ export default function Audio({ api, toast }) {
           <span class="switch__slider"></span>
         </span>
         <span>
-          <span class="toggle-row__label">Right channel output</span>
-          <span class="toggle-row__help">Disable to route only Left to both outputs.</span>
+          <span class="toggle-row__label">${t("aud.route.rLabel")}</span>
+          <span class="toggle-row__help">${t("aud.route.rHelp")}</span>
         </span>
       </label>
 
@@ -825,11 +820,8 @@ export default function Audio({ api, toast }) {
           <span class="switch__slider"></span>
         </span>
         <span>
-          <span class="toggle-row__label">Mono sum (L + R → both outputs)</span>
-          <span class="toggle-row__help">
-            Useful when only one speaker is connected or for centering a
-            mono-recorded source.
-          </span>
+          <span class="toggle-row__label">${t("aud.route.monoLabel")}</span>
+          <span class="toggle-row__help">${t("aud.route.monoHelp")}</span>
         </span>
       </label>
     </div>

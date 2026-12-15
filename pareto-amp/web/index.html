@@ -17,6 +17,8 @@
         var saved = localStorage.getItem("ga-theme");
         var theme = (saved === "light" || saved === "dark") ? saved : "dark";
         document.documentElement.dataset.theme = theme;
+        var savedLang = localStorage.getItem("ga-lang");
+        document.documentElement.lang = (savedLang === "pl" || savedLang === "en") ? savedLang : "en";
       } catch (e) {
         document.documentElement.dataset.theme = "dark";
       }

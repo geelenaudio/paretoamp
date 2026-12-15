@@ -1,7 +1,9 @@
 // Shared AudioArbitrator mixer protocol toggles (used in Overview and Mode pages).
 import { html } from "/vendor/htm-preact.mjs";
+import { t, useLang } from "/i18n.js";
 
 export function MixerRow({ state, includeSnap, api, toast, disabled = false }) {
+  useLang();
   const mix = state.mixer || { airplay: true, dlna: true, spotify: true, snapclient: true };
   const items = [];
   if (includeSnap) items.push({ key: "snapclient", label: "Snapcast" });
@@ -21,7 +23,7 @@ export function MixerRow({ state, includeSnap, api, toast, disabled = false }) {
     };
     try {
       await api.setMixer(patch);
-      toast && toast(`Mixer updated: ${key} ${nextVal ? "ON" : "OFF"}`, "ok");
+      toast && toast(t("mixer.updated", { key, state: t(nextVal ? "mixer.on" : "mixer.off") }), "ok");
     } catch (e) {
       toast && toast(String(e), "err");
     }
@@ -29,7 +31,7 @@ export function MixerRow({ state, includeSnap, api, toast, disabled = false }) {
 
   return html`
     <div style="margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px dashed var(--line);">
-      <div class="card__sub" style="margin-bottom: var(--sp-2);">AudioArbitrator mixer (unchecked protocols stay off)</div>
+      <div class="card__sub" style="margin-bottom: var(--sp-2);">${t("mixer.label")}</div>
       <div style="display:flex; flex-wrap:wrap; gap: var(--sp-2);">
         ${items.map((it) => {
           const on = mix[it.key] !== false;

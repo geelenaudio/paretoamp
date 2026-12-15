@@ -223,6 +223,23 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
 .icon-btn .ico { width: 18px; height: 18px; }
 .icon-btn:hover { background: var(--bg-3); color: var(--fg-0); border-color: var(--line-strong); }
 .icon-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.lang-btn {
+  width: auto;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.flag-ico {
+  display: block;
+  width: 20px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
 .shell__nav {
   grid-area: nav;
   border-right: 1px solid var(--line);

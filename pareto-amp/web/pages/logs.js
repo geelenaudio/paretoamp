@@ -18,6 +18,7 @@
 // side. A broken parse falls back to `level=?, tag=-, msg=<raw>`.
 
 import { html, useEffect, useRef, useState } from "/vendor/htm-preact.mjs";
+import { t, useLang } from "/i18n.js";
 
 const LEVELS = [
   { id: "E", label: "Error",   color: "#ff6a6a" },
@@ -46,6 +47,7 @@ function formatWallClock(ms) {
 }
 
 export default function Logs({ api, toast }) {
+  useLang();
   const [entries, setEntries] = useState([]);
   const [minLevel, setMinLevel] = useState("I");
   const [tagFilter, setTagFilter] = useState("");
@@ -85,10 +87,10 @@ export default function Logs({ api, toast }) {
       const r = await api.setAudioStatsLog(!!enabled);
       const next = r && r.enabled !== undefined ? !!r.enabled : !!enabled;
       setAudioStatsLog(next);
-      toast && toast(`[Audio] 1s log ${next ? "enabled" : "disabled"}`, "ok");
+      toast && toast(t("log.statsToast", { st: t(next ? "log.enabled" : "log.disabled") }), "ok");
     } catch (e) {
       setAudioStatsLog(prev);
-      toast && toast(`Failed: ${e.message || e}`, "err");
+      toast && toast(t("log.fail", { msg: e.message || e }), "err");
     } finally {
       setStatsBusy(false);
     }
@@ -137,9 +139,9 @@ export default function Logs({ api, toast }) {
     ).join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      toast(`Copied ${entries.length} lines`, "ok");
+      toast(t("log.copied", { n: entries.length }), "ok");
     } catch (e) {
-      toast("Clipboard denied", "err");
+      toast(t("log.clipErr"), "err");
     }
   }
 
@@ -152,25 +154,24 @@ export default function Logs({ api, toast }) {
   });
 
   return html`
-    <h1 class="page__title">Logs</h1>
+    <h1 class="page__title">${t("log.title")}</h1>
     <p class="page__subtitle">
-      Live stream from the device's ESP-IDF log. Filtering is local — all
-      levels are captured.
+      ${t("log.sub")}
     </p>
 
     <div class="card" style="padding: var(--sp-3); margin-bottom: var(--sp-3)">
       <div class="logs-toolbar">
         <div class="logs-toolbar__group">
           <span class=${"pill " + (connected ? "pill--ok" : "pill--err")}>
-            ${connected ? "connected" : "disconnected"}
+            ${t(connected ? "log.conn" : "log.disc")}
           </span>
           <span style="color:var(--fg-2); font-family: var(--font-mono); font-size: 12px;">
-            ${filtered.length} / ${entries.length} lines
+            ${t("log.lines", { shown: filtered.length, total: entries.length })}
           </span>
         </div>
 
         <label class="field" style="margin: 0">
-          <span class="field__label">Min level</span>
+          <span class="field__label">${t("log.minLevel")}</span>
           <select class="input" value=${minLevel}
                   onChange=${(e) => setMinLevel(e.target.value)}>
             ${LEVELS.map((l) => html`<option key=${l.id} value=${l.id}>${l.id} — ${l.label}</option>`)}
@@ -178,8 +179,8 @@ export default function Logs({ api, toast }) {
         </label>
 
         <label class="field" style="margin: 0; min-width: 200px;">
-          <span class="field__label">Tag contains</span>
-          <input class="input" type="text" placeholder="e.g. wifi, snap"
+          <span class="field__label">${t("log.tagContains")}</span>
+          <input class="input" type="text" placeholder=${t("log.tagPh")}
                  value=${tagFilter}
                  onInput=${(e) => setTagFilter(e.target.value)} />
         </label>
@@ -187,15 +188,15 @@ export default function Logs({ api, toast }) {
         <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px;">
           <input type="checkbox" checked=${autoScroll}
                  onChange=${(e) => setAutoScroll(e.target.checked)} />
-          Autoscroll
+          ${t("log.autoscroll")}
         </label>
         <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px;">
           <input type="checkbox" checked=${paused}
                  onChange=${(e) => setPaused(e.target.checked)} />
-          Pause
+          ${t("log.pause")}
         </label>
         <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px; cursor:pointer;"
-               title="Emit [Audio] ring fill, underrun, and dma_wait% stats every 1 s">
+               title=${t("log.statsTitle")}>
           <span class="switch">
             <input type="checkbox" checked=${audioStatsLog} disabled=${statsBusy}
                    onChange=${(e) => toggleAudioStats(e.target.checked)} />
@@ -205,18 +206,18 @@ export default function Logs({ api, toast }) {
         </label>
 
         <div class="logs-toolbar__group logs-toolbar__group--end">
-          <button class="btn" onClick=${copyAll}>Copy</button>
-          <button class="btn" onClick=${clear}>Clear</button>
+          <button class="btn" onClick=${copyAll}>${t("log.copy")}</button>
+          <button class="btn" onClick=${clear}>${t("log.clear")}</button>
         </div>
       </div>
       <div style="margin-top: var(--sp-2); color: var(--fg-2); font-size: 12px;">
-        Turning <code>[Audio] 1s log</code> on activates the green heartbeat LED while logging.
+        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")}
       </div>
     </div>
 
     <div class="logs" ref=${listRef}>
       ${filtered.length === 0
-        ? html`<div class="logs__empty">No matching lines yet.</div>`
+        ? html`<div class="logs__empty">${t("log.empty")}</div>`
         : filtered.map((e) => {
             const col = LEVELS.find((l) => l.id === e.level)?.color || "var(--fg-2)";
             return html`

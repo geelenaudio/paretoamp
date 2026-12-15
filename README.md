@@ -8,7 +8,7 @@ Built on [geelenaudio/paretoamp](https://github.com/geelenaudio/paretoamp), tail
 
 ### What This Firmware Adds on ESP32-S3-N16R8
 
-> **Newest release (`v0.2.6`, merged from `feat/airplay2`):** **`v0.2.6 — ESP32-S3-N16R8 (S3N16R8)`** ([`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin)) — integrates **AirPlay 2** alongside RAOP (`AirMusic`), Auto-Switch mixer protocol flags, deterministic hostname-based USB identity, **`Software` / `Hardware` Volume Mode**, per-protocol live & initial volume sliders, **bidirectional Snapclient → Snapserver `Client.SetVolume` sync**, **onboard WS2812 RGB Status LED (`GPIO 48`) with LED steering**, and **linear USB + HID Consumer Control Windows sync** (`±2%` rotary step on USB Software mode, `±3%` everywhere else).
+> **Newest release (`v0.2.7`, `feat/encoder`):** **`v0.2.7 — ESP32-S3-N16R8 (S3N16R8)`** ([`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin)) — integrates **AirPlay 2** alongside RAOP (`AirMusic`), Auto-Switch mixer protocol flags, deterministic hostname-based USB identity, **`Software` / `Hardware` Volume Mode** with symmetric EC11 `>= 0.7 s` hold override & `<= 0.7 s` double-click track skip, decoupled `Encoder mute to disconnect` (`1 s – 20 m`) and per-protocol `Stop track to disconnect`, **bidirectional Snapclient → Snapserver `Client.SetVolume` sync**, **onboard WS2812 RGB Status LED (`GPIO 48`) with LED steering**, **linear USB + HID Consumer Control Windows sync**, and a **bilingual EN/PL Web UI**.
 
 - **Low-Latency (`~22–26 ms`) `48 kHz` UAC2 USB Soundcard *(Fresh-Flash Default)*:** Stereo speaker-only TinyUSB UAC2 + HID Consumer Control composite gadget on native USB OTG (`GPIO 19/20`, `.bcdDevice = 0x0103`, deterministic Friendly Name / hostname serial USB descriptors) with `48 kHz → 44.1 kHz` Q16.16 resampling, async feedback (`kUsbTargetFrames = 440`, `CONFIG_UAC_SPK_INTERVAL_MS=6`, `192 B` `StreamBuffer` trigger), `4 × 128` I2S DMA (`~11.6 ms`), `22/5 ms` prefill/low-water, linear Windows dB-to-% mapping (`bRes = 32`), and two-way HID volume/mute sync.
 - **UI-Switchable `[Audio] 1s log` & Onboard LEDs:** Periodic `[Audio] buf=... dma_wait=...` UART/SSE heartbeat is **off by default** to avoid UART0 lock contention and turn off the board's 1 Hz **green heartbeat** LED (`Red` = status/power, `Green` = UART heartbeat, `Blue` = flashing); toggle live on the Web UI **Logs** page (`POST /api/audio-stats-log`, NVS-persisted). Onboard **WS2812B RGB Status LED** (`HAL_HAS_WS2812=1`, **`GPIO 48`**) is enabled and controllable from **Overview → Status LED** (`POST /api/led`).
@@ -126,13 +126,13 @@ Full wiring & verification walkthrough: [docs/hardware/amped-s3-n16r8-wiring-fla
 
 Default `16 MB` factory binary (`bootloader` + `partitions_s3_16mb.csv` + `ota_data` + `app` + `3 MB` SPIFFS Web UI & 8 voice prompts):
 
-- **Newest / Default (`feat/airplay2` test build, `48 kHz` UAC2 + HID sync + AirPlay 2 + VolumeMode):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `307AEB2B4EDA2A53AB7725286343639752D9896ECF91A7672897DE430E966AA8`)
+- **Newest / Default (`v0.2.7` `feat/encoder` build, `48 kHz` UAC2 + HID sync + AirPlay 2 + VolumeMode + EN/PL UI):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin) (`11,665,408` bytes, SHA-256 `74D57B499C9A04F0110C034F35CECA9313728D55EA59E1FF5D17A0E0BCDE74EF`)
 - All variants & checksums: [`firmware/README.md`](firmware/README.md) · [`firmware/SHA256SUMS.txt`](firmware/SHA256SUMS.txt)
 
 ```sh
 pip install esptool
 esptool --chip esp32s3 --port COM8 --baud 460800 erase-flash
-esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin
+esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin
 ```
 
 ### Option B — Build & Flash from Source (PlatformIO)

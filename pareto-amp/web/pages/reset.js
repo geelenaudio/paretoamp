@@ -23,55 +23,38 @@ import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
 import {
   IcoWifi, IcoHeadphones, IcoCast, IcoTv, IcoSliders, IcoKnob, IcoWarn, IcoRefresh,
 } from "/icons.js";
+import { t, useLang } from "/i18n.js";
 
 // Grouped definitions. `tone` drives the left stripe + icon colour, `icon` is
 // a stroke SVG from icons.js, `reboot` controls the warning text.
 const SECTIONS = [
   {
     id: "connectivity",
-    title: "Connectivity",
+    titleKey: "rst.sec.conn",
     scopes: [
-      {
-        id: "wifi", label: "WiFi credentials", tone: "warn", icon: IcoWifi, reboot: true,
-        blurb: "Clear the saved SSID and password. The device will boot into Wi-Fi provisioning mode (AP + captive portal).",
-      },
-      {
-        id: "bluetooth", label: "Bluetooth pairings", tone: "warn", icon: IcoHeadphones, reboot: true,
-        blurb: "Forget every bonded phone (Bluedroid peer list). You will need to pair again. Changing the PIN on About does not do this.",
-      },
-      {
-        id: "snapcast", label: "Snapcast host", tone: "ok", icon: IcoCast, reboot: false,
-        blurb: "Forget the configured Snapcast server host and port. The Snapclient will go idle until a new host is set.",
-      },
-      {
-        id: "dlna", label: "DLNA settings", tone: "ok", icon: IcoTv, reboot: false,
-        blurb: "Disable DLNA advertising and clear the friendly name override.",
-      },
+      { id: "wifi", labelKey: "rst.wifi.l", blurbKey: "rst.wifi.b", tone: "warn", icon: IcoWifi, reboot: true },
+      { id: "bluetooth", labelKey: "rst.bt.l", blurbKey: "rst.bt.b", tone: "warn", icon: IcoHeadphones, reboot: true },
+      { id: "snapcast", labelKey: "rst.snap.l", blurbKey: "rst.snap.b", tone: "ok", icon: IcoCast, reboot: false },
+      { id: "dlna", labelKey: "rst.dlna.l", blurbKey: "rst.dlna.b", tone: "ok", icon: IcoTv, reboot: false },
     ],
   },
   {
     id: "audio",
-    title: "Audio state",
+    titleKey: "rst.sec.audio",
     scopes: [
-      {
-        id: "eq", label: "EQ + presets", tone: "ok", icon: IcoSliders, reboot: false,
-        blurb: "Flatten the parametric EQ curve and clear all 10 preset slots.",
-      },
-      {
-        id: "audio", label: "Audio settings", tone: "ok", icon: IcoKnob, reboot: false,
-        blurb: "Volume, balance, mute, channel enables, stereo/mono, and status LED colour/brightness back to factory defaults. EQ is preserved.",
-      },
+      { id: "eq", labelKey: "rst.eq.l", blurbKey: "rst.eq.b", tone: "ok", icon: IcoSliders, reboot: false },
+      { id: "audio", labelKey: "rst.audio.l", blurbKey: "rst.audio.b", tone: "ok", icon: IcoKnob, reboot: false },
     ],
   },
 ];
 
 const FACTORY = {
   id: "factory",
-  label: "Factory reset (everything)",
+  labelKey: "rst.factory.l",
   tone: "danger",
   icon: IcoWarn,
   reboot: true,
-  blurb: "Wipe all persistent state: WiFi, BT, Snapcast, DLNA, EQ, presets, volume, device name. The device will reboot and come up in Wi-Fi provisioning mode.",
+  blurbKey: "rst.factory.bBt",
 };
 
 function ResetRow({ api, toast, scope }) {
@@ -87,14 +70,16 @@ function ResetRow({ api, toast, scope }) {
     return () => document.removeEventListener("click", off, true);
   }, [confirming, scope.id]);
 
+  const label = t(scope.labelKey);
+
   async function doIt() {
     setBusy(true);
     try {
       const r = await api.reset(scope.id);
       if (r.reboot) {
-        toast(`Reset: ${scope.label}. Rebooting…`, "warn", 5000);
+        toast(t("rst.toastReboot", { label }), "warn", 5000);
       } else {
-        toast(`Reset: ${scope.label}`, "ok");
+        toast(t("rst.toastOk", { label }), "ok");
       }
       setConfirming(false);
     } catch (e) {
@@ -110,19 +95,19 @@ function ResetRow({ api, toast, scope }) {
     <div class=${klass} data-tone=${scope.tone} data-reset-scope=${scope.id}>
       <div class="reset-row__icon" aria-hidden="true"><${scope.icon} /></div>
       <div>
-        <div class="reset-row__title">${scope.label}</div>
-        <p class="reset-row__blurb">${scope.blurb}</p>
+        <div class="reset-row__title">${label}</div>
+        <p class="reset-row__blurb">${t(scope.blurbKey)}</p>
         ${scope.reboot
-          ? html`<div class="reset-row__note"><${IcoRefresh} /> Reboots the device (~15 s).</div>`
+          ? html`<div class="reset-row__note"><${IcoRefresh} /> ${t("rst.rebootNote")}</div>`
           : ""}
       </div>
       <div class="reset-row__actions">
         ${confirming
           ? html`
-            <button class="btn" disabled=${busy} onClick=${() => setConfirming(false)}>Cancel</button>
+            <button class="btn" disabled=${busy} onClick=${() => setConfirming(false)}>${t("common.cancel")}</button>
             <button class="btn btn--danger" disabled=${busy} onClick=${doIt}
                     style="background: var(--err); color: var(--accent-ink); border-color: var(--err);">
-              ${busy ? "…" : `Confirm — ${scope.label.toLowerCase()}`}
+              ${busy ? "…" : t("rst.confirmBtn", { label: label.toLowerCase() })}
             </button>`
           : html`
             <button class="btn btn--danger" onClick=${() => setConfirming(true)}>
@@ -134,6 +119,7 @@ function ResetRow({ api, toast, scope }) {
 }
 
 export default function Reset({ api, toast }) {
+  useLang();
   const [supportsBt, setSupportsBt] = useState(false);
 
   useEffect(() => api.subscribeState((s) => {
@@ -144,18 +130,17 @@ export default function Reset({ api, toast }) {
     ? FACTORY
     : {
         ...FACTORY,
-        blurb: "Wipe all persistent state: WiFi, Snapcast, DLNA, EQ, presets, volume, device name. The device will reboot and come up in Wi-Fi provisioning mode.",
+        blurbKey: "rst.factory.bNoBt",
       };
 
   return html`
-    <h1 class="page__title">Reset</h1>
+    <h1 class="page__title">${t("rst.title")}</h1>
     <p class="page__subtitle">
-      Scope-targeted wipes of persistent memory. Each reset requires a
-      separate confirm click.
+      ${t("rst.sub")}
     </p>
 
     ${SECTIONS.map((section) => html`
-      <h2 class="section-title">${section.title}</h2>
+      <h2 class="section-title">${t(section.titleKey)}</h2>
       ${section.scopes
         .filter((s) => supportsBt || s.id !== "bluetooth")
         .map((s) => html`
@@ -163,7 +148,7 @@ export default function Reset({ api, toast }) {
         `)}
     `)}
 
-    <h2 class="section-title section-title--danger">Danger zone</h2>
+    <h2 class="section-title section-title--danger">${t("rst.sec.danger")}</h2>
     <${ResetRow} api=${api} toast=${toast} scope=${factoryScope} />
   `;
 }
