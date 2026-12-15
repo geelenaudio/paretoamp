@@ -3,7 +3,7 @@
 //
 // Polls a Bourns PEC11R (or compatible) on Core 0. One detent is ±3% volume
 // (2% aligned when steering USB Software volume). Switch release under 0.7 s
-// toggles mute on the active target (double click within 0.7 s while Spotify
+// toggles mute on the active target (double click within 200 ms while Spotify
 // or USB audio is active skips to next track); hold >= 0.7 s opens BT pairing
 // (when BT enabled) or temporarily switches to the opposite encoder mode
 // (Hardware Master <-> Active App Software, blinking Green UART TX LED while
@@ -40,7 +40,7 @@ namespace {
 constexpr const char* TAG = "encoder";
 constexpr int64_t kPersistUs = 250000;
 constexpr int64_t kPairHoldUs = 700000;
-constexpr int64_t kDoubleClickUs = 700000;
+constexpr int64_t kDoubleClickUs = 200000;
 constexpr int64_t kHoldBlinkUs = 250000;
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
