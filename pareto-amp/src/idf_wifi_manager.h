@@ -79,6 +79,7 @@ class WifiManager {
   void startApFallback_();
   void stopAp_();
   void enableSoftApPhy_();
+  void resolveApSsid_(char* out, size_t max_len) const;
   /** Schedule the next STA reconnect with exponential backoff (Phase 1). */
   void scheduleStaReconnect_();
   void cancelStaReconnectTimer_();

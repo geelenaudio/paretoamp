@@ -2281,13 +2281,32 @@ static esp_err_t handle_get_wifi_state(httpd_req_t* req) {
 
 static esp_err_t handle_post_wifi_validate(httpd_req_t* req) {
   if (!s_wifi_mgr) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no wifi mgr");
+  auto* cfg = (ConfigManager*)req->user_ctx;
   cJSON* body = parse_body(req);
   if (!body) return ESP_FAIL;
-  const char* ssid = jstr(body, "ssid", "");
-  const char* pass = jstr(body, "pass", "");
-  WifiProbeResult r{};
-  bool ok = s_wifi_mgr->probeCredentials(ssid, pass, 12000, &r);
+  char ssid_buf[WIFI_SSID_MAX] = {0};
+  char pass_buf[WIFI_PASS_MAX] = {0};
+  const char* ssid_in = jstr(body, "ssid", "");
+  const char* pass_in = jstr(body, "pass", "");
+  strncpy(ssid_buf, ssid_in ? ssid_in : "", sizeof(ssid_buf) - 1);
+  strncpy(pass_buf, pass_in ? pass_in : "", sizeof(pass_buf) - 1);
   cJSON_Delete(body);
+
+  // Honour "(leave blank to keep current)" in the /wifi SPA when already on STA.
+  if (pass_buf[0] == '\0' && cfg) {
+    char saved_ssid[WIFI_SSID_MAX] = {0};
+    char saved_pass[WIFI_PASS_MAX] = {0};
+    if (cfg->getWifiSsid(saved_ssid, sizeof(saved_ssid)) &&
+        saved_ssid[0] != '\0' &&
+        strcmp(saved_ssid, ssid_buf) == 0 &&
+        cfg->getWifiPass(saved_pass, sizeof(saved_pass)) &&
+        saved_pass[0] != '\0') {
+      strncpy(pass_buf, saved_pass, sizeof(pass_buf) - 1);
+    }
+  }
+
+  WifiProbeResult r{};
+  bool ok = s_wifi_mgr->probeCredentials(ssid_buf, pass_buf, 18000, &r);
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", ok);
   cJSON_AddStringToObject(out, "reason", r.reason);

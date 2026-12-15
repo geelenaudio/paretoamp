@@ -3,6 +3,7 @@
 #include "idf_events.h"
 #include "idf_wifi_manager.h"
 #include "idf_config_manager.h"
+#include "idf_identity.h"
 
 #include "esp_event.h"
 #include "esp_log.h"
@@ -16,6 +17,7 @@
 
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 
@@ -203,11 +205,28 @@ bool WifiManager::waitForStaIp_(uint32_t timeout_ms) {
   return (bits & WIFI_GOT_IP_BIT) != 0;
 }
 
+void WifiManager::resolveApSsid_(char* out, size_t max_len) const {
+  if (!out || max_len == 0) return;
+  char dev_name[DEV_NAME_MAX] = {0};
+  if (cfg_ && cfg_->getDeviceName(dev_name, sizeof(dev_name)) &&
+      dev_name[0] != '\0' &&
+      (cfg_->getWifiEverConnectedOk() ||
+       std::strcmp(dev_name, kDefaultDeviceName) != 0)) {
+    std::strncpy(out, dev_name, max_len - 1);
+    out[max_len - 1] = '\0';
+    return;
+  }
+  std::strncpy(out, AP_SSID, max_len - 1);
+  out[max_len - 1] = '\0';
+}
+
 void WifiManager::enableSoftApPhy_() {
+  char ap_ssid[33] = {0};
+  resolveApSsid_(ap_ssid, sizeof(ap_ssid));
   wifi_config_t ap_config{};
-  std::strncpy((char*)ap_config.ap.ssid, AP_SSID, sizeof(ap_config.ap.ssid) - 1);
+  std::strncpy((char*)ap_config.ap.ssid, ap_ssid, sizeof(ap_config.ap.ssid));
   std::strncpy((char*)ap_config.ap.password, AP_PASS, sizeof(ap_config.ap.password) - 1);
-  ap_config.ap.ssid_len = std::strlen(AP_SSID);
+  ap_config.ap.ssid_len = (uint8_t)std::min(std::strlen(ap_ssid), sizeof(ap_config.ap.ssid));
   ap_config.ap.channel = 1;
   ap_config.ap.max_connection = 4;
   ap_config.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
@@ -307,7 +326,9 @@ void WifiManager::startApFallback_() {
   status_.sta_connected = false;
   status_.sta_ip = 0;
 
-  ESP_LOGI(TAG, "AP started: %s (open, IP is usually 192.168.4.1)", AP_SSID);
+  char ap_ssid[33] = {0};
+  resolveApSsid_(ap_ssid, sizeof(ap_ssid));
+  ESP_LOGI(TAG, "AP started: %s (open, IP is usually 192.168.4.1)", ap_ssid);
 
   // Phase 1: notify the supervisor (and any future Mode Manager / DLNA
   // SSDP gating) that we are now AP-only. Posted from both the cold-boot
@@ -545,6 +566,8 @@ bool WifiManager::probeCredentials(const char* ssid, const char* pass, uint32_t 
   wifi_config_t trial{};
   std::strncpy((char*)trial.sta.ssid, ssid, sizeof(trial.sta.ssid) - 1);
   std::strncpy((char*)trial.sta.password, pass ? pass : "", sizeof(trial.sta.password) - 1);
+  trial.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+  trial.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
   trial.sta.threshold.authmode = WIFI_AUTH_OPEN;
   trial.sta.pmf_cfg.capable = true;
   trial.sta.pmf_cfg.required = false;
@@ -554,28 +577,61 @@ bool WifiManager::probeCredentials(const char* ssid, const char* pass, uint32_t 
   probe_ok_ = false;
   probe_ip_[0] = '\0';
   probe_disc_reason_ = 0;
-  xEventGroupClearBits((EventGroupHandle_t)event_group_,
-                       WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
 
   eventPost(EV_WIFI_PROBE_START, nullptr, 0);
   ESP_LOGI(TAG, "probe start ssid='%s'", ssid);
 
-  (void)esp_wifi_set_config(WIFI_IF_STA, &trial);
+  // Stop any scan / pending STA activity BEFORE installing trial config so the
+  // old STA disconnect settles before we arm WIFI_FAIL_BIT.
+  (void)esp_wifi_scan_stop();
   (void)esp_wifi_disconnect();
-  vTaskDelay(pdMS_TO_TICKS(50));
-  esp_err_t cr = esp_wifi_connect();
-  if (cr != ESP_OK) {
-    ESP_LOGW(TAG, "probe esp_wifi_connect: %s", esp_err_to_name(cr));
+  vTaskDelay(pdMS_TO_TICKS(150));
+  (void)esp_wifi_set_config(WIFI_IF_STA, &trial);
+
+  bool ok = false;
+  EventBits_t bits = 0;
+  const uint32_t max_attempts = 2;
+  const uint32_t per_try_ms = std::max<uint32_t>(4000, timeout_ms / max_attempts);
+
+  for (uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
+    probe_disc_reason_ = 0;
+    xEventGroupClearBits((EventGroupHandle_t)event_group_,
+                         WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
+
+    esp_err_t cr = esp_wifi_connect();
+    if (cr == ESP_ERR_WIFI_STATE) {
+      // Previous disconnect still finishing in the Wi-Fi task; give it a moment.
+      vTaskDelay(pdMS_TO_TICKS(250));
+      xEventGroupClearBits((EventGroupHandle_t)event_group_,
+                           WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
+      cr = esp_wifi_connect();
+    }
+    if (cr != ESP_OK) {
+      ESP_LOGW(TAG, "probe esp_wifi_connect (try %u): %s",
+               (unsigned)(attempt + 1), esp_err_to_name(cr));
+    }
+
+    bits = xEventGroupWaitBits(
+        (EventGroupHandle_t)event_group_,
+        WIFI_GOT_IP_BIT | WIFI_FAIL_BIT,
+        pdTRUE,   // clear on exit
+        pdFALSE,  // either bit
+        pdMS_TO_TICKS(per_try_ms));
+
+    ok = (bits & WIFI_GOT_IP_BIT) != 0;
+    if (ok) break;
+
+    // Retry once on transient scan/handshake/timeout errors; abort immediately on bad PSK?
+    // Even WPA2 bad-PSK can occasionally race on first association, so one quiet
+    // internal retry after 300ms covers transient AP rejections cleanly.
+    if (attempt + 1 < max_attempts) {
+      ESP_LOGW(TAG, "probe try %u ended (bits=0x%lx reason=%u) — retrying",
+               (unsigned)(attempt + 1), (unsigned long)bits,
+               (unsigned)probe_disc_reason_);
+      (void)esp_wifi_disconnect();
+      vTaskDelay(pdMS_TO_TICKS(300));
+    }
   }
-
-  EventBits_t bits = xEventGroupWaitBits(
-      (EventGroupHandle_t)event_group_,
-      WIFI_GOT_IP_BIT | WIFI_FAIL_BIT,
-      pdTRUE,   // clear on exit
-      pdFALSE,  // either bit
-      pdMS_TO_TICKS(timeout_ms));
-
-  bool ok = (bits & WIFI_GOT_IP_BIT) != 0;
   if (ok) {
     std::strncpy(out->reason, "OK", sizeof(out->reason) - 1);
     std::strncpy(out->detail, "got IP", sizeof(out->detail) - 1);
