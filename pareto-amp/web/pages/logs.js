@@ -56,6 +56,8 @@ export default function Logs({ api, toast }) {
   const [paused, setPaused] = useState(false);
   const [audioStatsLog, setAudioStatsLog] = useState(false);
   const [statsBusy, setStatsBusy] = useState(false);
+  const [uartLogs, setUartLogs] = useState(true);
+  const [uartBusy, setUartBusy] = useState(false);
 
   const listRef = useRef(null);
   const bufferRef = useRef([]); // full history, trimmed to MAX_BUFFER
@@ -68,31 +70,34 @@ export default function Logs({ api, toast }) {
     if (!paused) setEntries(bufferRef.current.slice());
   }, [paused]);
 
-  // Sync the persisted 1 s [Audio] heartbeat toggle with /api/state SSE.
+  // Sync persisted log switches with /api/state SSE.
   useEffect(() => {
     if (!api || !api.subscribeState) return undefined;
     return api.subscribeState((s) => {
       if (s && s.audio_stats_log !== undefined) {
         setAudioStatsLog(!!s.audio_stats_log);
       }
+      if (s && s.uart_logs !== undefined) {
+        setUartLogs(!!s.uart_logs);
+      }
     });
   }, [api]);
 
-  async function toggleAudioStats(enabled) {
-    if (!api || !api.setAudioStatsLog || statsBusy) return;
-    setStatsBusy(true);
-    const prev = audioStatsLog;
-    setAudioStatsLog(!!enabled);
+  async function toggleLogSwitch({ enabled, curVal, setVal, busy, setBusy, rpc, toastKey }) {
+    if (!rpc || busy) return;
+    setBusy(true);
+    const prev = curVal;
+    setVal(!!enabled);
     try {
-      const r = await api.setAudioStatsLog(!!enabled);
+      const r = await rpc(!!enabled);
       const next = r && r.enabled !== undefined ? !!r.enabled : !!enabled;
-      setAudioStatsLog(next);
-      toast && toast(t("log.statsToast", { st: t(next ? "log.enabled" : "log.disabled") }), "ok");
+      setVal(next);
+      toast && toast(t(toastKey, { st: t(next ? "log.enabled" : "log.disabled") }), "ok");
     } catch (e) {
-      setAudioStatsLog(prev);
+      setVal(prev);
       toast && toast(t("log.fail", { msg: e.message || e }), "err");
     } finally {
-      setStatsBusy(false);
+      setBusy(false);
     }
   }
 
@@ -199,10 +204,35 @@ export default function Logs({ api, toast }) {
                title=${t("log.statsTitle")}>
           <span class="switch">
             <input type="checkbox" checked=${audioStatsLog} disabled=${statsBusy}
-                   onChange=${(e) => toggleAudioStats(e.target.checked)} />
+                   onChange=${(e) => toggleLogSwitch({
+                     enabled: e.target.checked,
+                     curVal: audioStatsLog,
+                     setVal: setAudioStatsLog,
+                     busy: statsBusy,
+                     setBusy: setStatsBusy,
+                     rpc: api?.setAudioStatsLog,
+                     toastKey: "log.statsToast",
+                   })} />
             <span class="switch__slider"></span>
           </span>
           [Audio] 1s log
+        </label>
+        <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px; cursor:pointer;"
+               title=${t("log.uartTitle")}>
+          <span class="switch">
+            <input type="checkbox" checked=${uartLogs} disabled=${uartBusy}
+                   onChange=${(e) => toggleLogSwitch({
+                     enabled: e.target.checked,
+                     curVal: uartLogs,
+                     setVal: setUartLogs,
+                     busy: uartBusy,
+                     setBusy: setUartBusy,
+                     rpc: api?.setUartLogs,
+                     toastKey: "log.uartToast",
+                   })} />
+            <span class="switch__slider"></span>
+          </span>
+          ${t("log.uartLabel")}
         </label>
 
         <div class="logs-toolbar__group logs-toolbar__group--end">
@@ -211,7 +241,7 @@ export default function Logs({ api, toast }) {
         </div>
       </div>
       <div style="margin-top: var(--sp-2); color: var(--fg-2); font-size: 12px;">
-        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")}
+        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")} · ${t("log.uartHint")}
       </div>
     </div>
 

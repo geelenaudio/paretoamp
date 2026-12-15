@@ -193,6 +193,7 @@ struct Config {
   bool arb_mix_snap;         // AudioArbitrator mixer allows Snapclient (when USB default)
   bool voice_feedback;  // spoken SPIFFS prompts (mode / Wi‑Fi / BT)
   bool audio_stats_log; // periodic 1 s [Audio] buf/underrun/dma_wait telemetry log
+  bool uart_logs;       // forward logs to UART0 (green TX LED); false still preserves hold blink + Web UI logs
   WifiPsMode wifi_ps;   // Phase 5: Wi-Fi power-save selector
 };
 
@@ -360,6 +361,9 @@ class ConfigManager {
 
   bool getAudioStatsLogEnabled() const { return config_.audio_stats_log; }
   void setAudioStatsLogEnabled(bool on);
+
+  bool getUartLogsEnabled() const { return config_.uart_logs; }
+  void setUartLogsEnabled(bool on);
 
   // Classic PIN for legacy PIN_REQ (SSP phones often never ask). Four digits.
   bool getBtPin(char* out, size_t max_len) const;

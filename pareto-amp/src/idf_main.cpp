@@ -115,6 +115,9 @@ extern "C" void on_led_changed()      { geelen_idf::ledTakeoverUser(); }
 extern "C" void on_audio_stats_log_changed() {
   g_engine.setStatsLogEnabled(g_cfg.getAudioStatsLogEnabled());
 }
+extern "C" void on_uart_logs_changed() {
+  geelen_idf::logsSetUartEnabled(g_cfg.getUartLogsEnabled());
+}
 
 /** Called from `idf_api.cpp` appendSystemMetrics — forwards to `g_engine`. */
 extern "C" void geelen_engine_read_output_meters(float* pl, float* pr, float* rl, float* rr) {
@@ -414,6 +417,7 @@ extern "C" void app_main(void) {
   // still drive the firmware.
   geelen_idf::supervisorBegin();
   g_cfg.begin();
+  geelen_idf::logsSetUartEnabled(g_cfg.getUartLogsEnabled());
   geelen_idf::identityInit(&g_cfg);
   // Bring up the Mode Manager once the config is loaded so its log line
   // shows the persisted source. No producers are wired through it yet

@@ -23,6 +23,11 @@ namespace geelen_idf {
 // Installs the vprintf hook. Safe to call multiple times (idempotent).
 void logsInit();
 
+// Enable/disable forwarding normal ESP_LOGx lines to UART0 (onboard green TX LED).
+// When disabled, Web UI SSE logs continue working and encoder hold override blinks remain active.
+void logsSetUartEnabled(bool enabled);
+bool logsGetUartEnabled();
+
 // Register the SSE endpoint under /api/logs/stream. Called from
 // registerApiHandlers once the ring is alive.
 void logsRegisterStream(httpd_handle_t server);

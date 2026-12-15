@@ -61,6 +61,7 @@ export const api = {
         firmware: "dev",
         voice_feedback: true,
         audio_stats_log: false,
+        uart_logs: true,
         _legacy: true,
       };
     }
@@ -165,6 +166,10 @@ export const api = {
 
   async setAudioStatsLog(enabled) {
     return await j("POST", "/api/audio-stats-log", { enabled: !!enabled });
+  },
+
+  async setUartLogs(enabled) {
+    return await j("POST", "/api/uart-logs", { enabled: !!enabled });
   },
 
   async setDeviceName(name) {
