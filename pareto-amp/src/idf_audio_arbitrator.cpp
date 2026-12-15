@@ -25,7 +25,7 @@ namespace geelen_idf {
 namespace {
 
 constexpr const char* TAG = "arb";
-constexpr uint64_t kGraceDurationUs = 4000000ULL;
+constexpr uint64_t kGraceDurationUs = 1000000ULL;
 constexpr uint32_t kAirplayRingSteadyMs = 65;
 constexpr uint32_t kAirplayLowWaterMs = 40;
 constexpr uint32_t kSpotifyPrefillMs = 300;
@@ -157,7 +157,7 @@ void on_grace_expired_event(void*, esp_event_base_t, int32_t, void* event_data) 
     if (!voiceFeedbackActive()) s_engine->flush();
   }
 
-  log_heap(def == ArbOwner::Usb ? "4s grace expired -> Usb" : "4s grace expired -> Snapclient");
+  log_heap(def == ArbOwner::Usb ? "1s grace expired -> Usb" : "1s grace expired -> Snapclient");
   notify_arb_state_changed();
 }
 
@@ -405,8 +405,8 @@ bool AudioArbitrator::requestOwnership(ArbOwner requester) {
   }
 
   if (s_engine) {
-    if (!voiceFeedbackActive()) s_engine->flush();
     applyPrefillForOwner(requester);
+    if (!voiceFeedbackActive()) s_engine->flush();
   }
 
   log_heap(requester == ArbOwner::AirPlay   ? "takeover -> AirPlay"
@@ -458,9 +458,9 @@ void AudioArbitrator::releaseOwnership(ArbOwner releaser) {
   xSemaphoreGive(s_mutex);
 
   if (s_engine && !voiceFeedbackActive()) s_engine->flush();
-  log_heap(releaser == ArbOwner::AirPlay   ? "AirPlay stopped -> GraceWait (4s)"
-           : releaser == ArbOwner::Spotify ? "Spotify stopped -> GraceWait (4s)"
-                                           : "DLNA stopped -> GraceWait (4s)");
+  log_heap(releaser == ArbOwner::AirPlay   ? "AirPlay stopped -> GraceWait (1s)"
+           : releaser == ArbOwner::Spotify ? "Spotify stopped -> GraceWait (1s)"
+                                           : "DLNA stopped -> GraceWait (1s)");
   notify_arb_state_changed();
 }
 

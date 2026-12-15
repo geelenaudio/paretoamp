@@ -269,8 +269,12 @@ esp_err_t uacOutputCb(uint8_t* buf, size_t len, void* /*ctx*/) {
 
   if (xPortInIsrContext()) {
     BaseType_t hpw = pdFALSE;
-    size_t sent = xStreamBufferSendFromISR(s_pcm_sb, buf, want, &hpw);
-    if (sent < want) s_sb_drops.fetch_add(1, std::memory_order_relaxed);
+    const size_t space = xStreamBufferSpacesAvailable(s_pcm_sb) & ~(size_t)3;
+    const size_t n = want < space ? want : space;
+    if (n > 0) {
+      (void)xStreamBufferSendFromISR(s_pcm_sb, buf, n, &hpw);
+    }
+    if (n < want) s_sb_drops.fetch_add(1, std::memory_order_relaxed);
     if (hpw == pdTRUE) portYIELD_FROM_ISR();
   } else {
     const size_t space = xStreamBufferSpacesAvailable(s_pcm_sb) & ~(size_t)3;
@@ -338,6 +342,7 @@ void drainSb() {
 void resampleAndFeed(const uint8_t* data, uint32_t len) {
   if (!s_engine || !data || len < 4) return;
   if (voiceFeedbackActive()) return;
+  const uint32_t epoch = s_engine->feedEpoch();
   if (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb)) return;
 
   const int16_t* in = reinterpret_cast<const int16_t*>(data);
@@ -363,7 +368,7 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
   if (kHostRateHz == (uint32_t)geelen::SAMPLE_RATE && err >= -1800 && err <= 1800 && !s_have_carry) {
     s_pos_q16 = 0;
     s_step_adj_q16 = (1u << 16);
-    s_engine->feedPCM(data, in_frames * 4);
+    s_engine->feedPCMIfEpoch(data, in_frames * 4, epoch);
     return;
   }
 
@@ -420,8 +425,9 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
     if (s_pos_q16 >= end_q16) s_pos_q16 -= end_q16;
 
     if (out_frames > 0) {
-      s_engine->feedPCM(reinterpret_cast<const uint8_t*>(s_resample_out),
-                        out_frames * 2 * sizeof(int16_t));
+      if (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb)) return;
+      s_engine->feedPCMIfEpoch(reinterpret_cast<const uint8_t*>(s_resample_out),
+                               out_frames * 2 * sizeof(int16_t), epoch);
     }
   }
 }
@@ -529,7 +535,7 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
   // USB mode uses 4 * 128 = 512-frame DMA (~11.6 ms); 22 ms prefill / 5 ms low-water keeps ~21.6 ms latency.
   s_engine->setPrefillConfig(22, 5);
 
-  if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 10, nullptr, 0) != pdPASS) {
+  if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 12, nullptr, 1) != pdPASS) {
     ESP_LOGE(TAG, "usb_pump task create failed");
     return false;
   }

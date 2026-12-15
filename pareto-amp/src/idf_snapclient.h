@@ -56,9 +56,12 @@ class Snapclient {
   // and Snapclient stays connected continuously in the background.
   void checkSilenceRelease(int64_t now_ms);
   void applyCachedVolume();
+  void feedStereoAligned(const uint8_t* data, size_t len);
   bool silence_arb_{false};
   uint8_t active_chunk_streak_{0};
   int64_t last_nonzero_ms_{0};
+  uint8_t pcm_carry_[4]{};
+  size_t pcm_carry_len_{0};
 
   static constexpr size_t READ_BUF_SIZE = 2048;
   uint8_t buf_[READ_BUF_SIZE]{};

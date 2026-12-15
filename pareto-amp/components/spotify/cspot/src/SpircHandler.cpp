@@ -128,7 +128,7 @@ void SpircHandler::disconnect() {
 
 void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
   // Decode received spirc frame
-  playbackState->decodeRemoteFrame(data);
+  const bool decodedOk = playbackState->decodeRemoteFrame(data);
 
   switch (playbackState->remoteFrame.typ) {
     case MessageType_kMessageTypeNotify: {
@@ -146,16 +146,23 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
           playbackState->innerFrame.device_state.has_became_active_at
               ? playbackState->innerFrame.device_state.became_active_at
               : 0;
-      CSPOT_LOG(debug, "Spirc Notify ident=%s active=%d remoteBecame=%lld ourBecame=%lld",
+      CSPOT_LOG(debug, "Spirc Notify ident=%s active=%d remoteBecame=%lld ourBecame=%lld ourActive=%d dec=%d",
                 remoteIdent, (int)remoteActive,
-                (long long)remoteBecame, (long long)ourBecame);
+                (long long)remoteBecame, (long long)ourBecame,
+                (int)playbackState->isActive(), (int)decodedOk);
 
       // Pause playback if another player took control; ignore our own echo
-      // and stale Hello/Notify frames older than when we became active.
+      // and stale Hello/Notify echoes only during the initial connect window.
       if (playbackState->isActive() && remoteActive &&
           ctx->config.deviceId != remoteIdent) {
-        if (remoteBecame > 0 && ourBecame > 0 && remoteBecame < ourBecame) {
-          CSPOT_LOG(debug, "Ignoring stale Notify from %s", remoteIdent);
+        const unsigned long long nowMs = getCurrentTimestamp();
+        const bool inConnectWindow =
+            (activatedAtLocalMs > 0 && nowMs >= activatedAtLocalMs &&
+             (nowMs - activatedAtLocalMs) < 3000ULL);
+        if (inConnectWindow && remoteBecame > 0 && ourBecame > 0 &&
+            remoteBecame < ourBecame) {
+          CSPOT_LOG(info, "Ignoring connect-time stale Notify from %s (remote=%lld < ours=%lld)",
+                    remoteIdent, (long long)remoteBecame, (long long)ourBecame);
           break;
         }
         CSPOT_LOG(info, "Another player took control (%s), pausing playback", remoteIdent);
@@ -200,14 +207,25 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
     case MessageType_kMessageTypeLoad: {
       this->trackPlayer->start();
 
-      CSPOT_LOG(debug, "Load frame %d!", playbackState->remoteTracks.size());
+      CSPOT_LOG(debug, "Load frame decoded=%d bytes=%u tracks=%u has_state=%d ctx=%s idx=%u play_idx=%u",
+                (int)decodedOk, (unsigned)data.size(),
+                (unsigned)playbackState->remoteTracks.size(),
+                (int)playbackState->remoteFrame.has_state,
+                (playbackState->remoteFrame.has_state && playbackState->remoteFrame.state.context_uri)
+                    ? playbackState->remoteFrame.state.context_uri : "",
+                (unsigned)(playbackState->remoteFrame.has_state ? playbackState->remoteFrame.state.index : 0),
+                (unsigned)(playbackState->remoteFrame.has_state ? playbackState->remoteFrame.state.playing_track_index : 0));
 
       if (playbackState->remoteTracks.size() == 0) {
-        CSPOT_LOG(info, "No tracks in frame, stopping playback");
+        CSPOT_LOG(info, "No tracks in frame, stopping playback (decoded=%d bytes=%u ctx=%s)",
+                  (int)decodedOk, (unsigned)data.size(),
+                  (playbackState->remoteFrame.has_state && playbackState->remoteFrame.state.context_uri)
+                      ? playbackState->remoteFrame.state.context_uri : "");
         break;
       }
 
       playbackState->setActive(true);
+      this->activatedAtLocalMs = getCurrentTimestamp();
 
       playbackState->updatePositionMs(playbackState->remoteFrame.position);
       playbackState->setPlaybackState(PlaybackState::State::Playing);

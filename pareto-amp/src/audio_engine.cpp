@@ -322,25 +322,39 @@ void AudioEngine::setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms) {
 void AudioEngine::flush() {
   if (!ring_buf_) return;
   if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
+  feed_epoch_.fetch_add(1, std::memory_order_acq_rel);
   ring_head_.store(0, std::memory_order_relaxed);
   ring_tail_.store(0, std::memory_order_release);
   playing_.store(false, std::memory_order_release);
   if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+
+  if (eq_mutex_) xSemaphoreTake((SemaphoreHandle_t)eq_mutex_, portMAX_DELAY);
+  for (size_t s = 0; s < EQ_MAX_STAGES_PER_LAYER; ++s) {
+    cascade_.zx1[s][0] = cascade_.zx1[s][1] = 0.f;
+    cascade_.zx2[s][0] = cascade_.zx2[s][1] = 0.f;
+    cascade_.zy1[s][0] = cascade_.zy1[s][1] = 0.f;
+    cascade_.zy2[s][0] = cascade_.zy2[s][1] = 0.f;
+  }
+  intersample_limiter_gain_ = 1.f;
+  if (eq_mutex_) xSemaphoreGive((SemaphoreHandle_t)eq_mutex_);
 }
 
-void AudioEngine::feedPCM(const uint8_t* data, size_t len_bytes) {
-  if (!ring_buf_ || !data || len_bytes < sizeof(int16_t)) return;
-  if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
-  const size_t num_samples = len_bytes / sizeof(int16_t);
+void AudioEngine::appendPcmLocked(const uint8_t* data, size_t len_bytes) {
+  // Enforce whole stereo 16-bit frames (4 bytes) so a partial write can never swap L/R.
+  const size_t aligned_bytes = len_bytes & ~(size_t)3;
+  if (aligned_bytes == 0) return;
+  const size_t num_samples = aligned_bytes / sizeof(int16_t);
   const int16_t* src = (const int16_t*)data;
   size_t head = ring_head_.load(std::memory_order_relaxed);
   const size_t tail = ring_tail_.load(std::memory_order_acquire);
   const size_t used = (head >= tail) ? (head - tail) : (ring_cap_ - tail + head);
   const size_t free_samples = (ring_cap_ - 1) - used;
+  // Round free_samples down to an even count so ring_buf_ stays frame-aligned on overflow.
+  const size_t free_aligned = free_samples & ~(size_t)1;
   size_t to_copy = num_samples;
-  if (to_copy > free_samples) {
-    overflows_ += (uint32_t)(to_copy - free_samples);
-    to_copy = free_samples;
+  if (to_copy > free_aligned) {
+    overflows_ += (uint32_t)(to_copy - free_aligned);
+    to_copy = free_aligned;
   }
   if (to_copy > 0) {
     const size_t first = (to_copy < (ring_cap_ - head)) ? to_copy : (ring_cap_ - head);
@@ -351,6 +365,21 @@ void AudioEngine::feedPCM(const uint8_t* data, size_t len_bytes) {
     head += to_copy;
     if (head >= ring_cap_) head -= ring_cap_;
     ring_head_.store(head, std::memory_order_release);
+  }
+}
+
+void AudioEngine::feedPCM(const uint8_t* data, size_t len_bytes) {
+  if (!ring_buf_ || !data || len_bytes < 4) return;
+  if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
+  appendPcmLocked(data, len_bytes);
+  if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+}
+
+void AudioEngine::feedPCMIfEpoch(const uint8_t* data, size_t len_bytes, uint32_t expected_epoch) {
+  if (!ring_buf_ || !data || len_bytes < 4) return;
+  if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
+  if (feed_epoch_.load(std::memory_order_acquire) == expected_epoch) {
+    appendPcmLocked(data, len_bytes);
   }
   if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
 }

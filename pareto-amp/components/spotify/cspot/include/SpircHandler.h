@@ -70,6 +70,7 @@ class SpircHandler {
   EventHandler eventHandler = nullptr;
 
   std::shared_ptr<cspot::PlaybackState> playbackState;
+  unsigned long long activatedAtLocalMs = 0;
 
   void sendCmd(MessageType typ);
 

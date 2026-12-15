@@ -152,7 +152,22 @@ bool PlaybackState::decodeRemoteFrame(std::vector<uint8_t>& data) {
 
   remoteTracks.clear();
 
-  pbDecode(remoteFrame, Frame_fields, data);
+  if (data.empty()) {
+    CSPOT_LOG(error, "decodeRemoteFrame: empty frame");
+    return false;
+  }
+
+  pb_istream_t stream = pb_istream_from_buffer(data.data(), data.size());
+  if (!pb_decode(&stream, Frame_fields, &remoteFrame)) {
+    CSPOT_LOG(error,
+              "Frame pb_decode failed (%s) bytes=%u rem=%u typ=%d dev=%d caps=%u state=%d",
+              PB_GET_ERROR(&stream), (unsigned)data.size(),
+              (unsigned)stream.bytes_left, (int)remoteFrame.typ,
+              (int)remoteFrame.has_device_state,
+              (unsigned)remoteFrame.device_state.capabilities_count,
+              (int)remoteFrame.has_state);
+    return false;
+  }
 
   return true;
 }

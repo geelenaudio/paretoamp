@@ -79,6 +79,9 @@ class AudioEngine {
   void setChannels(bool l_on, bool r_on, bool mono);
 
   void feedPCM(const uint8_t* data, size_t len_bytes);
+  /** Append stereo PCM only if `feedEpoch()` still equals `expected_epoch` under `producer_mutex_`. */
+  void feedPCMIfEpoch(const uint8_t* data, size_t len_bytes, uint32_t expected_epoch);
+  uint32_t feedEpoch() const { return feed_epoch_.load(std::memory_order_acquire); }
   bool process();
   void flush();
   void setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms);
@@ -102,6 +105,7 @@ class AudioEngine {
 
  private:
   void updateOutputMeters(const int16_t* buf, size_t num_frames);
+  void appendPcmLocked(const uint8_t* data, size_t len_bytes);
   size_t ringFillSamples() const;
   /** Like `ringFillSamples()` but uses relaxed atomic loads (SPSC-safe). */
   size_t ringFillSamplesLocked() const;
@@ -157,6 +161,7 @@ class AudioEngine {
   std::atomic<uint32_t> prefill_ms_{AUDIO_PREFILL_MS};
   std::atomic<uint32_t> low_water_ms_{AUDIO_LOW_WATER_MS};
   std::atomic<uint32_t> dma_latency_ms_{(16U * 512U * 1000U) / SAMPLE_RATE};
+  std::atomic<uint32_t> feed_epoch_{0};
 
   /** Atomic so producers (`AudioEngine::isOutputActive()` callers on other
    *  tasks) can observe the prefill→playing transition without taking

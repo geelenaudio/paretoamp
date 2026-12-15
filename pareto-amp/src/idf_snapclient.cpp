@@ -454,6 +454,7 @@ void Snapclient::disconnect() {
   connected_.store(false, std::memory_order_release);
   active_chunk_streak_ = 0;
   last_nonzero_ms_ = 0;
+  pcm_carry_len_ = 0;
   if (silence_arb_ && arbitrator().isActive() && arbitrator().canFeed(ArbOwner::Snapclient)) {
     arbitrator().releaseOwnership(ArbOwner::Snapclient);
   }
@@ -556,6 +557,32 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
 //  3. For WireChunk, strip the 8-byte tv timestamp at the start of the
 //     payload and feed the rest to the audio engine. We track `ts_consumed`
 //     across recvs so a TCP-split frame is still fed correctly.
+void Snapclient::feedStereoAligned(const uint8_t* data, size_t len) {
+  if (!engine_ || !data || len == 0) return;
+  size_t off = 0;
+  if (pcm_carry_len_ > 0) {
+    const size_t need = 4 - pcm_carry_len_;
+    const size_t take = len < need ? len : need;
+    std::memcpy(pcm_carry_ + pcm_carry_len_, data, take);
+    pcm_carry_len_ += take;
+    off += take;
+    if (pcm_carry_len_ == 4) {
+      engine_->feedPCM(pcm_carry_, 4);
+      pcm_carry_len_ = 0;
+    }
+  }
+  const size_t rem = len - off;
+  const size_t aligned = rem & ~(size_t)3;
+  if (aligned > 0) {
+    engine_->feedPCM(data + off, aligned);
+  }
+  const size_t tail = rem - aligned;
+  if (tail > 0) {
+    std::memcpy(pcm_carry_, data + off + aligned, tail);
+    pcm_carry_len_ = tail;
+  }
+}
+
 void Snapclient::tick() {
   if (!connected_ || sock_ < 0) return;
   if (!engine_) return;
@@ -625,6 +652,7 @@ void Snapclient::tick() {
   uint32_t remaining = payload_size;
   size_t ts_consumed = 0;  // only meaningful for WireChunk
   bool chunk_has_audio = false;
+  pcm_carry_len_ = 0;
   while (remaining > 0) {
     const size_t want = remaining > READ_BUF_SIZE ? READ_BUF_SIZE : remaining;
     const int n = recv(sock_, buf_, want, 0);
@@ -661,13 +689,13 @@ void Snapclient::tick() {
 
     if (!geelen_idf::voiceFeedbackActive() && pcm_len > 0) {
       if (arbitrator().canFeed(ArbOwner::Snapclient)) {
-        engine_->feedPCM(buf_ + off, pcm_len);
+        feedStereoAligned(buf_ + off, pcm_len);
       } else if (silence_arb_ && chunk_has_audio && active_chunk_streak_ >= 2) {
         // Preemption on the final slice of a streak so audio starts immediately.
         if (arbitrator().requestOwnership(ArbOwner::Snapclient)) {
           last_nonzero_ms_ = esp_timer_get_time() / 1000LL;
           applyCachedVolume();
-          engine_->feedPCM(buf_ + off, pcm_len);
+          feedStereoAligned(buf_ + off, pcm_len);
         }
       }
     }
