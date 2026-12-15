@@ -712,9 +712,11 @@ export default function Audio({ api, toast }) {
             draggingGrace.current = true;
             setGraceMs(MUTE_WAIT_STEPS[parseInt(e.target.value, 10)] ?? 4000);
           }}
-          onChange=${() => {
+          onChange=${(e) => {
             draggingGrace.current = false;
-            commitGrace(graceMs);
+            const ms = MUTE_WAIT_STEPS[parseInt(e.target.value, 10)] ?? 4000;
+            setGraceMs(ms);
+            commitGrace(ms);
           }} />
         <span class="chip">${fmtGraceMs(graceMs)}</span>
         <label class="row" style="gap: 4px; font-size: var(--text-xs); color: var(--fg-1);">

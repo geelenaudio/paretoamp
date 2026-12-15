@@ -546,6 +546,10 @@ void AudioArbitrator::onProtocolMuteChanged(ArbOwner owner, bool muted) {
     s_state.store(stateForOwner(owner), std::memory_order_release);
     xSemaphoreGive(s_mutex);
 
+    if (s_hooks.restore_local_volume) {
+      s_hooks.restore_local_volume();
+    }
+
     char msg[64];
     snprintf(msg, sizeof(msg), "%s unmuted -> active", ownerDisplayName(owner));
     log_heap(msg);

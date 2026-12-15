@@ -339,7 +339,8 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
 
-  if (is_active_owner && s_cfg) {
+  const bool in_mute_grace = arbitrator().isActive() && arbitrator().isInMuteGrace(ownerFromProto(p));
+  if ((is_active_owner || in_mute_grace) && s_cfg) {
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);
   }

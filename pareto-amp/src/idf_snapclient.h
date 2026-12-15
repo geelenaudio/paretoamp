@@ -58,6 +58,7 @@ class Snapclient {
   void applyCachedVolume();
   void feedStereoAligned(const uint8_t* data, size_t len);
   bool silence_arb_{false};
+  bool was_arb_feeding_{false};
   uint8_t active_chunk_streak_{0};
   int64_t last_nonzero_ms_{0};
   uint8_t pcm_carry_[4]{};

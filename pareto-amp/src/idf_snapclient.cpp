@@ -452,6 +452,7 @@ void Snapclient::disconnect() {
     close(fd);
   }
   connected_.store(false, std::memory_order_release);
+  was_arb_feeding_ = false;
   active_chunk_streak_ = 0;
   last_nonzero_ms_ = 0;
   pcm_carry_len_ = 0;
@@ -512,6 +513,7 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
     if (v > 100) v = 100;
     last_volume_ = (uint8_t)v;
   }
+  const bool prev_muted = last_muted_;
   if (cJSON_IsBool(mut)) {
     last_muted_ = cJSON_IsTrue(mut);
   }
@@ -529,8 +531,16 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
     return;
   }
 
+  if (prev_muted && !last_muted_) {
+    // Reset silence deadline on unmute so stale pre-mute timestamps do not
+    // immediately trigger stop-track release before fresh audio arrives.
+    last_nonzero_ms_ = now / 1000LL;
+  }
+
   const uint8_t effective = last_muted_ ? 0 : last_volume_;
-  const bool is_active = (!silence_arb_ || !arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Snapclient));
+  const bool in_mute_grace = silence_arb_ && arbitrator().isActive() && arbitrator().isInMuteGrace(ArbOwner::Snapclient);
+  const bool is_active = (!silence_arb_ || !arbitrator().isActive() ||
+                          arbitrator().canFeed(ArbOwner::Snapclient) || in_mute_grace);
   volumeOnProtocolRemote(VolProto::Snapclient, last_volume_, last_muted_, is_active);
   if (is_active) {
     ESP_LOGI(TAG, "ServerSettings applied: volume=%u muted=%d (effective=%u)",
@@ -588,6 +598,14 @@ void Snapclient::feedStereoAligned(const uint8_t* data, size_t len) {
 void Snapclient::tick() {
   if (!connected_ || sock_ < 0) return;
   if (!engine_) return;
+
+  if (silence_arb_ && arbitrator().isActive()) {
+    const bool feeding = arbitrator().canFeed(ArbOwner::Snapclient);
+    if (feeding && !was_arb_feeding_) {
+      last_nonzero_ms_ = esp_timer_get_time() / 1000LL;
+    }
+    was_arb_feeding_ = feeding;
+  }
 
   uint8_t hdr[geelen::SNAPCAST_BASE_HEADER_SIZE];
   size_t have = 0;
