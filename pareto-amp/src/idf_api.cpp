@@ -435,8 +435,6 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
       cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getAirplayIdleSec());
     } else if (p == VolProto::Spotify) {
       cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getSpotifyIdleSec());
-    } else if (p == VolProto::DLNA) {
-      cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getDlnaIdleSec());
     }
     cJSON_AddItemToObject(protos, volProtoName(p), po);
   };
@@ -899,8 +897,9 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   }
   const cJSON* grace_ms = cJSON_GetObjectItemCaseSensitive(body, "arb_grace_ms");
   if (grace_ms && cJSON_IsNumber(grace_ms)) {
-    const int v = grace_ms->valueint;
-    cfg->setArbGraceMs(v < 500 ? 500u : (v > 30000 ? 30000u : (uint16_t)v));
+    const double d = grace_ms->valuedouble;
+    const uint32_t v = d < 1000.0 ? 1000u : (d > 1200000.0 ? 1200000u : (uint32_t)(d + 0.5));
+    cfg->setArbGraceMs(v);
   }
   const auto parse_idle = [&](const char* key, void (ConfigManager::*setter)(uint16_t)) {
     const cJSON* it = cJSON_GetObjectItemCaseSensitive(body, key);
@@ -919,11 +918,9 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   parse_idle("snap_idle_s", &ConfigManager::setSnapIdleSec);
   parse_idle("airplay_idle_s", &ConfigManager::setAirplayIdleSec);
   const bool spot_idle_changed = parse_idle("spotify_idle_s", &ConfigManager::setSpotifyIdleSec);
-  const bool dlna_idle_changed = parse_idle("dlna_idle_s", &ConfigManager::setDlnaIdleSec);
   cJSON_Delete(body);
 
   if (spot_idle_changed) spotifyOnIdleSettingChanged();
-  if (dlna_idle_changed) dlna::onIdleSettingChanged();
   volumeOnSettingsChanged();
 
   cJSON* rj = cJSON_CreateObject();
@@ -939,7 +936,6 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   cJSON_AddNumberToObject(rj, "snap_idle_s", (double)cfg->getSnapIdleSec());
   cJSON_AddNumberToObject(rj, "airplay_idle_s", (double)cfg->getAirplayIdleSec());
   cJSON_AddNumberToObject(rj, "spotify_idle_s", (double)cfg->getSpotifyIdleSec());
-  cJSON_AddNumberToObject(rj, "dlna_idle_s", (double)cfg->getDlnaIdleSec());
   return send_json(req, rj);
 }
 

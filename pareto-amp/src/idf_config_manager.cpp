@@ -52,11 +52,11 @@ static const char* NVS_KEY_INIT_SNAP     = "init_snap";
 static const char* NVS_KEY_INIT_AP       = "init_ap";
 static const char* NVS_KEY_INIT_SPOT     = "init_spot";
 static const char* NVS_KEY_INIT_DLNA     = "init_dlna";
-static const char* NVS_KEY_ARB_GRACE_MS  = "arb_grace_ms";
+static const char* NVS_KEY_ARB_GRACE_MS  = "arb_mute_ms";
+static const char* NVS_KEY_LEGACY_GRACE  = "arb_grace_ms";
 static const char* NVS_KEY_SNAP_IDLE_S   = "snap_idle_s";
 static const char* NVS_KEY_AP_IDLE_S     = "ap_idle_s";
 static const char* NVS_KEY_SPOT_IDLE_S   = "spot_idle_s";
-static const char* NVS_KEY_DLNA_IDLE_S   = "dlna_idle_s";
 static const char* NVS_KEY_CH_MODE       = "ch_mode";
 static const char* NVS_KEY_CH_L_ON       = "ch_l_on";
 static const char* NVS_KEY_CH_R_ON       = "ch_r_on";
@@ -262,7 +262,6 @@ void ConfigManager::loadDefaults() {
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 0;
   config_.spotify_idle_sec = 1;
-  config_.dlna_idle_sec = 0;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
@@ -400,11 +399,17 @@ bool ConfigManager::load() {
   load_init_vol(NVS_KEY_INIT_AP, config_.init_vol_airplay);
   load_init_vol(NVS_KEY_INIT_SPOT, config_.init_vol_spotify);
   load_init_vol(NVS_KEY_INIT_DLNA, config_.init_vol_dlna);
-  uint16_t grace_raw = 0;
-  if (nvs_get_u16(h, NVS_KEY_ARB_GRACE_MS, &grace_raw) == ESP_OK) {
-    if (grace_raw < 500u) grace_raw = 500u;
-    if (grace_raw > 30000u) grace_raw = 30000u;
+  uint32_t grace_raw = 0;
+  uint16_t legacy_grace_u16 = 0;
+  if (nvs_get_u32(h, NVS_KEY_ARB_GRACE_MS, &grace_raw) == ESP_OK) {
+    if (grace_raw < 1000u) grace_raw = 1000u;
+    if (grace_raw > 1200000u) grace_raw = 1200000u;
     config_.arb_grace_ms = grace_raw;
+  } else if (nvs_get_u16(h, NVS_KEY_LEGACY_GRACE, &legacy_grace_u16) == ESP_OK) {
+    uint32_t v = legacy_grace_u16;
+    if (v < 1000u) v = 1000u;
+    if (v > 1200000u) v = 1200000u;
+    config_.arb_grace_ms = v;
   }
   const auto load_idle_range = [&](const char* key, uint16_t& out, uint16_t min_s, uint16_t max_s) {
     uint16_t raw = 0;
@@ -419,7 +424,6 @@ bool ConfigManager::load() {
   load_idle_range(NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec, 1u, 600u);
   load_idle_range(NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec, 30u, 3600u);
   load_idle_range(NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec, 1u, 600u);
-  load_idle_range(NVS_KEY_DLNA_IDLE_S, config_.dlna_idle_sec, 30u, 3600u);
 
   if (nvs_get_u8(h, NVS_KEY_CH_MODE, &tmp8) == ESP_OK)
     config_.stereo_mode = (tmp8 == 1) ? StereoMode::Mono : StereoMode::Stereo;
@@ -818,11 +822,10 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_INIT_AP, enc_init(config_.init_vol_airplay));
     nvs_set_u8(h, NVS_KEY_INIT_SPOT, enc_init(config_.init_vol_spotify));
     nvs_set_u8(h, NVS_KEY_INIT_DLNA, enc_init(config_.init_vol_dlna));
-    nvs_set_u16(h, NVS_KEY_ARB_GRACE_MS, config_.arb_grace_ms);
+    nvs_set_u32(h, NVS_KEY_ARB_GRACE_MS, config_.arb_grace_ms);
     nvs_set_u16(h, NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec);
     nvs_set_u16(h, NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec);
     nvs_set_u16(h, NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec);
-    nvs_set_u16(h, NVS_KEY_DLNA_IDLE_S, config_.dlna_idle_sec);
     nvs_set_u8(h, NVS_KEY_CH_MODE, config_.stereo_mode == StereoMode::Mono ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_L_ON, config_.ch_l_on ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_R_ON, config_.ch_r_on ? 1 : 0);
@@ -1010,9 +1013,9 @@ void ConfigManager::setInitVolDlna(int8_t v) {
   config_.init_vol_dlna = sanitizeInitVol(v);
   markDirtyAudio();
 }
-void ConfigManager::setArbGraceMs(uint16_t ms) {
-  if (ms < 500u) ms = 500u;
-  if (ms > 30000u) ms = 30000u;
+void ConfigManager::setArbGraceMs(uint32_t ms) {
+  if (ms < 1000u) ms = 1000u;
+  if (ms > 1200000u) ms = 1200000u;
   config_.arb_grace_ms = ms;
   markDirtyAudio();
 }
@@ -1032,10 +1035,6 @@ void ConfigManager::setAirplayIdleSec(uint16_t s) {
 }
 void ConfigManager::setSpotifyIdleSec(uint16_t s) {
   config_.spotify_idle_sec = sanitizeIdleSec(s, 1u, 600u);
-  markDirtyAudio();
-}
-void ConfigManager::setDlnaIdleSec(uint16_t s) {
-  config_.dlna_idle_sec = sanitizeIdleSec(s, 30u, 3600u);
   markDirtyAudio();
 }
 
@@ -1553,7 +1552,6 @@ void ConfigManager::resetAudio() {
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 0;
   config_.spotify_idle_sec = 1;
-  config_.dlna_idle_sec = 0;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;

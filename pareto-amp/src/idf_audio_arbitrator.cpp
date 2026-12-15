@@ -26,7 +26,7 @@ namespace geelen_idf {
 namespace {
 
 constexpr const char* TAG = "arb";
-constexpr uint16_t kDefaultGraceMs = 4000;
+constexpr uint32_t kDefaultGraceMs = 4000;
 constexpr uint32_t kAirplayRingSteadyMs = 65;
 constexpr uint32_t kAirplayLowWaterMs = 40;
 constexpr uint32_t kSpotifyPrefillMs = 300;
@@ -55,10 +55,10 @@ ArbOwner s_last_non_default = ArbOwner::Snapclient;
 uint32_t s_grace_epoch = 0;
 bool s_mute_grace = false;
 
-uint16_t currentGraceMs() {
-  uint16_t ms = s_cfg ? s_cfg->getArbGraceMs() : kDefaultGraceMs;
-  if (ms < 500u) ms = 500u;
-  if (ms > 30000u) ms = 30000u;
+uint32_t currentGraceMs() {
+  uint32_t ms = s_cfg ? s_cfg->getArbGraceMs() : kDefaultGraceMs;
+  if (ms < 1000u) ms = 1000u;
+  if (ms > 1200000u) ms = 1200000u;
   return ms;
 }
 
@@ -77,11 +77,17 @@ const char* ownerDisplayName(ArbOwner o) {
   }
 }
 
-void formatGraceSec(char* out, size_t cap, uint16_t ms) {
-  if ((ms % 1000u) == 0u) {
-    snprintf(out, cap, "%u", (unsigned)(ms / 1000u));
+void formatGraceSec(char* out, size_t cap, uint32_t ms) {
+  if (ms >= 60000u && (ms % 1000u) == 0u) {
+    const uint32_t sec = ms / 1000u;
+    const uint32_t m = sec / 60u;
+    const uint32_t r = sec % 60u;
+    if (r == 0u) snprintf(out, cap, "%um", (unsigned)m);
+    else snprintf(out, cap, "%um%us", (unsigned)m, (unsigned)r);
+  } else if ((ms % 1000u) == 0u) {
+    snprintf(out, cap, "%us", (unsigned)(ms / 1000u));
   } else {
-    snprintf(out, cap, "%.1f", ms / 1000.0);
+    snprintf(out, cap, "%.1fs", ms / 1000.0);
   }
 }
 
@@ -190,10 +196,10 @@ void on_grace_expired_event(void*, esp_event_base_t, int32_t, void* event_data) 
     if (!voiceFeedbackActive()) s_engine->flush();
   }
 
-  char gs[12];
+  char gs[16];
   formatGraceSec(gs, sizeof(gs), currentGraceMs());
   char msg[64];
-  snprintf(msg, sizeof(msg), "%ss grace expired -> %s", gs, ownerDisplayName(def));
+  snprintf(msg, sizeof(msg), "%s mute wait expired -> %s", gs, ownerDisplayName(def));
   log_heap(msg);
   notify_arb_state_changed();
 }
@@ -466,47 +472,35 @@ void AudioArbitrator::releaseOwnership(ArbOwner releaser) {
   if (releaser == def) return;
 
   xSemaphoreTake(s_mutex, portMAX_DELAY);
-  if (s_state.load(std::memory_order_relaxed) != stateForOwner(releaser)) {
+  const ArbState st = s_state.load(std::memory_order_relaxed);
+  const bool owns = (st == stateForOwner(releaser)) ||
+                    (st == ArbState::GraceWait && s_last_non_default == releaser);
+  if (!owns) {
     xSemaphoreGive(s_mutex);
     return;
   }
 
-  // When USB is default, Snapclient already waited on its own silence timeout,
-  // so return straight to USB instead of adding another 8s silent wait.
-  if (def == ArbOwner::Usb && releaser == ArbOwner::Snapclient) {
-    s_grace_epoch++;
-    s_mute_grace = false;
-    if (s_grace_timer) (void)esp_timer_stop(s_grace_timer);
-    s_owner.store(def, std::memory_order_release);
-    s_state.store(ArbState::Usb, std::memory_order_release);
-    xSemaphoreGive(s_mutex);
-
-    if (s_hooks.restore_local_volume) s_hooks.restore_local_volume();
-    if (s_engine) {
-      applyPrefillForOwner(def);
-      if (!voiceFeedbackActive()) s_engine->flush();
-    }
-    log_heap("Snapclient idle -> Usb");
-    notify_arb_state_changed();
-    return;
-  }
-
-  s_last_non_default = releaser;
-  s_mute_grace = false;
-  s_state.store(ArbState::GraceWait, std::memory_order_release);
   s_grace_epoch++;
-  const uint16_t grace_ms = currentGraceMs();
-  if (s_grace_timer) {
-    (void)esp_timer_stop(s_grace_timer);
-    esp_timer_start_once(s_grace_timer, (uint64_t)grace_ms * 1000ULL);
-  }
+  s_mute_grace = false;
+  if (s_grace_timer) (void)esp_timer_stop(s_grace_timer);
+  s_owner.store(def, std::memory_order_release);
+  s_state.store(stateForOwner(def), std::memory_order_release);
   xSemaphoreGive(s_mutex);
 
-  if (s_engine && !voiceFeedbackActive()) s_engine->flush();
-  char gs[12];
-  formatGraceSec(gs, sizeof(gs), grace_ms);
+  stopSessionForOwner(releaser);
+
+  if (s_hooks.restore_local_volume) {
+    s_hooks.restore_local_volume();
+  }
+  if (def == ArbOwner::Snapclient && s_hooks.on_snapclient_resumed) {
+    s_hooks.on_snapclient_resumed();
+  }
+  if (s_engine) {
+    applyPrefillForOwner(def);
+    if (!voiceFeedbackActive()) s_engine->flush();
+  }
   char msg[64];
-  snprintf(msg, sizeof(msg), "%s stopped -> GraceWait (%ss)", ownerDisplayName(releaser), gs);
+  snprintf(msg, sizeof(msg), "%s stopped -> %s", ownerDisplayName(releaser), ownerDisplayName(def));
   log_heap(msg);
   notify_arb_state_changed();
 }
@@ -527,7 +521,7 @@ void AudioArbitrator::onProtocolMuteChanged(ArbOwner owner, bool muted) {
     s_mute_grace = true;
     s_state.store(ArbState::GraceWait, std::memory_order_release);
     s_grace_epoch++;
-    const uint16_t grace_ms = currentGraceMs();
+    const uint32_t grace_ms = currentGraceMs();
     if (s_grace_timer) {
       (void)esp_timer_stop(s_grace_timer);
       esp_timer_start_once(s_grace_timer, (uint64_t)grace_ms * 1000ULL);
@@ -535,10 +529,10 @@ void AudioArbitrator::onProtocolMuteChanged(ArbOwner owner, bool muted) {
     xSemaphoreGive(s_mutex);
 
     if (s_engine && !voiceFeedbackActive()) s_engine->flush();
-    char gs[12];
+    char gs[16];
     formatGraceSec(gs, sizeof(gs), grace_ms);
     char msg[64];
-    snprintf(msg, sizeof(msg), "%s muted -> GraceWait (%ss)", ownerDisplayName(owner), gs);
+    snprintf(msg, sizeof(msg), "%s muted -> MuteWait (%s)", ownerDisplayName(owner), gs);
     log_heap(msg);
     notify_arb_state_changed();
     return;

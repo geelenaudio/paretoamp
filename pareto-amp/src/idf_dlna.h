@@ -97,9 +97,6 @@ void stop();
 // Stop active MP3 playback in-place (used when preempted or auto-switch disabled).
 void stopPlayback();
 
-// Re-evaluate idle disconnect timer if settings changed while paused/idle.
-void onIdleSettingChanged();
-
 // Snapshot the current renderer state for display in the Web UI.
 Snapshot snapshot();
 

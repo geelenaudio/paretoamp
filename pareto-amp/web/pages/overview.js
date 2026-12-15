@@ -540,7 +540,7 @@ export default function Overview({ api, navigate, toast }) {
                           ? "DLNA active"
                           : state.active_owner === "spotify"
                             ? "Spotify active"
-                            : `Grace wait (${((state.arb_grace_ms ?? 4000) / 1000).toFixed((state.arb_grace_ms ?? 4000) % 1000 ? 1 : 0)} s)`}
+                            : `Mute wait (${((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000)})`}
                 </span>`
               : ""}
           </div>
@@ -593,7 +593,7 @@ export default function Overview({ api, navigate, toast }) {
                         ? "DLNA active"
                         : state.active_owner === "spotify"
                           ? "Spotify active"
-                          : `Grace wait (${((state.arb_grace_ms ?? 4000) / 1000).toFixed((state.arb_grace_ms ?? 4000) % 1000 ? 1 : 0)} s)`}
+                          : `Mute wait (${((ms) => ms < 60000 ? `${(ms / 1000).toFixed(ms % 1000 ? 1 : 0)} s` : `${Math.floor(ms / 60000)}m${Math.round(ms / 1000) % 60 ? ` ${Math.round(ms / 1000) % 60}s` : ""}`)(state.arb_grace_ms ?? 4000)})`}
                 </span>`
               : ""}
           </div>

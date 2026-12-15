@@ -78,7 +78,6 @@ typedef enum {
 
   // Per-protocol no-track idle disconnect timers (S3 Arbitrator mode).
   EV_SPOTIFY_IDLE_TIMEOUT,
-  EV_DLNA_IDLE_TIMEOUT,
 
   // Sentinel — keep last so handlers can range-check for forward compat.
   EV_COUNT_,

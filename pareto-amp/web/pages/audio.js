@@ -79,8 +79,33 @@ function fmtDurationSec(sec) {
 }
 
 function fmtGraceMs(ms) {
-  const s = ms / 1000;
-  return `${(ms % 1000) ? s.toFixed(1) : s.toFixed(0)}s`;
+  if (ms < 60000) {
+    const s = ms / 1000;
+    return `${(ms % 1000) ? s.toFixed(1) : s.toFixed(0)}s`;
+  }
+  const totalSec = Math.round(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return s === 0 ? `${m}m` : `${m}m ${s}s`;
+}
+
+// 1..20s (0.5s), 21s..2m (1s), 2m10s..5m (10s), 5m30s..10m (30s), 11m..20m (1m).
+const MUTE_WAIT_STEPS = [
+  ...Array.from({ length: 39 }, (_, i) => 1000 + i * 500),
+  ...Array.from({ length: 100 }, (_, i) => (21 + i) * 1000),
+  ...Array.from({ length: 18 }, (_, i) => (130 + i * 10) * 1000),
+  ...Array.from({ length: 10 }, (_, i) => (330 + i * 30) * 1000),
+  ...Array.from({ length: 10 }, (_, i) => (660 + i * 60) * 1000),
+];
+
+function snapMuteIdx(ms) {
+  let best = 0;
+  for (let i = 1; i < MUTE_WAIT_STEPS.length; i++) {
+    if (Math.abs(MUTE_WAIT_STEPS[i] - ms) < Math.abs(MUTE_WAIT_STEPS[best] - ms)) {
+      best = i;
+    }
+  }
+  return best;
 }
 
 // 1..60 s (step 1 s), then 90..600 s (step 30 s up to 10 min).
@@ -127,16 +152,6 @@ const IDLE_SPECS = {
     defaultSec: 1,
     label: "1s – 10m",
     offHint: "Stays connected while paused until another player takes control.",
-  },
-  dlna: {
-    field: "dlna_idle_s",
-    stepped: false,
-    min: 30,
-    max: 3600,
-    step: 30,
-    defaultSec: 120,
-    label: "30s – 60m",
-    offHint: "Releases on Stop/stream end; paused state stays connected.",
   },
 };
 
@@ -335,7 +350,7 @@ function ProtocolVolumeRow({
       ${idleSpec ? html`
         <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
           <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
-            <span style="font-size: var(--text-xs); color: var(--fg-1);">No-track disconnect:</span>
+            <span style="font-size: var(--text-xs); color: var(--fg-1);">Stop track to disconnect:</span>
             <div class="pill-group">
               <button
                 type="button"
@@ -425,6 +440,7 @@ export default function Audio({ api, toast }) {
   const [ron, setRon] = useState(true);
   const [stereo, setStereo] = useState(true);
   const [graceMs, setGraceMs] = useState(4000);
+  const [graceDraft, setGraceDraft] = useState(null);
 
   const [master, setMaster] = useState(80);
   const [balance, setBalance] = useState(0);
@@ -444,7 +460,7 @@ export default function Audio({ api, toast }) {
       if (typeof s.arb_grace_ms === "number" &&
           !draggingGrace.current &&
           Date.now() >= echoGraceUntil.current) {
-        setGraceMs(clamp(s.arb_grace_ms, 500, 30000));
+        setGraceMs(clamp(s.arb_grace_ms, 1000, 1200000));
       }
       const vol = readVolume(s);
       if (!vol) return;
@@ -681,29 +697,56 @@ export default function Audio({ api, toast }) {
     </div>
 
     <div class="card">
-      <div class="card__title">Auto-Switch Grace Period</div>
+      <div class="card__title">Enkoder mute to disconnect</div>
       <p style="color: var(--fg-1); margin-top: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--text-sm);">
-        Wait time after disconnecting a protocol or muting it (via encoder / app) before returning to default audio.
-        Lowering software volume to 0% keeps the protocol connected; paused / idle release timing is set per protocol below.
+        Wait time after muting a protocol before returning to default audio. (Lowering software volume to 0% keeps the protocol connected)
       </p>
-      <div class="row" style="gap: var(--sp-3);">
+      <div class="row" style="gap: var(--sp-3); flex-wrap: wrap;">
         <input
           class="slider"
           type="range"
-          min="500"
-          max="30000"
-          step="500"
-          value=${graceMs}
-          style=${`--fill:${Math.round(((graceMs - 500) / 29500) * 100)}`}
+          min="0"
+          max=${MUTE_WAIT_STEPS.length - 1}
+          step="1"
+          value=${snapMuteIdx(graceMs)}
+          style=${`flex:1; min-width:180px; --fill:${Math.round((snapMuteIdx(graceMs) / (MUTE_WAIT_STEPS.length - 1)) * 100)}`}
           onInput=${(e) => {
             draggingGrace.current = true;
-            setGraceMs(parseInt(e.target.value, 10));
+            setGraceMs(MUTE_WAIT_STEPS[parseInt(e.target.value, 10)] ?? 4000);
           }}
           onChange=${() => {
             draggingGrace.current = false;
             commitGrace(graceMs);
           }} />
         <span class="chip">${fmtGraceMs(graceMs)}</span>
+        <label class="row" style="gap: 4px; font-size: var(--text-xs); color: var(--fg-1);">
+          <input
+            type="number"
+            min="1"
+            max="1200"
+            step="0.5"
+            value=${graceDraft !== null ? graceDraft : String(graceMs / 1000)}
+            style="width: 72px; padding: 4px 6px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-0); font-size: var(--text-xs);"
+            onFocus=${() => {
+              draggingGrace.current = true;
+              setGraceDraft(String(graceMs / 1000));
+            }}
+            onInput=${(e) => setGraceDraft(e.target.value)}
+            onBlur=${(e) => {
+              draggingGrace.current = false;
+              const v = parseFloat(e.target.value);
+              setGraceDraft(null);
+              if (Number.isFinite(v)) {
+                const ms = clamp(Math.round(v * 2) * 500, 1000, 1200000);
+                setGraceMs(ms);
+                commitGrace(ms);
+              }
+            }}
+            onKeyDown=${(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }} />
+          <span>s</span>
+        </label>
       </div>
     </div>
 
@@ -711,7 +754,7 @@ export default function Audio({ api, toast }) {
       <div class="card__title">Protocol Volumes & Initial Levels</div>
       <p style="color: var(--fg-1); margin-top: var(--sp-2); margin-bottom: var(--sp-3); font-size: var(--text-sm);">
         Live per-protocol soft volume and initial level applied on new streams (for protocols that allow it).
-        Set e.g. DLNA to Fixed 100% so it always starts loud even if another source was quiet.
+        Set e.g. DLNA to Fixed 100% so it always starts loud even if another source was quiet. Set the time after stop of in-protocol track to return to default audio.
       </p>
 
       ${visibleProtos.map((def) => html`
