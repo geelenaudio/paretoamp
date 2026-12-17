@@ -86,6 +86,7 @@ class AudioEngine {
   void flush();
   void setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms);
   uint32_t prefillMs() const { return prefill_ms_.load(std::memory_order_relaxed); }
+  uint32_t lowWaterMs() const { return low_water_ms_.load(std::memory_order_relaxed); }
   void setDmaLatencyMs(uint32_t ms) { dma_latency_ms_.store(ms, std::memory_order_relaxed); }
   uint32_t dmaLatencyMs() const { return dma_latency_ms_.load(std::memory_order_relaxed); }
   void setStatsLogEnabled(bool enabled) { stats_log_enabled_.store(enabled, std::memory_order_relaxed); }
