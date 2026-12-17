@@ -154,6 +154,7 @@ struct Config {
   uint8_t enc_step_spotify;     // 1..50 % per encoder detent on Spotify (default 3)
   uint8_t enc_step_dlna;        // 1..50 % per encoder detent on DLNA (default 3)
   uint8_t enc_step_usb;         // 2..20 even % per encoder detent on USB Host (default 2)
+  uint8_t zero_mute_mask;       // bit (1<<idx) per VolProto: 0% treats protocol as muted (default bit 2 = Spotify)
   StereoMode stereo_mode;
   bool ch_l_on;
   bool ch_r_on;
@@ -247,6 +248,10 @@ class ConfigManager {
   void setEncStepDlna(uint8_t pct);
   uint8_t getEncStepUsb() const { return config_.enc_step_usb; }
   void setEncStepUsb(uint8_t pct);
+  bool getZeroIsMuteProto(uint8_t idx) const {
+    return idx < 5 && ((config_.zero_mute_mask & (1u << idx)) != 0);
+  }
+  void setZeroIsMuteProto(uint8_t idx, bool en);
 
   // ---- Channels ---------------------------------------------------------
   StereoMode getStereoMode() const { return config_.stereo_mode; }

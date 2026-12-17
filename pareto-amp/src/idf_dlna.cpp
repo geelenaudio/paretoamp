@@ -427,7 +427,9 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     if (vv > 100) vv = 100;
     s_dlna_explicit_vol.store(true, std::memory_order_release);
     const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
-    volumeOnProtocolRemote(VolProto::DLNA, (uint8_t)vv, volumeGetProtoMuted(VolProto::DLNA), active);
+    const bool keep_muted = volumeGetProtoMuted(VolProto::DLNA) &&
+                            !(vv > 0 && volumeIsZeroAutoMuted(VolProto::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, (uint8_t)vv, keep_muted, active);
     return send_soap_response(req, RC_URN, "SetVolume", "");
   }
 

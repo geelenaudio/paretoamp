@@ -36,6 +36,7 @@ uint32_t usbAudioHostRateHz();
 void usbAudioSetHostVolumePct(uint8_t pct, bool muted);
 void usbAudioStepHidVolume(int clicks);
 void usbAudioToggleHidMute();
+bool usbAudioIsHostMuted();
 #else
 inline bool usbAudioBegin(geelen::AudioEngine*, ConfigManager*, const char*) { return false; }
 inline bool usbAudioMounted() { return false; }
@@ -46,6 +47,7 @@ inline uint32_t usbAudioHostRateHz() { return 0; }
 inline void usbAudioSetHostVolumePct(uint8_t, bool) {}
 inline void usbAudioStepHidVolume(int) {}
 inline void usbAudioToggleHidMute() {}
+inline bool usbAudioIsHostMuted() { return false; }
 #endif
 
 }  // namespace geelen_idf

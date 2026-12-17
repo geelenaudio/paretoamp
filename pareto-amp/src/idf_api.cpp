@@ -449,6 +449,7 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
       step = cfg->getEncStepUsb();
     }
     cJSON_AddNumberToObject(po, "enc_step", step);
+    cJSON_AddBoolToObject(po, "zero_is_mute", cfg->getZeroIsMuteProto(static_cast<uint8_t>(p)));
     cJSON_AddItemToObject(protos, volProtoName(p), po);
   };
   add_p(VolProto::Snapclient);
@@ -968,6 +969,16 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
       }
     }
   }
+  const cJSON* zero_mute = cJSON_GetObjectItemCaseSensitive(body, "zero_is_mute");
+  if (cJSON_IsObject(zero_mute)) {
+    for (uint8_t i = 0; i < static_cast<uint8_t>(VolProto::kCount); ++i) {
+      const VolProto p = static_cast<VolProto>(i);
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(zero_mute, volProtoName(p));
+      if (it && cJSON_IsBool(it)) {
+        cfg->setZeroIsMuteProto(i, cJSON_IsTrue(it));
+      }
+    }
+  }
   cJSON_Delete(body);
 
   if (spot_idle_changed) spotifyOnIdleSettingChanged();
@@ -996,6 +1007,12 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   cJSON_AddNumberToObject(r_steps, "dlna", cfg->getEncStepDlna());
   cJSON_AddNumberToObject(r_steps, "usb", cfg->getEncStepUsb());
   cJSON_AddItemToObject(rj, "enc_step", r_steps);
+  cJSON* r_zm = cJSON_CreateObject();
+  for (uint8_t i = 0; i < static_cast<uint8_t>(VolProto::kCount); ++i) {
+    const VolProto p = static_cast<VolProto>(i);
+    cJSON_AddBoolToObject(r_zm, volProtoName(p), cfg->getZeroIsMuteProto(i));
+  }
+  cJSON_AddItemToObject(rj, "zero_is_mute", r_zm);
   return send_json(req, rj);
 }
 

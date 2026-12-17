@@ -688,6 +688,14 @@ void usbAudioToggleHidMute() {
   }
 }
 
+bool usbAudioIsHostMuted() {
+  bool m = false;
+  taskENTER_CRITICAL(&s_hid_mux);
+  m = s_host_muted;
+  taskEXIT_CRITICAL(&s_hid_mux);
+  return m;
+}
+
 bool usbAudioIsActive() {
   return s_up.load(std::memory_order_acquire) &&
          (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));

@@ -65,6 +65,9 @@ static const char* NVS_KEY_ENC_STEP_AP   = "enc_step_ap";
 static const char* NVS_KEY_ENC_STEP_SPT  = "enc_step_spt";
 static const char* NVS_KEY_ENC_STEP_DLN  = "enc_step_dln";
 static const char* NVS_KEY_ENC_STEP_USB  = "enc_step_usb";
+static const char* NVS_KEY_ZERO_MUTE     = "zero_mute";
+static constexpr uint8_t kDefaultZeroMuteMask = (1u << 2);  // VolProto::Spotify
+static constexpr uint8_t kValidZeroMuteMask   = 0x1Fu;      // 5 protocols (0..4)
 
 static uint8_t sanitizeEncStep(uint8_t pct, bool even_usb) {
   if (even_usb) {
@@ -290,6 +293,7 @@ void ConfigManager::loadDefaults() {
   config_.enc_step_spotify = 3;
   config_.enc_step_dlna = 3;
   config_.enc_step_usb = 2;
+  config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
@@ -477,6 +481,9 @@ bool ConfigManager::load() {
   load_step(NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify, false);
   load_step(NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna, false);
   load_step(NVS_KEY_ENC_STEP_USB, config_.enc_step_usb, true);
+  if (nvs_get_u8(h, NVS_KEY_ZERO_MUTE, &tmp8) == ESP_OK) {
+    config_.zero_mute_mask = tmp8 & kValidZeroMuteMask;
+  }
 
   if (nvs_get_u8(h, NVS_KEY_CH_MODE, &tmp8) == ESP_OK)
     config_.stereo_mode = (tmp8 == 1) ? StereoMode::Mono : StereoMode::Stereo;
@@ -888,6 +895,7 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify);
     nvs_set_u8(h, NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna);
     nvs_set_u8(h, NVS_KEY_ENC_STEP_USB, config_.enc_step_usb);
+    nvs_set_u8(h, NVS_KEY_ZERO_MUTE, config_.zero_mute_mask & kValidZeroMuteMask);
     nvs_set_u8(h, NVS_KEY_CH_MODE, config_.stereo_mode == StereoMode::Mono ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_L_ON, config_.ch_l_on ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_R_ON, config_.ch_r_on ? 1 : 0);
@@ -1134,6 +1142,17 @@ void ConfigManager::setEncStepDlna(uint8_t pct) {
 }
 void ConfigManager::setEncStepUsb(uint8_t pct) {
   config_.enc_step_usb = sanitizeEncStep(pct, true);
+  markDirtyAudio();
+}
+void ConfigManager::setZeroIsMuteProto(uint8_t idx, bool en) {
+  if (idx >= 5) return;
+  const uint8_t bit = static_cast<uint8_t>(1u << idx);
+  if (en) {
+    config_.zero_mute_mask |= bit;
+  } else {
+    config_.zero_mute_mask &= static_cast<uint8_t>(~bit);
+  }
+  config_.zero_mute_mask &= kValidZeroMuteMask;
   markDirtyAudio();
 }
 
@@ -1664,6 +1683,7 @@ void ConfigManager::resetAudio() {
   config_.enc_step_spotify = 3;
   config_.enc_step_dlna = 3;
   config_.enc_step_usb = 2;
+  config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;

@@ -34,6 +34,8 @@ ConfigManager* s_cfg = nullptr;
 
 std::atomic<uint8_t> s_proto_vol[kNumProtos];
 std::atomic<bool> s_proto_muted[kNumProtos];
+std::atomic<bool> s_zero_auto_muted[kNumProtos];
+std::atomic<uint8_t> s_pre_zero_pct[kNumProtos];
 std::atomic<bool> s_live_muted{false};
 std::atomic<bool> s_hold_alt{false};
 std::atomic<bool> s_initialized{false};
@@ -175,6 +177,9 @@ void volumeInit(geelen::AudioEngine* engine, ConfigManager* cfg) {
       s_proto_vol[i].store(iv >= 0 ? (uint8_t)iv : master, std::memory_order_release);
     }
     s_proto_muted[i].store(false, std::memory_order_release);
+    s_zero_auto_muted[i].store(false, std::memory_order_release);
+    const uint8_t pv = s_proto_vol[i].load(std::memory_order_acquire);
+    s_pre_zero_pct[i].store(pv > 0 ? pv : VOLUME_DEFAULT, std::memory_order_release);
   }
   s_initialized.store(true, std::memory_order_release);
   applyFromCfgUnlocked();
@@ -217,6 +222,25 @@ int8_t volumeGetProtoInit(VolProto p) {
     case VolProto::Usb:
     default:                   return -1;
   }
+}
+
+bool volumeGetProtoZeroIsMute(VolProto p) {
+  if (!s_cfg) return p == VolProto::Spotify;
+  return s_cfg->getZeroIsMuteProto(static_cast<uint8_t>(p));
+}
+
+bool volumeIsZeroAutoMuted(VolProto p) {
+  const size_t idx = static_cast<size_t>(p);
+  if (idx >= kNumProtos) return false;
+  return s_proto_muted[idx].load(std::memory_order_acquire) &&
+         s_zero_auto_muted[idx].load(std::memory_order_acquire);
+}
+
+uint8_t volumeGetProtoPreZeroPct(VolProto p) {
+  const size_t idx = static_cast<size_t>(p);
+  if (idx >= kNumProtos) return VOLUME_DEFAULT;
+  const uint8_t v = s_pre_zero_pct[idx].load(std::memory_order_acquire);
+  return v > 0 ? v : VOLUME_DEFAULT;
 }
 
 uint8_t volumeResolveInitialPct(VolProto p) {
@@ -269,6 +293,19 @@ void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
+  if (pct > 0) {
+    s_pre_zero_pct[idx].store(pct, std::memory_order_release);
+  }
+  const bool zero_mute = volumeGetProtoZeroIsMute(p);
+  if (pct == 0 && zero_mute && !muted) {
+    muted = true;
+  }
+  if (!muted) {
+    s_zero_auto_muted[idx].store(false, std::memory_order_release);
+  } else if (pct == 0 && zero_mute) {
+    s_zero_auto_muted[idx].store(true, std::memory_order_release);
+  }
+
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
   if (p == VolProto::Snapclient) {
@@ -284,6 +321,19 @@ void volumeCommitProto(VolProto p, uint8_t pct, bool muted, bool push_remote) {
   if (pct > VOLUME_MAX) pct = VOLUME_MAX;
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
+
+  if (pct > 0) {
+    s_pre_zero_pct[idx].store(pct, std::memory_order_release);
+  }
+  const bool zero_mute = volumeGetProtoZeroIsMute(p);
+  if (pct == 0 && zero_mute && !muted) {
+    muted = true;
+  }
+  if (!muted) {
+    s_zero_auto_muted[idx].store(false, std::memory_order_release);
+  } else if (pct == 0 && zero_mute) {
+    s_zero_auto_muted[idx].store(true, std::memory_order_release);
+  }
 
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
@@ -313,6 +363,10 @@ void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init) {
     }
     s_proto_vol[idx].store(start_pct, std::memory_order_release);
     s_proto_muted[idx].store(false, std::memory_order_release);
+    s_zero_auto_muted[idx].store(false, std::memory_order_release);
+    if (start_pct > 0) {
+      s_pre_zero_pct[idx].store(start_pct, std::memory_order_release);
+    }
   }
 
   if (p == VolProto::Spotify) {
@@ -340,24 +394,34 @@ void volumeOnProtocolRemote(VolProto p, uint8_t pct, bool muted, bool is_active_
   if (idx >= kNumProtos) return;
 
   if (p == VolProto::Spotify && pct == 0 && !muted) {
-    // 1) Echo of a local mute push (eff=0): keep saved pre-mute pct & muted=true.
+    // Echo of a local mute push (eff=0): keep saved pre-mute pct & muted=true.
     if (s_proto_muted[idx].load(std::memory_order_acquire) ||
         arbitrator().isInMuteGrace(ArbOwner::Spotify)) {
       return;
     }
-    // 2) Spotify Connect has no separate mute flag; muting in the Spotify app
-    // sends 0%. Preserve pre-mute pct and treat as muted unless caused by a
-    // local unmuted 0% adjustment from the encoder or Web UI.
+  }
+
+  if (pct > 0) {
+    s_pre_zero_pct[idx].store(pct, std::memory_order_release);
+  }
+
+  bool zero_auto = false;
+  const bool zero_mute = volumeGetProtoZeroIsMute(p);
+  if (pct == 0 && !muted && zero_mute) {
+    // Spotify Connect has no separate mute flag (app Mute sends 0%): preserve
+    // pre-mute pct when available so encoder unmute restores the prior level.
     const int64_t zero_guard = s_spot_local_zero_until_us.load(std::memory_order_acquire);
     const uint8_t prev_pct = s_proto_vol[idx].load(std::memory_order_acquire);
-    if (is_active_owner && prev_pct > 0 && esp_timer_get_time() >= zero_guard) {
+    if (p == VolProto::Spotify && is_active_owner && prev_pct > 0 && esp_timer_get_time() >= zero_guard) {
       pct = prev_pct;
-      muted = true;
     }
+    muted = true;
+    zero_auto = true;
   }
 
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
+  s_zero_auto_muted[idx].store(zero_auto, std::memory_order_release);
 
   const bool in_mute_grace = arbitrator().isActive() && arbitrator().isInMuteGrace(ownerFromProto(p));
   if ((is_active_owner || in_mute_grace) && s_cfg) {
@@ -373,8 +437,32 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted) {
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
+  if (pct > 0) {
+    s_pre_zero_pct[idx].store(pct, std::memory_order_release);
+  }
+  const uint8_t prev_pct = s_proto_vol[idx].load(std::memory_order_acquire);
+  const bool prev_muted = s_proto_muted[idx].load(std::memory_order_acquire);
+  const bool prev_zero_auto = s_zero_auto_muted[idx].load(std::memory_order_acquire);
+  const bool zero_mute = volumeGetProtoZeroIsMute(p);
+
+  bool zero_auto = false;
+  if (pct == 0 && zero_mute) {
+    if (prev_muted && !muted) {
+      // Explicit Unmute clicked while sitting at 0%: restore previous >0% level.
+      pct = volumeGetProtoPreZeroPct(p);
+      muted = false;
+    } else {
+      muted = true;
+      zero_auto = (prev_pct > 0 || !prev_muted || prev_zero_auto);
+    }
+  } else if (pct > 0 && muted && prev_muted && prev_zero_auto && prev_pct == 0) {
+    // Slider dragged up from auto-muted 0%: unmute automatically.
+    muted = false;
+  }
+
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
+  s_zero_auto_muted[idx].store(zero_auto, std::memory_order_release);
   pushToRemote(p, pct, muted);
 
   if (s_cfg && p == volumeActiveProto()) {
@@ -387,7 +475,31 @@ void volumeSetProtocolFromUi(VolProto p, uint8_t pct, bool muted) {
 
 void volumeOnSettingsChanged() {
   if (!s_cfg) return;
+  const VolProto active = volumeActiveProto();
+  for (size_t i = 0; i < kNumProtos; ++i) {
+    const VolProto p = static_cast<VolProto>(i);
+    if (s_proto_vol[i].load(std::memory_order_acquire) == 0) {
+      const bool zero_mute = volumeGetProtoZeroIsMute(p);
+      const bool cur_muted = s_proto_muted[i].load(std::memory_order_acquire);
+      if (zero_mute && !cur_muted) {
+        s_proto_muted[i].store(true, std::memory_order_release);
+        s_zero_auto_muted[i].store(true, std::memory_order_release);
+        if (p == active) {
+          pushToRemote(p, 0, true);
+        }
+        notifyArbMuteState(p, true);
+      } else if (!zero_mute && cur_muted && s_zero_auto_muted[i].load(std::memory_order_acquire)) {
+        s_proto_muted[i].store(false, std::memory_order_release);
+        s_zero_auto_muted[i].store(false, std::memory_order_release);
+        if (p == active) {
+          pushToRemote(p, 0, false);
+        }
+        notifyArbMuteState(p, false);
+      }
+    }
+  }
   applyFromCfgUnlocked();
+  ledShowVolume(volumeGetProtoPct(active), volumeGetProtoMuted(active));
   stateStreamMarkDirty();
 }
 

@@ -43,6 +43,9 @@ VolProto volumeActiveProto();
 uint8_t volumeGetProtoPct(VolProto p);
 bool volumeGetProtoMuted(VolProto p);
 int8_t volumeGetProtoInit(VolProto p);
+bool volumeGetProtoZeroIsMute(VolProto p);
+bool volumeIsZeroAutoMuted(VolProto p);
+uint8_t volumeGetProtoPreZeroPct(VolProto p);
 
 /** Resolved starting volume for a protocol at session connect/query (respects init_vol_* or inherits Master). */
 uint8_t volumeResolveInitialPct(VolProto p);

@@ -180,8 +180,14 @@ void encoder_task(void*) {
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         live_pct = (uint8_t)v;
-        if (!hw_target && active_proto == VolProto::Usb && live_muted && detents > 0) {
-          live_muted = false;
+        if (!hw_target) {
+          if (live_muted && detents > 0 &&
+              (active_proto == VolProto::Usb || volumeIsZeroAutoMuted(active_proto))) {
+            live_muted = false;
+          }
+          if (live_pct == 0 && !live_muted && volumeGetProtoZeroIsMute(active_proto)) {
+            live_muted = true;
+          }
         }
         if (hw_target) {
           volumeOnEncoderMasterLive(live_pct, live_muted);
@@ -251,11 +257,19 @@ void encoder_task(void*) {
                  (unsigned)live_pct);
       } else if (!pairing_fired) {
         live_muted = !live_muted;
+        bool skip_usb_mute_toggle = false;
+        if (!hw_target && !live_muted && live_pct == 0 && volumeGetProtoZeroIsMute(active_proto)) {
+          live_pct = volumeGetProtoPreZeroPct(active_proto);
+          if (active_proto == VolProto::Usb && !usbAudioIsHostMuted()) {
+            usbAudioSetHostVolumePct(live_pct, false);
+            skip_usb_mute_toggle = true;
+          }
+        }
         if (hw_target) {
           volumeOnEncoderMasterLive(live_pct, live_muted);
         } else {
           volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
-          if (active_proto == VolProto::Usb) {
+          if (active_proto == VolProto::Usb && !skip_usb_mute_toggle) {
             usbAudioToggleHidMute();
           }
         }

@@ -288,6 +288,41 @@ function KnobStepControl({
   `;
 }
 
+function ZeroModeToggle({ value, onChange }) {
+  const [localZ, setLocalZ] = useState(!!value);
+  const echoUntil = useRef(0);
+
+  useEffect(() => {
+    if (Date.now() >= echoUntil.current) {
+      setLocalZ(!!value);
+    }
+  }, [value]);
+
+  function select(next) {
+    echoUntil.current = Date.now() + 450;
+    setLocalZ(next);
+    onChange(next);
+  }
+
+  return html`
+    <div class="row--between" style="margin-top: var(--sp-2); gap: var(--sp-3); flex-wrap: wrap;">
+      <span style="font-size: var(--text-xs); color: var(--fg-1);">${t("aud.protos.zeroMode")}</span>
+      <div class="pill-group">
+        <button
+          type="button"
+          class=${"btn" + (!localZ ? " btn--primary" : "")}
+          style="padding: 3px 9px; font-size: var(--text-xs);"
+          onClick=${() => select(false)}>${t("aud.protos.zeroUnmuted")}</button>
+        <button
+          type="button"
+          class=${"btn" + (localZ ? " btn--primary" : "")}
+          style="padding: 3px 9px; font-size: var(--text-xs);"
+          onClick=${() => select(true)}>${t("aud.protos.zeroMute")}</button>
+      </div>
+    </div>
+  `;
+}
+
 function ProtocolVolumeRow({
   def,
   entry,
@@ -302,6 +337,9 @@ function ProtocolVolumeRow({
   const serverMuted = !!entry?.muted;
   const serverInit = typeof entry?.init === "number" ? entry.init : -1;
   const serverStep = typeof entry?.enc_step === "number" ? clamp(entry.enc_step, 1, 50) : 3;
+  const serverZeroMute = typeof entry?.zero_is_mute === "boolean"
+    ? entry.zero_is_mute
+    : def.key === "spotify";
   const serverIdleS = typeof entry?.idle_disconnect_s === "number"
     ? entry.idle_disconnect_s
     : (idleSpec ? idleSpec.defaultSec : 0);
@@ -358,7 +396,11 @@ function ProtocolVolumeRow({
     clearTimeout(commitVT.current);
     commitVT.current = setTimeout(async () => {
       try {
-        await api.setProtocolVolume(def.key, nextV, nextMuted);
+        const res = await api.setProtocolVolume(def.key, nextV, nextMuted);
+        if (res && typeof res.v === "number" && !draggingV.current) {
+          setV(res.v);
+          setPMuted(!!res.muted);
+        }
       } catch (e) {
         toast(String(e), "err");
       }
@@ -564,6 +606,15 @@ function ProtocolVolumeRow({
         onChangeValue=${async (nextStep) => {
           try {
             await api.setVolumeSettings({ enc_step: { [def.key]: nextStep } });
+          } catch (e) {
+            toast(String(e), "err");
+          }
+        }} />
+      <${ZeroModeToggle}
+        value=${serverZeroMute}
+        onChange=${async (nextZeroMute) => {
+          try {
+            await api.setVolumeSettings({ zero_is_mute: { [def.key]: nextZeroMute } });
           } catch (e) {
             toast(String(e), "err");
           }
@@ -1095,6 +1146,15 @@ export default function Audio({ api, toast }) {
             onChangeValue=${async (nextStep) => {
               try {
                 await api.setVolumeSettings({ enc_step: { usb: nextStep } });
+              } catch (e) {
+                toast(String(e), "err");
+              }
+            }} />
+          <${ZeroModeToggle}
+            value=${!!usbEntry.zero_is_mute}
+            onChange=${async (nextZeroMute) => {
+              try {
+                await api.setVolumeSettings({ zero_is_mute: { usb: nextZeroMute } });
               } catch (e) {
                 toast(String(e), "err");
               }
