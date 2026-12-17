@@ -157,10 +157,12 @@ static uint8_t map_ap2_db_to_pct(float volume_db) {
 static void cb_set_volume_db(float volume_db) {
   if (!s_engine) return;
   if (s_pushing_local_vol.load(std::memory_order_acquire)) return;
-  const bool is_v1 = (pareto_ap2_get_protocol_version() == 1);
-  const bool muted = !is_v1 && (volume_db <= -100.0f);
-  const uint8_t prev_pct = volumeGetProtoPct(VolProto::AirPlay);
-  const uint8_t pct = (muted && prev_pct > 0) ? prev_pct : map_ap2_db_to_pct(volume_db);
+  // AirPlay RTSP SET_PARAMETER carries only volume_db (no separate mute flag),
+  // and clients such as AirMusic/RAOP send -144 dB for 0% volume. Keep
+  // client volume updates unmuted so 0% stays connected; explicit mute is
+  // controlled locally via encoder/Web UI.
+  const bool muted = false;
+  const uint8_t pct = map_ap2_db_to_pct(volume_db);
   s_ap_vol_inited.store(true, std::memory_order_release);
   const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
   volumeOnProtocolRemote(VolProto::AirPlay, pct, muted, is_active);

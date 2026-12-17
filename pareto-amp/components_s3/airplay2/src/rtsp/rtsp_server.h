@@ -44,11 +44,6 @@ void airplay_set_volume(float volume_db);
 int32_t airplay_get_volume_q15(void);
 
 /**
- * Get active RTSP client's AirPlay protocol version (1 = RAOP/v1, 2 = AirPlay 2, 0 = none).
- */
-uint8_t airplay_get_protocol_version(void);
-
-/**
  * Request resume during the AirPlay v1 grace period.
  * Called from the play/pause button when the source is still AirPlay
  * but the RTSP connection has been torn down (paused). Sends a DACP

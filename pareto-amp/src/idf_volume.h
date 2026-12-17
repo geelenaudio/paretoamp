@@ -60,7 +60,7 @@ void volumeCommitMasterGanged(uint8_t pct, bool muted);
 void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted);
 
 /** Persist protocol soft volume from encoder & push to remote app/host (leaves Master unchanged). */
-void volumeCommitProto(VolProto p, uint8_t pct, bool muted);
+void volumeCommitProto(VolProto p, uint8_t pct, bool muted, bool push_remote = true);
 
 /** Apply initial volume & engine state when a protocol session starts / takes ownership. */
 void volumeOnProtocolSessionStart(VolProto p, bool force_apply_init = true);

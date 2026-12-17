@@ -78,14 +78,6 @@ int32_t airplay_get_volume_q15(void) {
   return 16384; // 50% volume for new clients
 }
 
-uint8_t airplay_get_protocol_version(void) {
-  client_slot_t *c = &clients[current_slot];
-  if (c->conn && !c->is_old) {
-    return c->conn->protocol_version;
-  }
-  return 0;
-}
-
 void rtsp_server_request_resume(void) {
   s_resume_requested = true;
 }

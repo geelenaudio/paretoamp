@@ -178,9 +178,11 @@ static bool tud_audio_clock_set_request(uint8_t rhport, audio_control_request_t 
         TU_LOG1("Clock set current freq: %ld\r\n", target_sample_rate);
 
         if (target_sample_rate != s_uac_device->current_sample_rate) {
+            ESP_LOGW(TAG, "UAC clk reject unsupported freq %lu", (unsigned long)target_sample_rate);
             // For now, we only support one sample rate
             return false;
         }
+        ESP_LOGI(TAG, "UAC clk set %lu Hz", (unsigned long)target_sample_rate);
 
         return true;
     } else {
@@ -190,6 +192,7 @@ static bool tud_audio_clock_set_request(uint8_t rhport, audio_control_request_t 
     }
 }
 
+#if CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP
 void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf, audio_feedback_params_t* feedback_param)
 {
     (void)alt_itf;
@@ -217,6 +220,12 @@ void uac_device_set_feedback_ppm(int32_t ppm)
     uint32_t fb = (uint32_t)((adj_rate << 16) / 1000ULL);
     tud_audio_n_fb_set(0, fb);
 }
+#else
+void uac_device_set_feedback_ppm(int32_t ppm)
+{
+    (void)ppm;
+}
+#endif
 
 // Helper for feature unit get requests
 static bool tud_audio_feature_unit_get_request(uint8_t rhport, audio_control_request_t const *request)
@@ -262,7 +271,7 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE) {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_1_t));
         s_uac_device->mute[request->bChannelNumber] = ((audio_control_cur_1_t const *)buf)->bCur;
-        TU_LOG1("Set speaker channel %d Mute: %d\r\n", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
+        ESP_LOGI(TAG, "UAC mute ch=%u val=%d", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
         if (s_uac_device->user_cfg.set_mute_cb) {
             s_uac_device->user_cfg.set_mute_cb(s_uac_device->mute[request->bChannelNumber], s_uac_device->user_cfg.cb_ctx);
         }
@@ -284,7 +293,8 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
             if (volume < 1) volume = 1;
             if (volume > 100) volume = 100;
         }
-        TU_LOG1("Set speaker channel %d volume: %.2f dB (%d%%)\r\n", request->bChannelNumber, db_f, volume);
+        ESP_LOGI(TAG, "UAC vol ch=%u raw=0x%04x (%.2f dB -> %d%%)", request->bChannelNumber,
+                 (unsigned)(uint16_t)s_uac_device->volume[request->bChannelNumber], db_f, volume);
         if (s_uac_device->user_cfg.set_volume_cb) {
             s_uac_device->user_cfg.set_volume_cb(volume, s_uac_device->user_cfg.cb_ctx);
         }
@@ -343,7 +353,7 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
 
 #if SPEAK_CHANNEL_NUM
     if (s_uac_device->spk_itf_num == itf && alt == 0) {
-        TU_LOG2("Speaker interface closed");
+        ESP_LOGI(TAG, "UAC spk closed itf=%d alt=%d", itf, alt);
         s_uac_device->spk_data_size = 0;
         s_uac_device->spk_active = false;
     }
@@ -375,8 +385,8 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         s_uac_device->spk_active = true;
         s_uac_device->spk_bytes_per_ms = s_uac_device->current_sample_rate / 1000 * SPEAK_CHANNEL_NUM * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX;
         xTaskNotifyGive(s_uac_device->spk_task_handle);
-        TU_LOG1("Speaker interface %d-%d opened", itf, alt);
-        printf("Speaker interface %d-%d opened\n", itf, alt);
+        ESP_LOGI(TAG, "UAC spk opened itf=%d alt=%d bytes_per_ms=%u",
+                 itf, alt, (unsigned)s_uac_device->spk_bytes_per_ms);
     }
 #endif
 

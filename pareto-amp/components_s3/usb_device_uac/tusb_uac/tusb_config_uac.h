@@ -19,8 +19,11 @@ extern "C" {
 // AUDIO CLASS DRIVER CONFIGURATION
 //--------------------------------------------------------------------
 
-// Enable feedback EP
-#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             1
+// Disable explicit async feedback EP: use Adaptive Isochronous OUT so
+// Windows, macOS, iOS, and Android share one compliant stream descriptor
+// without Full-Speed 10.14 vs 16.16 feedback mismatches; usb_pump's PI
+// resampler handles host/I2S clock drift cleanly.
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             0
 
 // Enable/disable conversion from 16.16 to 10.14 format on full-speed devices
 #if CONFIG_UAC_SUPPORT_MACOS

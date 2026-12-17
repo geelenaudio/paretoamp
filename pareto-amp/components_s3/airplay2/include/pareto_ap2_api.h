@@ -42,7 +42,6 @@ void pareto_ap2_publish_mdns(void);
 void pareto_ap2_remove_mdns(void);
 void pareto_ap2_end_session(void);
 void pareto_ap2_set_volume_db(float volume_db);
-uint8_t pareto_ap2_get_protocol_version(void);
 size_t pareto_ap2_read_pcm(int16_t *buffer, size_t frames);
 bool pareto_ap2_is_playing(void);
 bool pareto_ap2_has_data(void);

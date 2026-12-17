@@ -68,10 +68,6 @@ void pareto_ap2_end_session(void) {
 
 void pareto_ap2_set_volume_db(float volume_db) { airplay_set_volume(volume_db); }
 
-uint8_t pareto_ap2_get_protocol_version(void) {
-  return airplay_get_protocol_version();
-}
-
 size_t pareto_ap2_read_pcm(int16_t *buffer, size_t frames) {
   return audio_receiver_read(buffer, frames);
 }

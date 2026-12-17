@@ -271,7 +271,7 @@ void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
 
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
-  if (p == VolProto::Usb || p == VolProto::Snapclient) {
+  if (p == VolProto::Snapclient) {
     pushToRemote(p, pct, muted);
   }
   if (s_cfg && p == volumeActiveProto()) {
@@ -280,14 +280,16 @@ void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
   }
 }
 
-void volumeCommitProto(VolProto p, uint8_t pct, bool muted) {
+void volumeCommitProto(VolProto p, uint8_t pct, bool muted, bool push_remote) {
   if (pct > VOLUME_MAX) pct = VOLUME_MAX;
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
   s_proto_vol[idx].store(pct, std::memory_order_release);
   s_proto_muted[idx].store(muted, std::memory_order_release);
-  pushToRemote(p, pct, muted);
+  if (push_remote) {
+    pushToRemote(p, pct, muted);
+  }
   if (s_cfg && p == volumeActiveProto()) {
     applyFromCfgUnlocked();
     ledShowVolume(pct, muted);

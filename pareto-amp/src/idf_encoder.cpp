@@ -75,12 +75,12 @@ uint8_t ganged_pct_from_cfg() {
   return l > r ? l : r;
 }
 
-void persist_now(uint8_t pct, bool muted, bool hw_target, VolProto proto) {
+void persist_now(uint8_t pct, bool muted, bool hw_target, VolProto proto, bool push_remote = true) {
   if (!s_cfg) return;
   if (hw_target) {
     volumeCommitMasterGanged(pct, muted);
   } else {
-    volumeCommitProto(proto, pct, muted);
+    volumeCommitProto(proto, pct, muted, push_remote);
   }
 }
 
@@ -180,10 +180,16 @@ void encoder_task(void*) {
         if (v < 0) v = 0;
         if (v > 100) v = 100;
         live_pct = (uint8_t)v;
+        if (!hw_target && active_proto == VolProto::Usb && live_muted && detents > 0) {
+          live_muted = false;
+        }
         if (hw_target) {
           volumeOnEncoderMasterLive(live_pct, live_muted);
         } else {
           volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
+          if (active_proto == VolProto::Usb) {
+            usbAudioStepHidVolume((int)detents * ((step_pct + 1) / 2));
+          }
         }
         dirty = true;
         dirty_hw_target = hw_target;
@@ -213,7 +219,8 @@ void encoder_task(void*) {
       }
 #else
       if (dirty) {
-        persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
+        persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto,
+                    dirty_hw_target || dirty_proto != VolProto::Usb);
         dirty = false;
       }
       hold_alt = true;
@@ -231,7 +238,8 @@ void encoder_task(void*) {
     if (!sw_down && sw_was_down) {
       if (hold_alt) {
         if (dirty) {
-          persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
+          persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto,
+                      dirty_hw_target || dirty_proto != VolProto::Usb);
           dirty = false;
         }
         hold_alt = false;
@@ -247,8 +255,12 @@ void encoder_task(void*) {
           volumeOnEncoderMasterLive(live_pct, live_muted);
         } else {
           volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
+          if (active_proto == VolProto::Usb) {
+            usbAudioToggleHidMute();
+          }
         }
-        persist_now(live_pct, live_muted, hw_target, active_proto);
+        persist_now(live_pct, live_muted, hw_target, active_proto,
+                    hw_target || active_proto != VolProto::Usb);
         dirty = false;
         if (last_click_us != 0 && (now - last_click_us) < dbl_us) {
           last_click_us = 0;
@@ -265,7 +277,8 @@ void encoder_task(void*) {
     sw_was_down = sw_down;
 
     if (dirty && now >= persist_at_us) {
-      persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto);
+      persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto,
+                  dirty_hw_target || dirty_proto != VolProto::Usb);
       dirty = false;
     }
 

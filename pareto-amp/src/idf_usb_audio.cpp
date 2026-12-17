@@ -99,6 +99,8 @@ bool s_target_muted = false;
 bool s_hid_sync_requested = false;
 bool s_hid_next_pending = false;
 bool s_hid_key_pressed = false;
+int16_t s_hid_vol_delta = 0;
+uint8_t s_hid_mute_toggles = 0;
 uint8_t s_hid_mute_attempts = 0;
 uint8_t s_hid_stall_steps = 0;
 uint8_t s_hid_next_retries = 0;
@@ -122,28 +124,34 @@ void hidSyncTimerCb(void* /*arg*/) {
       bool keep_running = false;
       taskENTER_CRITICAL(&s_hid_mux);
       s_hid_key_pressed = false;
-      s_hid_sync_until_us = now + 250000;
+      if (s_hid_sync_requested || s_hid_vol_delta != 0) {
+        s_hid_sync_until_us = now + 200000;
+      }
       keep_running = s_up.load(std::memory_order_relaxed) &&
-                     (s_hid_next_pending || (s_hid_sync_requested && s_hid_steps_budget > 0));
+                     (s_hid_next_pending || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 ||
+                      (s_hid_sync_requested && s_hid_steps_budget > 0));
       taskEXIT_CRITICAL(&s_hid_mux);
       if (keep_running) {
-        esp_timer_start_once(s_hid_timer, 8000);
+        esp_timer_start_once(s_hid_timer, 16000);
       }
       return;
     }
     bool retry = false;
     taskENTER_CRITICAL(&s_hid_mux);
-    if (s_up.load(std::memory_order_relaxed) && (s_hid_next_pending || s_hid_steps_budget > 0)) {
-      if (s_hid_steps_budget > 0) s_hid_steps_budget--;
+    if (s_up.load(std::memory_order_relaxed) &&
+        (s_hid_next_pending || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 || s_hid_steps_budget > 0)) {
+      if (s_hid_sync_requested && s_hid_steps_budget > 0) s_hid_steps_budget--;
       retry = true;
     } else {
       s_hid_key_pressed = false;
       s_hid_sync_requested = false;
       s_hid_next_pending = false;
+      s_hid_vol_delta = 0;
+      s_hid_mute_toggles = 0;
     }
     taskEXIT_CRITICAL(&s_hid_mux);
     if (retry) {
-      esp_timer_start_once(s_hid_timer, 8000);
+      esp_timer_start_once(s_hid_timer, 16000);
     }
     return;
   }
@@ -152,14 +160,34 @@ void hidSyncTimerCb(void* /*arg*/) {
   uint32_t next_delay_us = 0;
   bool stalled_vol = false;
   bool sending_next = false;
+  bool sending_rel = false;
 
   taskENTER_CRITICAL(&s_hid_mux);
   if (!s_up.load(std::memory_order_relaxed)) {
     s_hid_sync_requested = false;
     s_hid_next_pending = false;
+    s_hid_vol_delta = 0;
+    s_hid_mute_toggles = 0;
   } else if (s_hid_next_pending) {
     usage = kHidUsageNextTrack;
     sending_next = true;
+  } else if (s_hid_mute_toggles > 0) {
+    if (now >= s_hid_mute_cooldown_us) {
+      usage = kHidUsageMute;
+      s_hid_mute_toggles--;
+      s_hid_mute_cooldown_us = now + 150000;
+      sending_rel = true;
+    } else {
+      next_delay_us = 30000;
+    }
+  } else if (s_hid_vol_delta > 0) {
+    usage = kHidUsageVolUp;
+    s_hid_vol_delta--;
+    sending_rel = true;
+  } else if (s_hid_vol_delta < 0) {
+    usage = kHidUsageVolDn;
+    s_hid_vol_delta++;
+    sending_rel = true;
   } else if (!s_hid_sync_requested || s_hid_steps_budget == 0) {
     s_hid_sync_requested = false;
   } else if (s_target_muted) {
@@ -208,13 +236,15 @@ void hidSyncTimerCb(void* /*arg*/) {
       if (sending_next) {
         s_hid_next_pending = false;
         s_hid_next_retries = 0;
-      } else {
+      } else if (!sending_rel) {
         if (s_hid_steps_budget > 0) s_hid_steps_budget--;
         if (stalled_vol) s_hid_stall_steps++;
         s_hid_sync_until_us = esp_timer_get_time() + 250000;
+      } else if (s_hid_vol_delta != 0) {
+        s_hid_sync_until_us = esp_timer_get_time() + 200000;
       }
       taskEXIT_CRITICAL(&s_hid_mux);
-      esp_timer_start_once(s_hid_timer, 8000);
+      esp_timer_start_once(s_hid_timer, 10000);
     } else {
       bool retry = false;
       taskENTER_CRITICAL(&s_hid_mux);
@@ -225,7 +255,7 @@ void hidSyncTimerCb(void* /*arg*/) {
         } else {
           s_hid_next_pending = false;
         }
-      } else {
+      } else if (!sending_rel) {
         if (s_up.load(std::memory_order_relaxed) && s_hid_steps_budget > 0) {
           s_hid_steps_budget--;
           s_hid_stall_steps++;
@@ -300,7 +330,7 @@ void uacMuteCb(uint32_t mute, void* /*ctx*/) {
   s_host_muted = m;
   host_pct = s_host_vol_pct;
   if (m == s_target_muted) s_hid_mute_attempts = 0;
-  suppress = (now < s_hid_sync_until_us);
+  suppress = s_hid_sync_requested || (s_hid_vol_delta != 0) || (now < s_hid_sync_until_us);
   taskEXIT_CRITICAL(&s_hid_mux);
   if (suppress) return;
   const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
@@ -322,7 +352,7 @@ void uacVolumeCb(uint32_t volume, void* /*ctx*/) {
     s_hid_last_host_vol = pct;
   }
   host_muted = s_host_muted;
-  suppress = (now < s_hid_sync_until_us);
+  suppress = s_hid_sync_requested || (s_hid_vol_delta != 0) || (now < s_hid_sync_until_us);
   taskEXIT_CRITICAL(&s_hid_mux);
   if (suppress) return;
   const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
@@ -460,6 +490,7 @@ void pumpTask(void* /*arg*/) {
            (unsigned)kHostRateHz, (unsigned)geelen::SAMPLE_RATE);
   for (;;) {
     if (s_streaming_evt_pending.exchange(false, std::memory_order_acquire)) {
+      ESP_LOGI(TAG, "USB audio streaming started");
       eventPost(EV_USB_STREAMING, nullptr, 0);
     }
 
@@ -600,6 +631,8 @@ void usbAudioSetHostVolumePct(uint8_t pct, bool muted) {
   taskENTER_CRITICAL(&s_hid_mux);
   s_target_vol_pct = pct;
   s_target_muted = muted;
+  s_hid_vol_delta = 0;
+  s_hid_mute_toggles = 0;
   s_hid_mute_attempts = 0;
   s_hid_stall_steps = 0;
   s_hid_last_host_vol = s_host_vol_pct;
@@ -620,6 +653,37 @@ void usbAudioSetHostVolumePct(uint8_t pct, bool muted) {
   taskEXIT_CRITICAL(&s_hid_mux);
 
   if (need_start && !esp_timer_is_active(s_hid_timer)) {
+    esp_timer_start_once(s_hid_timer, 1000);
+  }
+}
+
+void usbAudioStepHidVolume(int clicks) {
+  if (!s_hid_timer || !s_up.load(std::memory_order_relaxed) || clicks == 0) return;
+  const int64_t now = esp_timer_get_time();
+  taskENTER_CRITICAL(&s_hid_mux);
+  s_hid_sync_requested = false;
+  int next = (int)s_hid_vol_delta + clicks;
+  if (next > 50) next = 50;
+  if (next < -50) next = -50;
+  s_hid_vol_delta = (int16_t)next;
+  if (abs(next) > 1) {
+    s_hid_sync_until_us = now + 200000;
+  } else {
+    s_hid_sync_until_us = 0;
+  }
+  taskEXIT_CRITICAL(&s_hid_mux);
+  if (!esp_timer_is_active(s_hid_timer)) {
+    esp_timer_start_once(s_hid_timer, 1000);
+  }
+}
+
+void usbAudioToggleHidMute() {
+  if (!s_hid_timer || !s_up.load(std::memory_order_relaxed)) return;
+  taskENTER_CRITICAL(&s_hid_mux);
+  s_hid_sync_requested = false;
+  if (s_hid_mute_toggles < 4) s_hid_mute_toggles++;
+  taskEXIT_CRITICAL(&s_hid_mux);
+  if (!esp_timer_is_active(s_hid_timer)) {
     esp_timer_start_once(s_hid_timer, 1000);
   }
 }
