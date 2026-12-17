@@ -31,14 +31,14 @@ void airplayStop();
 bool airplayIsRunning();
 void airplaySetEnabled(bool enabled);
 void airplayStopSession();
-void airplaySetRemoteVolumePct(uint8_t pct);
+void airplaySetRemoteVolumePct(uint8_t pct, bool muted = false);
 #else
 inline bool airplayStart(geelen::AudioEngine*, ConfigManager*) { return false; }
 inline void airplayStop() {}
 inline bool airplayIsRunning() { return false; }
 inline void airplaySetEnabled(bool) {}
 inline void airplayStopSession() {}
-inline void airplaySetRemoteVolumePct(uint8_t) {}
+inline void airplaySetRemoteVolumePct(uint8_t, bool = false) {}
 #endif
 
 }  // namespace geelen_idf

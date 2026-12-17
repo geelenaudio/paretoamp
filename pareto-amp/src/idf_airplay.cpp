@@ -61,6 +61,7 @@ std::atomic<bool> s_session_active{false};
 std::atomic<bool> s_ap_connected{false};
 std::atomic<bool> s_ap_playing{false};
 std::atomic<bool> s_ap_vol_inited{false};
+std::atomic<bool> s_pushing_local_vol{false};
 std::atomic<bool> s_abort_pending{false};
 std::atomic<int64_t> s_idle_since_us{0};
 std::atomic<int> s_source_rate{geelen::SAMPLE_RATE};
@@ -131,7 +132,8 @@ static void cb_get_hostname(char* out, size_t len) {
 }
 
 static float pct_to_ap2_db(uint8_t pct, bool muted) {
-  if (muted || pct == 0) return -144.0f;
+  if (muted) return -144.0f;
+  if (pct == 0) return -30.0f;
   return -30.0f + ((float)pct / 100.0f) * 30.0f;
 }
 
@@ -154,8 +156,11 @@ static uint8_t map_ap2_db_to_pct(float volume_db) {
 
 static void cb_set_volume_db(float volume_db) {
   if (!s_engine) return;
-  const bool muted = (volume_db <= -100.0f);
-  const uint8_t pct = map_ap2_db_to_pct(volume_db);
+  if (s_pushing_local_vol.load(std::memory_order_acquire)) return;
+  const bool is_v1 = (pareto_ap2_get_protocol_version() == 1);
+  const bool muted = !is_v1 && (volume_db <= -100.0f);
+  const uint8_t prev_pct = volumeGetProtoPct(VolProto::AirPlay);
+  const uint8_t pct = (muted && prev_pct > 0) ? prev_pct : map_ap2_db_to_pct(volume_db);
   s_ap_vol_inited.store(true, std::memory_order_release);
   const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
   volumeOnProtocolRemote(VolProto::AirPlay, pct, muted, is_active);
@@ -574,9 +579,11 @@ void airplayStopSession() {
   wake_task();
 }
 
-void airplaySetRemoteVolumePct(uint8_t pct) {
+void airplaySetRemoteVolumePct(uint8_t pct, bool muted) {
   if (pct > 100) pct = 100;
-  pareto_ap2_set_volume_db(pct_to_ap2_db(pct, pct == 0));
+  s_pushing_local_vol.store(true, std::memory_order_release);
+  pareto_ap2_set_volume_db(pct_to_ap2_db(pct, muted));
+  s_pushing_local_vol.store(false, std::memory_order_release);
 }
 
 }  // namespace geelen_idf
@@ -1087,6 +1094,8 @@ void airplayStopSession() {
   if (s_raop) raop_abort(s_raop);
   if (s_stage_sem) xSemaphoreGive(s_stage_sem);
 }
+
+void airplaySetRemoteVolumePct(uint8_t, bool) {}
 
 }  // namespace geelen_idf
 

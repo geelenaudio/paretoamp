@@ -102,7 +102,7 @@ void pushToRemote(VolProto p, uint8_t pct, bool muted) {
     }
     spotifySetRemoteVolumePct(eff);
   } else if (p == VolProto::AirPlay) {
-    airplaySetRemoteVolumePct(eff);
+    airplaySetRemoteVolumePct(pct, muted);
   } else if (p == VolProto::Usb) {
     usbAudioSetHostVolumePct(pct, muted);
   }
