@@ -79,7 +79,10 @@ std::atomic<uint32_t> s_sb_drops{0};
 uint32_t s_pos_q16 = 0;
 int16_t s_carry_frame[2] = {0, 0};
 bool s_have_carry = false;
-uint32_t s_step_adj_q16 = (1u << 16);
+int32_t s_drift_ppm = 0;
+// Integral clock-drift trim (ppm, Q8 fractional ppm) so host/I2S crystal offset
+// cannot cause steady-state droop past the 5 ms low-water mark.
+int32_t s_drift_int_q8 = 0;
 
 // HID Consumer Control host volume/mute/media sync (runs off audio/encoder path via esp_timer).
 constexpr uint16_t kHidUsageNone      = 0x0000;
@@ -329,7 +332,8 @@ void uacVolumeCb(uint32_t volume, void* /*ctx*/) {
 void resetResample() {
   s_pos_q16 = 0;
   s_have_carry = false;
-  s_step_adj_q16 = (1u << 16);
+  s_drift_ppm = 0;
+  s_drift_int_q8 = 0;
 }
 
 void drainSb() {
@@ -357,26 +361,45 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
                           ? ((int32_t)fill - (int32_t)kUsbTargetFrames)
                           : 0;
 
+  // PI clock-drift tracker around kUsbTargetFrames (zero added latency).
+  // Integrates weighted by input frames only inside ±250 frames of target so
+  // startup prefill (970..1350) or EQ/CPU bursts never wind up the integrator.
+  if (s_engine->isOutputActive()) {
+    if (err >= -250 && err <= 250) {
+      // Ki ≈ 0.5 ppm / (frame * s) at 48 kHz: delta_q8 = (err * in_frames * 128) / 48000.
+      const int64_t inc_q8 = ((int64_t)err * (int64_t)in_frames * 128LL) / (int64_t)kHostRateHz;
+      s_drift_int_q8 += (int32_t)inc_q8;
+      constexpr int32_t kIntMaxQ8 = 1500 * 256;
+      if (s_drift_int_q8 > kIntMaxQ8) s_drift_int_q8 = kIntMaxQ8;
+      if (s_drift_int_q8 < -kIntMaxQ8) s_drift_int_q8 = -kIntMaxQ8;
+    }
+  } else {
+    s_drift_int_q8 = 0;
+  }
+  const int32_t int_ppm = s_drift_int_q8 / 256;
+
   // Pace USB host clock smoothly via async feedback EP (-2000..+2000 ppm).
-  int32_t fb_ppm = -(err * 1500) / 1024;
+  int32_t fb_ppm = -((err * 2000) / 1024) - int_ppm;
   if (fb_ppm > 2000) fb_ppm = 2000;
   if (fb_ppm < -2000) fb_ppm = -2000;
   uac_device_set_feedback_ppm(fb_ppm);
 
   // Direct 1:1 passthrough when host matches 44.1 kHz and fill is within +-1800 frames (~40ms).
-  // Fall back to gentle software drift correction only if host ignores async feedback.
-  if (kHostRateHz == (uint32_t)geelen::SAMPLE_RATE && err >= -1800 && err <= 1800 && !s_have_carry) {
+  // Fall back to software drift correction if host ignores async feedback or rate differs.
+  if (kHostRateHz == (uint32_t)geelen::SAMPLE_RATE && err >= -1800 && err <= 1800 &&
+      !s_have_carry && int_ppm == 0) {
     s_pos_q16 = 0;
-    s_step_adj_q16 = (1u << 16);
+    s_drift_ppm = 0;
     s_engine->feedPCMIfEpoch(data, in_frames * 4, epoch);
     return;
   }
 
-  // Keep software drift slope gentle (±2000 ppm) so pitch remains imperceptible while fb_ppm tracks clock.
-  int32_t ppm = (err * 2000) / 8192;
+  // Software PI drift compensation (±2000 ppm max = ±3.5 cents, imperceptible)
+  // backs up async feedback so host/I2S drift cannot drain past low_water=5 ms.
+  int32_t ppm = (s_engine->isOutputActive() ? (err * 6 + int_ppm) : 0);
   if (ppm > 2000) ppm = 2000;
   if (ppm < -2000) ppm = -2000;
-  s_step_adj_q16 = (uint32_t)((1 << 16) + (int32_t)((int64_t)ppm * (1 << 16) / 1000000LL));
+  s_drift_ppm = ppm;
 
   size_t w_frames = 0;
   size_t consumed = 0;
@@ -399,9 +422,8 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
       return;
     }
 
-    const uint32_t base_step =
-        (uint32_t)(((uint64_t)kHostRateHz << 16) / (uint64_t)geelen::SAMPLE_RATE);
-    const uint32_t step = (uint32_t)(((uint64_t)base_step * (uint64_t)s_step_adj_q16) >> 16);
+    const uint32_t step = (uint32_t)((((uint64_t)kHostRateHz << 16) * (uint64_t)(1000000LL + s_drift_ppm)) /
+                                     ((uint64_t)geelen::SAMPLE_RATE * 1000000ULL));
     const uint32_t end_q16 = (uint32_t)((w_frames - 1) << 16);
 
     size_t out_frames = 0;

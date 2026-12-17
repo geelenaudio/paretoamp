@@ -300,7 +300,7 @@ void encoderBegin(ConfigManager* cfg) {
   }
 
   BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-      &encoder_task, "encoder", 3072, nullptr, 4, &s_task, 0,
+      &encoder_task, "encoder", 4096, nullptr, 4, &s_task, 0,
       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "task create failed");
