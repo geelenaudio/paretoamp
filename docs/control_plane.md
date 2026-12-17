@@ -51,6 +51,7 @@ typedef enum {
   EV_DLNA_PLAY_REQUESTED,
   EV_STATE_DIFF, EV_WIFI_PROBE_START, EV_WIFI_PROBE_RESULT,
   EV_USB_MOUNTED, EV_USB_STREAMING, EV_USB_STOPPED,
+  EV_ARB_GRACE_EXPIRED, EV_SPOTIFY_IDLE_TIMEOUT, EV_MDNS_ANNOUNCE,
   EV_COUNT_,
 } geelen_event_id_t;
 ```
@@ -81,7 +82,8 @@ RUN_TEST(test_event_payload_sizes);
 
 1. Lazily creates the dedicated event loop (no-op if already up).
 2. Registers a trace handler on `ESP_EVENT_ANY_ID` that timestamps and
-   logs every event.
+   logs every event (skipping `EV_MDNS_ANNOUNCE` so the 90 s periodic mDNS
+   service refresh never spams logs or masks the stall watchdog).
 3. Registers typed handlers for the cross-module events the platform
    currently cares about (Wi-Fi up/down/fallback, A2DP
    connected/pairing).
@@ -268,9 +270,11 @@ httpd was the dominant cause of "the web UI is sluggish". The stream:
   byte-for-byte identical to a `GET /api/state` response.
 
 `web/api.js` exposes `subscribeState(cb)`; the affected pages
-(overview, mode, audio, dsp, test, wifi) flipped from `getState()` polls
+(overview, mode, audio, dsp, test, wifi, logs) flipped from `getState()` polls
 to `subscribeState()` subscriptions. The EventSource is process-wide and
 survives route changes: `close()` is deferred ~2 s after the last
 callback is removed so App's `setPage(null)` gap does not FIN the
 firmware socket on every nav click. `/api/logs/stream` stays
-page-scoped on purpose.
+page-scoped on purpose (`idf_logs.cpp` gates normal UART0 forwarding via
+`uart_logs` so green TX LED spam can be muted while preserving both SSE
+logs and `encoder: Hold override` UART TX blinks).

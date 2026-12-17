@@ -37,17 +37,25 @@ On **ESP32-S3-N16R8**, the default fresh-flash workflow is **USB + Auto-Switch**
 
 | Mode | Who plays | When to use |
 |---|---|---|
-| **USB audio** *(fresh-flash default)* | PC over USB Audio Class 2.0 (`48 kHz` → `44.1 kHz`, `~22–26 ms`) | Low-latency desktop/PC soundcard; with **USB Auto-Switch** on, Snapcast/AirPlay 1/Spotify/DLNA preempt USB and return automatically |
-| **Snapcast (`Network`)** | A Snapserver on your LAN (`:1704`) | Multi-room sync; with **Auto-Switch** on, AirPlay 1, Spotify Connect, and DLNA hijack in-place with 4 s grace return |
-| **AirPlay 1** | Apple AirPlay / `raop` (`_raop._tcp:5000`) | Standalone RAOP receiver |
+| **USB audio** *(fresh-flash default)* | PC over USB Audio Class 2.0 (`48 kHz` → `44.1 kHz`, `~22–26 ms`) | Low-latency desktop/PC soundcard; with **USB Auto-Switch** on, Snapcast/AirPlay 2/Spotify/DLNA preempt USB and return automatically |
+| **Snapcast (`Network`)** | A Snapserver on your LAN (`:1704`) | Multi-room sync; with **Auto-Switch** on, AirPlay 2, Spotify Connect, and DLNA hijack in-place with configurable `MuteWait` & stop-track return |
+| **AirPlay 2 / 1** | Apple AirPlay 2 & RAOP (`_airplay._tcp` / `_raop._tcp:7000`) | Standalone AirPlay receiver |
 | **Spotify Connect** | Spotify app (`_spotify-connect._tcp` / `cspot`) | Standalone Spotify Connect speaker |
 | **DLNA** | Any UPnP controller (`SSDP:1900`) | Standalone DLNA renderer |
 | **Test tone** | On-device generator | Diagnostic / speaker check (sine / square / pink / log sweep) |
 
 - Switching `AudioSource` in Web UI **Mode** persists NVS and **reboots** (`~4.5 s` onto Wi-Fi).
 - Toggling **Auto-Switch** in **Network** mode applies live without rebooting; toggling **USB Auto-Switch** in **USB** mode reboots cleanly to adjust DMA latency (`4×128` vs `16×512`) and start/stop background network receivers.
-- **EC11 Rotary Encoder:** rotate adjusts master volume (`±3%` per step); short press toggles mute.
-- **Logs Page (`[Audio] 1s log` & Board LEDs):** periodic 1-second `[Audio] buf=... dma_wait=...` console/SSE stats are **off by default** and can be toggled live in the **Logs** toolbar (`POST /api/audio-stats-log`). On ESP32-S3-N16R8, **Red** = status/power LED, **Green** = UART heartbeat LED (blinks every 1 s when `[Audio] 1s log` is ON; turns off when OFF), and **Blue** = flashing LED (`HAL_HAS_WS2812=0`).
+- **EC11 Rotary Encoder ([encoder_steering.md](encoder_steering.md)):**
+  - Rotate steers Active App (`Software` mode, default `±3%` network / `±2%` USB) or Master (`Hardware` mode, default `±3%`); every target's step size is configurable in **Audio** (`1%–50%` Master/protocols, even `2%–20%` USB Host).
+  - Short click toggles mute (triggers **Encoder mute to disconnect**, `1 s – 20 m`, default `4 s`).
+  - Double click (`< 400 ms` default, `100–2000 ms` configurable) skips to the next track on Spotify or USB Audio.
+  - Hold (`>= 401 ms` default, `150–3000 ms` configurable) temporarily steers the opposite target (`Software <-> Hardware Master`) while blinking the onboard Green TX LED (`U0TXD`).
+- **Logs Page (`[Audio] 1s log`, `Serial TX logs (green LED)` & Board LEDs):**
+  - `[Audio] 1s log` (`POST /api/audio-stats-log`, default `OFF`) toggles 1 Hz `[Audio]` buffer/DMA diagnostics.
+  - **`Serial TX logs (green LED)`** (`POST /api/uart-logs`, default `ON`) turns normal UART0 serial TX logging off to stop `cspot`/Snapclient/knob logs from flashing the onboard green TX LED while keeping Web UI SSE logs and the `encoder: Hold override` green TX indicator active at all times.
+  - Onboard **WS2812B RGB LED (`GPIO 48`)** is configurable on **Overview → Status LED** (`Off`, `Solid`, `Protocol Mapped`, `Rainbow Cycle`; `Static` / `Breathing`).
+- **Bilingual Web UI:** Switch live between **English** and **Polish** via the flag toggle in the top header.
 
 See [audio_modes.md](audio_modes.md) for the full breakdown.
 

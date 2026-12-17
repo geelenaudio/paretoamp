@@ -1,0 +1,104 @@
+# EC11 Rotary Encoder & Volume Steering (`feat/encoder`)
+
+This document describes how the **EC11** quadrature rotary encoder (`pareto-amp/src/idf_encoder.cpp`), the **Volume Coordinator** (`pareto-amp/src/idf_volume.cpp`), the **Audio Arbitrator** (`pareto-amp/src/idf_audio_arbitrator.cpp`), and the Web UI **Audio** controls (`pareto-amp/web/pages/audio.js`) steer **Master**, **protocol soft volumes**, **mute**, **track skip**, and **UART Hold-override indication** on ESP32-S3-N16R8.
+
+---
+
+## 1. Hardware & Task Architecture
+
+- **Verified Pinout (`pareto-amp/src/hal/boards/amped_s3.h`, `HAL_HAS_ENCODER 1`):**
+  - `HAL_PIN_ENC_A` = `GPIO_NUM_12` (`GPIO_PULLUP_ENABLE`)
+  - `HAL_PIN_ENC_B` = `GPIO_NUM_13` (`GPIO_PULLUP_ENABLE`)
+  - `HAL_PIN_ENC_SW` = `GPIO_NUM_14` (`GPIO_PULLUP_ENABLE`, active low)
+  - Power KY-040 / EC11 pull-up breakouts from **`3.3V`** (never `5V`).
+- **Task & Sampling (`encoderBegin` in `idf_encoder.cpp`):**
+  - Dedicated `"encoder"` FreeRTOS task pinned to **Core 0**, priority `4`, **`3072` B** stack allocated strictly in internal DRAM (`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`).
+  - Woken every `2 ms` (`kPollUs = 2000`) by a periodic `esp_timer` (`"enc_poll"`) rather than `vTaskDelay`, avoiding `CONFIG_FREERTOS_HZ = 100` tick-0 WDT stalls.
+  - Decodes full 4-edge-per-detent Gray-code transitions via `kQuadTable[16]` (`detents` increments once per `±4` quadrature edges).
+  - Writes NVS/volume commits after `kPersistUs = 250 ms` of idle debounce so fast turns never stall audio or flash-wear NVS.
+
+---
+
+## 2. Independent Master × Active App Gain (`Software` vs `Hardware` Mode)
+
+Output gain is computed independently from the **Master ceiling** and the **active protocol's software volume**:
+
+$$\text{Effective Output} = \text{Master} \times \text{Active App}$$
+
+Switching protocols or changing **Volume Mode** (`VolumeMode::Software` vs `VolumeMode::Hardware`) **never cross-copies** Master volume into protocol volume or vice versa. Each protocol keeps its own live soft volume (`s_proto_vol[]`) and mute state (`s_proto_muted[]`), initialized on session start from **Initial level** (`Inherit Master` or fixed `0–100%`).
+
+| Volume Mode | Normal Knob Target | Hold Override Target (`>= enc_hold_ms`) |
+| --- | --- | --- |
+| **Software (`Active App`)** *(default)* | Steers active protocol soft volume (`Snapclient`, `AirPlay`, `Spotify`, `DLNA`, `USB`) and syncs back to remote/host | Temporarily steers **Hardware Master** output ceiling without overwriting active app softvol |
+| **Hardware (`Master`)** | Steers **Master** output ceiling while leaving active app softvol independent | Temporarily steers **Active App** soft volume (`Snapclient`, `AirPlay`, `Spotify`, `DLNA`, `USB`) |
+
+---
+
+## 3. Button Gestures & Timers
+
+```text
+Press & hold >= enc_hold_ms (default 401 ms, range 150–3000 ms)
+  └──► Enters symmetric Hold override (Software <-> Hardware Master)
+       • Loads live target level & logs "encoder: Hold override [...]" every 250 ms
+       • Blinks onboard Green TX LED (U0TXD) while held — kept active even when
+         "Serial TX logs (green LED)" is switched OFF on the Logs page
+       • On release: commits any hold edits and restores normal target cleanly
+
+Short click (< enc_hold_ms)
+  ├──► First release: toggles mute on current target (Master or active protocol)
+  └──► Second release within < enc_double_click_ms (default 400 ms, range 100–2000 ms)
+         ├──► Spotify active  ──► spotifyNextTrack() (`CSPOT_NEXT`)
+         └──► USB Audio active ──► usbAudioNextTrack() (HID Consumer `0x00B5` Scan Next Track)
+```
+
+*(Note: on Classic Bluetooth builds with `CONFIG_BT_ENABLED=1`, long press instead opens the A2DP pairing window; S3 builds have `CONFIG_BT_ENABLED=0` and use symmetric Hold override.)*
+
+### UI-Configurable Timers (`Audio → Encoder & Master Volume Behavior`)
+
+| Setting | Range | Default | NVS Key | Effect |
+| --- | --- | --- | --- | --- |
+| **Double-click track skip window** | `100–2000 ms` (`step 10` + manual input) | `400 ms` | `enc_dbl_ms` | Second short click within `< ms` triggers next track (`Spotify` / `USB`) |
+| **Hold threshold for opposite target** | `150–3000 ms` (`step 10` + manual input) | `401 ms` | `enc_hold_ms` | Holding `>= ms` switches between `Active App` and `Hardware Master` |
+
+---
+
+## 4. Per-Target Knob Rotation Step Sizes
+
+Each target stores its own rotation increment (`%` per mechanical detent) in NVS and can be configured live via preset pills, slider, or custom numeric input under **Audio**:
+
+| Target | Web UI Location | Allowed Values / Presets | Default | NVS Key |
+| --- | --- | --- | --- | --- |
+| **Master** | **Master Volume → Knob step** | `1% / 2% / 3% / 5% / 10% / 20%` + `Custom` (`1–50%`) | `3%` | `enc_step_mst` |
+| **Snapclient** | **Protocol Volumes → Snapclient → Knob step** | `1% / 2% / 3% / 5% / 10% / 20%` + `Custom` (`1–50%`) | `3%` | `enc_step_snp` |
+| **AirPlay** | **Protocol Volumes → AirPlay → Knob step** | `1% / 2% / 3% / 5% / 10% / 20%` + `Custom` (`1–50%`) | `3%` | `enc_step_ap` |
+| **Spotify Connect** | **Protocol Volumes → Spotify Connect → Knob step** | `1% / 2% / 3% / 5% / 10% / 20%` + `Custom` (`1–50%`) | `3%` | `enc_step_spt` |
+| **DLNA** | **Protocol Volumes → DLNA → Knob step** | `1% / 2% / 3% / 5% / 10% / 20%` + `Custom` (`1–50%`) | `3%` | `enc_step_dln` |
+| **USB Host** | **Protocol Volumes → USB Host → USB knob step** | Even `2% / 4% / 6% / 8% / 10% / 12% / 14% / 16% / 18% / 20%` | `2%` | `enc_step_usb` |
+
+### Why USB Host Uses Even Steps (`2%–20%`)
+Windows UAC2 HID Consumer Control (`Volume Up` / `Volume Down`) moves host volume in fixed **`2%`** increments on even boundaries (`0, 2, 4, …, 100`). When `!hw_target && active_proto == VolProto::Usb`, `idf_encoder.cpp` aligns `live_pct` onto an even boundary before adding `detents * getEncStepUsb()`, and `usbAudioSetHostVolumePct()` (`idf_usb_audio.cpp`) pulses HID reports via `s_hid_timer` (`8 ms` cadence, `s_hid_steps_budget = 64`) so steps up to `20%` stay locked 1:1 with Windows without UAC feedback jitter. Steering **Master** during USB playback (in Hardware mode or Hold override) bypasses Windows HID and uses **Master Knob step (`1–50%`)**.
+
+---
+
+## 5. Decoupled Mute vs. Stop-Track Auto-Switch
+
+Under **Audio**:
+
+- **`Encoder mute to disconnect` (`arb_mute_ms`, `1 s – 20 m`, default `4000 ms`):**
+  - Multi-tier slider (`0.5 s` steps to `20 s`, `1 s` to `2 m`, `10 s` to `5 m`, `30 s` to `10 m`, `1 m` to `20 m`) plus manual seconds input (`1–1200 s`).
+  - Applies **only** to explicit mute (`encoder` click, Web UI mute, or protocol remote mute — including Spotify app dropping volume to `0%`, detected via `s_spot_local_zero_until_us` guard, or Snapserver `muted: true`).
+  - Lowering software volume to `0%` (unmuted) keeps the protocol connected; unmuting during `MuteWait` (even remotely from Snapserver) cancels `MuteWait`, restores live volume and protocol LED color, and resets silence timers.
+- **`Stop track to disconnect` (per protocol, decoupled from `MuteWait`):**
+  - **Snapclient** (`snap_idle_s`): `Off` or `1 s – 10 m` (default `1 s`, stepped `1–60 s` + `30 s` to `10 m`).
+  - **Spotify Connect** (`spotify_idle_s`): `Off` or `1 s – 10 m` (default `1 s`).
+  - **AirPlay** (`airplay_idle_s`): `Off` or `30 s – 60 m` (default `Off`).
+  - **DLNA:** idle timeout removed (DLNA streams audio continuously until stopped by controller or explicit mute).
+
+---
+
+## 6. Protocol Sync Notes & API Surface
+
+- **Snapclient (`"snap-vol"` task, `6144 B` internal DRAM):** Debounces (`90 ms`) `Client.SetVolume` TCP JSON-RPC (`stream_port + 1`, HTTP `POST :1780/jsonrpc` fallback) with a `500 ms` `ServerSettings` echo guard.
+- **API Endpoints (`pareto-amp/src/idf_api.cpp`):**
+  - `GET /api/state` (and `/api/state/stream` SSE): `volume.{ l, r, muted, mode, active_protocol, enc_double_click_ms, enc_hold_ms, enc_step_master, protocols.<name>.{ v, muted, init, enc_step, idle_disconnect_s } }` and root `arb_grace_ms`.
+  - `POST /api/volume/settings`: accepts any subset of `{ mode, initial, arb_grace_ms, snap_idle_s, airplay_idle_s, spotify_idle_s, enc_double_click_ms, enc_hold_ms, enc_step_master, enc_step }`.

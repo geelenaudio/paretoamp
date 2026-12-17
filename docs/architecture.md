@@ -33,11 +33,11 @@ flowchart LR
     AUDIO["audio_task (prio 20)<br/>SPSC ring -> 10-band O2 PEQ -> I2S"]
     PUMP["usb_pump (prio 12)<br/>48->44.1 kHz Q16.16 -> feedPCM"]
     HTTP["esp_http_server (httpd, prio 10)<br/>SPA + REST + /spotify_info + DLNA SOAP"]
-    ARB["AudioArbitrator<br/>(Usb / Snapclient / AirPlay1 / Spotify / DLNA / 8s Grace)"]
+    ARB["AudioArbitrator<br/>(Usb / Snapclient / AirPlay2 / Spotify / DLNA / MuteWait)"]
     SUP["supervisor (prio 8)<br/>geelen_event loop + O(1) cpu-sampler"]
     STATE["state-bc (prio 6)<br/>SSE /api/state/stream"]
-    SNAP["snap (prio 5)<br/>Snapcast TCP (:1704) -> feedPCM"]
-    AP1["airplay (prio 5)<br/>RAOP/ALAC (:5000) -> feedPCM"]
+    SNAP["snap (prio 5)<br/>Snapcast TCP (:1704 + 10s kTime) -> feedPCM"]
+    AP1["airplay (prio 5)<br/>AirPlay 2 / RAOP (:7000) -> feedPCM"]
     MP3["dlna-mp3 (prio 5)<br/>Helix MP3 -> feedPCM"]
     VOICE["voice (prio 3)<br/>PSRAM PCM -> feedPCM"]
     TT["test-tone (prio 4)"]
@@ -99,7 +99,7 @@ static void audio_task(void*) {
 
 - **Snapclient / default (`AUDIO_PREFILL_MS = 750`, `AUDIO_LOW_WATER_MS = 150`):** `16 × 512` frame I2S DMA (`~185.8 ms`) absorbs network jitter cleanly.
 - **USB mode (`AudioSource::Usb`, `~22–26 ms` total latency):** `init_i2s()` selects `4 × 128 = 512` frames (`~11.6 ms` DMA queue), and `AudioEngine` uses `kUsbPrefillMs = 22`, `kUsbLowWaterMs = 5`, steady-state `kUsbTargetFrames = 440` (`~10 ms` ring, `192 B` `StreamBuffer` trigger, `CONFIG_UAC_SPK_INTERVAL_MS=6`), and `AudioEngine::setDmaLatencyMs()` so AirPlay playtime sync remains accurate under USB + Auto-Switch preemption.
-- **AirPlay 1 & Spotify (`AudioArbitrator` live tuning):** `kAirplayPrefillMs = 240` / `kAirplayLowWaterMs = 40` and `kSpotifyPrefillMs = 300` / `kSpotifyLowWaterMs = 60`, with `AudioArbitrator` managing in-place handoffs and returning to Snapclient or USB via a **4-second grace timer** (`EV_ARB_GRACE_EXPIRED`).
+- **AirPlay 2/1 & Spotify (`AudioArbitrator` live tuning):** `kAirplayPrefillMs = 240` / `kAirplayLowWaterMs = 40` and `kSpotifyPrefillMs = 300` / `kSpotifyLowWaterMs = 60`, with `AudioArbitrator` managing epoch-guarded `flush()` handoffs (`MuteWait` `1 s – 20 m` default `4 s`, plus per-protocol `Stop track to disconnect` timers). See [encoder_steering.md](encoder_steering.md) for volume/knob steering.
 
 `feedPCM` serializes multiple producers (`usb_pump`, `Snapclient`, `airplay`, `cspot`, `dlna-mp3`, `voice`) against each other with `producer_mutex_`, while `audio_task` reads atomics `ring_head_` / `ring_tail_` lock-free (SPSC). EQ + limiter + volume run inside `process()` on the consumer side.
 

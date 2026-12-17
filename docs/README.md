@@ -13,9 +13,9 @@ are diving into the code, start with **Architecture**.
 ### Operations
 
 - [Using the firmware](using-firmware.md) — [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8) prebuilt factory binaries (`firmware/`), `esptool` `0x0` flashing, first-boot USB default & hotspot.
-- [Operating guide](operating_guide.md) — first-time setup, USB + Auto-Switch, Snapcast, AirPlay 1, Spotify Connect, DLNA, EC11 encoder, troubleshooting.
-- [User guide](user-guide.md) — quick user reference (USB audio, AirPlay 1, Spotify Connect, Snapcast, Identity/mDNS, Web UI, EQ presets).
-- [Changelog](changes.md) — consolidated implementation & release notes (`v0.2.0` → `v0.2.3-s3-usb-onboarding`).
+- [Operating guide](operating_guide.md) — first-time setup, USB + Auto-Switch, Snapcast, AirPlay 1/2, Spotify Connect, DLNA, EC11 encoder, Logs/TX LED controls, troubleshooting.
+- [User guide](user-guide.md) — quick user reference (USB audio, AirPlay 1/2, Spotify Connect, Snapcast, Identity/mDNS, bilingual EN/PL Web UI, EQ presets).
+- [Changelog](changes.md) — consolidated implementation & release notes (`v0.2.0` → `v0.2.7`).
 - [Manual test matrix](manual-test-matrix.md) — checklist for verifying a
   build before flashing.
 
@@ -26,7 +26,8 @@ are diving into the code, start with **Architecture**.
   watchdog, Mode Manager FSM, Wi-Fi reconnect ladder, BT coex
   preference, push-based SPA state. Diagrams included.
 - [Audio modes](audio_modes.md) — the `AudioSource` modes
-  (`Usb` default on S3, `Network`/Snapcast, `AirPlay`, `Spotify`, `Dlna`, `Bluetooth`, `TestTone`) and `AudioArbitrator` in-place handoffs.
+  (`Usb` default on S3, `Network`/Snapcast, `AirPlay`, `Spotify`, `Dlna`, `Bluetooth`, `TestTone`) and `AudioArbitrator` in-place handoffs, `MuteWait`, and stop-track timers.
+- [Encoder steering](encoder_steering.md) — EC11 rotary encoder hardware, `Software`/`Hardware` modes, symmetric Hold override (`GPIO 43` TX blink), double-click skip (`Spotify` / `USB HID`), per-target knob steps, and decoupled `MuteWait` vs stop-track timers.
 - [Voice prompts](voice_prompts.md) — every clip in the PSRAM cache, when
   each fires, FIFO ordering guarantees.
 - [Wi-Fi onboarding](wifi_onboarding.md) — validate-then-commit, AP

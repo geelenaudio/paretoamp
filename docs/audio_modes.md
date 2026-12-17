@@ -11,9 +11,9 @@ cleanly (see "Why mode changes reboot" below).
 
 | Mode | Enum | API string | Producer / behaviour | Auto-Switch? |
 |---|---|---|---|---|
-| USB *(S3 default)* | `AudioSource::Usb` | `usb` | `usb_pump` (`TinyUSB` UAC2 `48 kHz` → `44.1 kHz`, `~22–26 ms`) | Optional (`usb_auto_sw`): Snap/AP1/Spotify/DLNA preempt USB |
-| Snapcast | `AudioSource::Network` | `snapclient` | `Snapclient::tick` (TCP WireChunk → `feedPCM`, `750/150 ms`) | Yes (`auto_sw`): AP1/Spotify/DLNA preempt with 4 s grace |
-| AirPlay 1 | `AudioSource::AirPlay` | `airplay` | `airplay` task (RAOP/ALAC `:5000`, `240/40 ms`) | Standalone (or via Auto-Switch) |
+| USB *(S3 default)* | `AudioSource::Usb` | `usb` | `usb_pump` (Core 1 `prio 12`, `TinyUSB` UAC2 `48 kHz` → `44.1 kHz`, `~22–26 ms`) | Optional (`usb_auto_sw`): Snap/AP2/Spotify/DLNA preempt USB |
+| Snapcast | `AudioSource::Network` | `snapclient` | `Snapclient::tick` (TCP WireChunk → `feedPCM`, `750/150 ms`, `10 s` `kTime` heartbeat) | Yes (`auto_sw`): AP2/Spotify/DLNA preempt with `MuteWait` / idle release |
+| AirPlay 2 / 1 | `AudioSource::AirPlay` | `airplay` | `airplay` task (AirPlay 2 + RAOP `:7000`, `240/40 ms`) | Standalone (or via Auto-Switch) |
 | Spotify Connect | `AudioSource::Spotify` | `spotify` | `cspot` (`_spotify-connect._tcp`, `/spotify_info`, `300/60 ms`) | Standalone (or via Auto-Switch) |
 | DLNA only | `AudioSource::Dlna` | `dlna` | `mp3::Streamer` (`SSDP:1900`, HTTP MP3 → `feedPCM`) | Standalone (or via Auto-Switch) |
 | Bluetooth | `AudioSource::Bluetooth` | `bluetooth` | `a2dp_pump` prio 12 (WROVER only; disabled on S3 `supports_bt: false`) | WROVER standalone |
@@ -101,12 +101,18 @@ bool parseAudioSource(const char* s, AudioSource* out) {
   }
 ```
 
-- The snap task is created inside `app_main` and never exits. It re-reads
+- The `"snap"` task is created inside `app_main` and never exits. It re-reads
   host/port from NVS on every reconnect, so editing the host in the Web UI
-  takes effect within ~1 s without a reboot.
-- The data callback inside `tick()` gates on `voiceFeedbackActive()`,
-  which means WireChunks during the boot mode clip get dropped on the
-  floor (rather than overwriting the prompt's PCM).
+  takes effect immediately without a reboot.
+- Keepalive & liveness: `Snapclient::connect()` configures fast TCP keepalives
+  (`TCP_KEEPIDLE=10 s`, `TCP_KEEPINTVL=5 s`, `TCP_KEEPCNT=3`), `Snapclient::tick()`
+  sends a 34-byte `SNAPCAST_MSG_TIME` (`kTime`) heartbeat every `10 s` on `:1704`,
+  and `"snap"` triggers a silent `60 s` HTTP `Client.GetStatus` check
+  (`snapclientRequestPresenceVerify()` -> `"snap-vol"` `6144 B` stack) so a
+  restarted Snapserver or dropped client entry automatically triggers a fresh
+  `:1704` `Hello` reconnect.
+- The data callback inside `tick()` enforces 4-byte stereo alignment (`feedStereoAligned`)
+  and gates on `voiceFeedbackActive()`.
 
 ### DLNA
 
@@ -151,7 +157,7 @@ mode clip:
 
 `HAL_HAS_USB_AUDIO` is `1` on Amped-S3 and Louder-S3 (native USB PHY on GPIO 19/20), and `AudioSource::Usb` is the fresh-flash default on S3 (`supports_usb: true`, `usb_auto_switch: true`).
 
-USB enumerates as a **UAC2 stereo speaker** (playback only, microphone disabled `CONFIG_UAC_MIC_CHANNEL_NUM=0`, `48 kHz` 16-bit stereo by default with `.bcdDevice = 0x0102` and custom **Friendly name** + MAC serial string descriptors). `init_i2s()` selects `4 × 128` DMA (`~11.6 ms`) and `AudioEngine` keeps prefill at `22/5 ms` (`kUsbTargetFrames = 440`, `CONFIG_UAC_SPK_INTERVAL_MS=6`, `~22–26 ms` total). When **USB Auto-Switch** (`usb_auto_sw`) is ON, `AudioArbitrator` keeps `Snapclient` connected and `AirPlay 1`, `Spotify Connect`, and `DLNA` armed, muting/preempting USB on demand with a 4 s grace return. Flashing via the native USB port in USB mode uses ROM download (hold BOOT + RESET), while the CH343 UART bridge (`GPIO 43/44`) remains available for logs and uploads.
+USB enumerates as a **UAC2 + HID Consumer Control speaker** (`CONFIG_UAC_MIC_CHANNEL_NUM=0`, `48 kHz` 16-bit stereo by default with `.bcdDevice = 0x0103`, linear Windows taper `bRes = 32`, and custom **Friendly name** + MAC serial string descriptors). `init_i2s()` selects `4 × 128` DMA (`~11.6 ms`) and `AudioEngine` keeps prefill at `22/5 ms` (`kUsbTargetFrames = 440`, `CONFIG_UAC_SPK_INTERVAL_MS=6`, `~22–26 ms` total) with `usb_pump` pinned to Core 1 (`prio 12`). When **USB Auto-Switch** (`usb_auto_sw`) is ON, `AudioArbitrator` keeps enabled protocols (`Snapclient`, `AirPlay`, `Spotify Connect`, `DLNA`) armed in-place, decoupling **Encoder mute to disconnect** (`MuteWait`, `1 s – 20 m`, default `4 s`) from per-protocol **Stop track to disconnect** (`Snapclient` `1 s – 10 m`, `Spotify` `1 s – 10 m`, `AirPlay` `30 s – 60 m`, none for DLNA). See [encoder_steering.md](encoder_steering.md).
 
 ### Test tone
 

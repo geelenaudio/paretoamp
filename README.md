@@ -1,4 +1,4 @@
-# Pareto Amp — ESP32-S3-N16R8 (Low-Latency USB Audio, AirPlay 1, Spotify Connect, DLNA & Auto-Switch)
+# Pareto Amp — ESP32-S3-N16R8 (Low-Latency USB Audio, AirPlay 2 / 1, Spotify Connect, DLNA & Auto-Switch)
 
 **Licence:** GPL-3.0-or-later — [COPYING](COPYING), [docs/licensing.md](docs/licensing.md).
 
@@ -11,11 +11,10 @@ Built on [geelenaudio/paretoamp](https://github.com/geelenaudio/paretoamp), tail
 > **Newest release (`v0.2.7`, `feat/encoder`):** **`v0.2.7 — ESP32-S3-N16R8 (S3N16R8)`** ([`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin)) — integrates **AirPlay 2** alongside RAOP (`AirMusic`), Auto-Switch mixer protocol flags, deterministic hostname-based USB identity, **`Software` / `Hardware` Volume Mode** with UI-configurable EC11 `>= 401 ms` hold override & `< 400 ms` double-click track skip, decoupled `Encoder mute to disconnect` (`1 s – 20 m`) and per-protocol `Stop track to disconnect`, **bidirectional Snapclient → Snapserver `Client.SetVolume` sync**, **onboard WS2812 RGB Status LED (`GPIO 48`) with LED steering**, **linear USB + HID Consumer Control Windows sync**, and a **bilingual EN/PL Web UI**.
 
 - **Low-Latency (`~22–26 ms`) `48 kHz` UAC2 USB Soundcard *(Fresh-Flash Default)*:** Stereo speaker-only TinyUSB UAC2 + HID Consumer Control composite gadget on native USB OTG (`GPIO 19/20`, `.bcdDevice = 0x0103`, deterministic Friendly Name / hostname serial USB descriptors) with `48 kHz → 44.1 kHz` Q16.16 resampling, async feedback (`kUsbTargetFrames = 440`, `CONFIG_UAC_SPK_INTERVAL_MS=6`, `192 B` `StreamBuffer` trigger), `4 × 128` I2S DMA (`~11.6 ms`), `22/5 ms` prefill/low-water, linear Windows dB-to-% mapping (`bRes = 32`), and two-way HID volume/mute sync.
-- **UI-Switchable `[Audio] 1s log` & Onboard LEDs:** Periodic `[Audio] buf=... dma_wait=...` UART/SSE heartbeat is **off by default** to avoid UART0 lock contention and turn off the board's 1 Hz **green heartbeat** LED (`Red` = status/power, `Green` = UART heartbeat, `Blue` = flashing); toggle live on the Web UI **Logs** page (`POST /api/audio-stats-log`, NVS-persisted). Onboard **WS2812B RGB Status LED** (`HAL_HAS_WS2812=1`, **`GPIO 48`**) is enabled and controllable from **Overview → Status LED** (`POST /api/led`).
-- **Spotify Connect (`cspot`, iOS / Windows / Android) & AirPlay 1 (RAOP):** Ported from [sle118/squeezelite-esp32](https://github.com/sle118/squeezelite-esp32) (`_raop._tcp:5000` and `_spotify-connect._tcp` via `/spotify_info`), updated with `librespot`-compatible Zeroconf `getInfo` (`clientID`, `scope`, `2.9.0`, `resolverVersion: "1"`, `Speaker`, `supported_capabilities`), `login5` auth backoff & `APWelcome` credential sync, `Spirc` stale-`Notify` handover & `Load` ordering fixes, and mutex-guarded Mercury callbacks — running alongside **DLNA/UPnP** (`SSDP:1900`) and **Snapcast** (`:1704`).
-- **Dual-Mode In-Place `AudioArbitrator` (`USB + Auto-Switch` or `Snapcast + Auto-Switch`):** Preempts smoothly without rebooting and returns after a **4-second grace timer** (or ~3 s Snapclient silence in USB mode).
-- **One-Step Wi-Fi Onboarding & Captive Portal (`Geelen-Audio`):** Pre-validates credentials without dropping the AP, configures **Hostname**, **Slave friendly name to hostname**, **Friendly name**, **Snapserver**, and **USB Auto-Switch** before reboot, supports Windows (`DHCP Option 114`, `msftconnecttest.com/redirect` → `302 /setup`, `AAAA`/`HTTPS` DNS NODATA), and redirects after `8 s` (`http://<hostname>.local/` on Windows, probed `http://<ip>/` + **Copy address** button on mobile).
-- **EC11 Rotary Encoder + Dynamic Web UI Brand:** `±3%` volume rotation per detent, press mute, live Friendly Name in browser title / sidebar / UAC descriptor, and `10`-band Core 1 O2 software PEQ.
+- **UI-Switchable `[Audio] 1s log`, `Serial TX logs (green LED)` & Onboard LEDs:** Periodic `[Audio] buf=... dma_wait=...` stats are **off by default** (`POST /api/audio-stats-log`), and normal UART0 serial TX output can be silenced live via **`Serial TX logs (green LED)`** on the **Logs** page (`POST /api/uart-logs`) so the green TX LED stops flashing during `cspot`/Snapclient/knob bursts while preserving Web UI SSE logs and always keeping the `encoder: Hold override` green indicator active. Onboard **WS2812B RGB Status LED** (`HAL_HAS_WS2812=1`, **`GPIO 48`**) is controlled from **Overview → Status LED** (`POST /api/led`).
+- **Spotify Connect (`cspot`) & AirPlay 2 / 1:** AirPlay 2 + RAOP (`_airplay._tcp` + `_raop._tcp:7000`, `240/40 ms` prefill) alongside `cspot` (`_spotify-connect._tcp`, `/spotify_info`, `90 s` periodic mDNS service re-announce before `120 s` SRV/A TTL expiry, `librespot` Zeroconf `getInfo`, `login5`, stale-`Notify` handover), **DLNA/UPnP** (`SSDP:1900`), and **Snapcast** (`:1704` with `10 s` `kTime` heartbeat, `10/5/3 s` TCP keepalive, and silent `60 s` `Client.GetStatus` reconnect).
+- **Dual-Mode In-Place `AudioArbitrator` (`USB + Auto-Switch` or `Snapcast + Auto-Switch`):** Preempts smoothly with epoch-guarded `AudioEngine::flush()`, decoupling **Encoder mute to disconnect** (`MuteWait` `1 s – 20 m`, default `4 s`) from per-protocol **Stop track to disconnect** (`Snapclient` `1 s – 10 m`, `Spotify` `1 s – 10 m`, `AirPlay` `30 s – 60 m`).
+- **EC11 Rotary Encoder + Bilingual EN/PL Web UI ([docs/encoder_steering.md](docs/encoder_steering.md)):** Independent Master × Active App gain (`Software` / `Hardware` mode), configurable per-target knob steps (`1% / 2% / 3% / 5% / 10% / 20% / Custom` for Master & protocols; even `2%–20%` for USB Host), `< 400 ms` double-click track skip (Spotify & Windows USB HID), `>= 401 ms` Hold override with Green TX LED blink, friendly-name SoftAP fallback after onboarding, and `10`-band Core 1 O2 software PEQ.
 
 ---
 
@@ -35,9 +34,9 @@ flowchart LR
     subgraph CORE1["Core 1 (Low-Jitter Audio Path & Control Plane)"]
         USBPUMP["usb_pump (prio 12)<br/>48->44.1 kHz Q16.16"]
         SNAP["Snapclient (:1704, prio 5)"]
-        AP1["AirPlay 1 RAOP (:5000, prio 5)"]
+        AP1["AirPlay 2 / RAOP (:7000, prio 5)"]
         MP3["dlna-mp3 Helix (prio 5)"]
-        ARB["AudioArbitrator<br/>(Usb / Snapclient / AirPlay1 / Spotify / DLNA)"]
+        ARB["AudioArbitrator<br/>(Usb / Snapclient / AirPlay2 / Spotify / DLNA)"]
         RING[(PSRAM SPSC Ring<br/>88,200 frames)]
         AUDIO["audio_task (prio 20)<br/>10-Band O2 PEQ -> Vol/Mute"]
         HTTP["esp_http_server (prio 10)<br/>SPA + API + /spotify_info + SSE"]
@@ -68,18 +67,18 @@ stateDiagram-v2
     USB --> Snapclient: "Non-silent Snapcast PCM"
     Snapclient --> USB: "~3 s Snapcast silence"
 
-    USB --> AirPlay1: "RAOP SETUP / STREAM (mutes USB)"
+    USB --> AirPlay2: "AirPlay 2 / RAOP stream (mutes USB)"
     USB --> SpotifyConnect: "cspot PLAY (mutes USB)"
     USB --> DLNA: "UPnP SOAP Play (mutes USB)"
 
-    AirPlay1 --> GraceWait_4s: "Pause / Teardown"
-    SpotifyConnect --> GraceWait_4s: "Pause / Stop / Disc"
-    DLNA --> GraceWait_4s: "SOAP Stop / End"
+    AirPlay2 --> MuteWait_Idle: "Mute / Stop track"
+    SpotifyConnect --> MuteWait_Idle: "Mute / Stop track"
+    DLNA --> MuteWait_Idle: "Explicit Mute / Stop"
 
-    GraceWait_4s --> AirPlay1: "Resumed < 4 s"
-    GraceWait_4s --> SpotifyConnect: "Resumed < 4 s"
-    GraceWait_4s --> DLNA: "Resumed < 4 s"
-    GraceWait_4s --> USB: "4 s expired -> return cleanly to USB"
+    MuteWait_Idle --> AirPlay2: "Unmuted / Resumed"
+    MuteWait_Idle --> SpotifyConnect: "Unmuted / Resumed"
+    MuteWait_Idle --> DLNA: "Unmuted / Resumed"
+    MuteWait_Idle --> USB: "Timer expired -> return cleanly to USB"
 ```
 
 When configured in **`Network` (Snapcast) + Auto-Switch** mode (`16 × 512` DMA, `750/150 ms` prefill):
@@ -88,15 +87,15 @@ When configured in **`Network` (Snapcast) + Auto-Switch** mode (`16 × 512` DMA,
 stateDiagram-v2
     [*] --> Snapclient: "Boot in Network Mode (prefill 750 ms)"
 
-    Snapclient --> AirPlay1: "RAOP SETUP (prefill 240 ms)"
+    Snapclient --> AirPlay2: "AirPlay 2 / RAOP (prefill 240 ms)"
     Snapclient --> SpotifyConnect: "cspot PLAY (prefill 300 ms)"
     Snapclient --> DLNA: "UPnP SOAP Play"
 
-    AirPlay1 --> GraceWait_4s: "Pause / Teardown"
-    SpotifyConnect --> GraceWait_4s: "Pause / Stop / Disc"
-    DLNA --> GraceWait_4s: "SOAP Stop / End"
+    AirPlay2 --> MuteWait_Idle: "Mute / Stop track"
+    SpotifyConnect --> MuteWait_Idle: "Mute / Stop track"
+    DLNA --> MuteWait_Idle: "Explicit Mute / Stop"
 
-    GraceWait_4s --> Snapclient: "4 s expired -> restore 750 ms prefill"
+    MuteWait_Idle --> Snapclient: "Timer expired -> restore 750 ms prefill"
 ```
 
 ---
@@ -114,7 +113,7 @@ Full wiring & verification walkthrough: [docs/hardware/amped-s3-n16r8-wiring-fla
 | Amp Enable *(external Class-D only)* | **`GPIO7`** | Leave disconnected on UDA1334A breakouts |
 | EC11 `CLK` (`A`) / `DT` (`B`) / `SW` | **`GPIO12`** / **`GPIO13`** / **`GPIO14`** | Power breakouts from **`3.3V`** (never `5V`); internal pull-ups enabled |
 
-- **Onboard LEDs:** **Red** = status/power · **Green** = UART heartbeat (blinks when `[Audio] 1s log` is enabled) · **Blue** = flashing (`HAL_HAS_WS2812=0`, no WS2812 RGB LED fitted).
+- **Onboard LEDs:** **WS2812B RGB (`GPIO 48`, `HAL_HAS_WS2812=1`)** for Color/Protocol status steering + **Red** = status/power · **Green** = UART0 TX (toggled via `Serial TX logs (green LED)` & `[Audio] 1s log`, always blinks during encoder Hold override) · **Blue** = flashing.
 
 - **Reserved GPIOs:** `GPIO 35, 36, 37` (Octal PSRAM) · `GPIO 19, 20` (USB OTG Audio) · `GPIO 0, 3, 45, 46` (strapping) · `GPIO 43, 44` (CH343 UART0).
 
@@ -168,7 +167,8 @@ chunk_ms = 20
 
 ## Documentation
 
-- [Changelog & Release Notes](docs/changes.md) — Consolidated history (`v0.2.0` → `v0.2.5`)
+- [Changelog & Release Notes](docs/changes.md) — Consolidated history (`v0.2.0` → `v0.2.7`)
+- [Encoder Steering](docs/encoder_steering.md) — EC11 hardware, `Software`/`Hardware` modes, Hold override, double-click skip, per-target knob steps, & `MuteWait`
 - [Architecture](docs/architecture.md) · [Audio Modes](docs/audio_modes.md) · [Control Plane](docs/control_plane.md)
 - [Wi-Fi Onboarding](docs/wifi_onboarding.md) · [Using the Firmware](docs/using-firmware.md) · [Operating Guide](docs/operating_guide.md) · [User Guide](docs/user-guide.md)
 - [Board Variants](docs/board_variants.md) · [Development](docs/development.md) · [Roadmap](docs/roadmap.md)

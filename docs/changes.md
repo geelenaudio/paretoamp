@@ -4,6 +4,30 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ---
 
+## `v0.2.7` (`feat/encoder`) — Configurable Encoder Steering, Decoupled Timers, EN/PL UI & Stability Fixes
+
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin) (`11,665,408` bytes, SHA-256 `08C3ACC3D48152054995C04ACB2D5E4FCCE04C445ABF52DA9DAB6B56D44FB54B`)
+
+- **EC11 Encoder Steering, Timers & Track Skip ([encoder_steering.md](encoder_steering.md), `idf_encoder.cpp`, `idf_volume.cpp`, `idf_spotify.cpp`, `idf_usb_audio.cpp`, `web/pages/audio.js`):**
+  - Decoupled **Master** ceiling and per-protocol soft volumes completely (no cross-copying when switching protocols or toggling `Software` / `Hardware` Volume Mode).
+  - Added symmetric **Hold override** (`>= enc_hold_ms`, default `401 ms`, configurable `150–3000 ms` in Audio UI) flipping `Software <-> Hardware Master` while held and blinking the onboard Green TX LED (`encoder: Hold override [...]` every `250 ms`).
+  - Added **Double-click track skip** (`< enc_double_click_ms`, default `400 ms`, configurable `100–2000 ms`) triggering `CSPOT_NEXT` on Spotify (`spotifyNextTrack()`) and HID Consumer `Scan Next Track` (`0x00B5`) on Windows USB Audio (`usbAudioNextTrack()`).
+  - Added per-target **Knob step** sliders/presets (`1% / 2% / 3% / 5% / 10% / 20% / Custom`, `1–50%`, default `3%`) for **Master**, **Snapclient**, **AirPlay**, **Spotify Connect**, and **DLNA**, plus **USB knob step** (`2%–20%` even increments, default `2%` to stay 1:1 with Windows HID).
+- **Decoupled `Encoder mute to disconnect` & Per-Protocol `Stop track to disconnect` (`idf_audio_arbitrator.*`, `idf_airplay.cpp`, `idf_spotify.cpp`, `idf_snapclient.cpp`, `web/pages/audio.js`):**
+  - Separated explicit mute disconnect (**Encoder mute to disconnect**, `MuteWait` `1 s – 20 m`, multi-tier slider + manual seconds input, default `4 s`) from immediate per-protocol **Stop track to disconnect** (`Snapclient` `1 s – 10 m` default `1 s`, `Spotify` `1 s – 10 m` default `1 s`, `AirPlay` `30 s – 60 m` default `Off`; removed DLNA idle timeout).
+  - Fixed remote unmute from Snapserver during `MuteWait` (`cancelMuteWait` restores live volume, LED color, and `last_nonzero_ms_`) and detected Spotify app `0%` drop as `muted = true` (`s_spot_local_zero_until_us` guard) for LED + Web UI status.
+- **Core 1 USB Pump Isolation & Safe Audio Switching (`idf_usb_audio.cpp`, `audio_engine.*`, `idf_snapclient.cpp`):**
+  - Pinned `usb_pump` to Core 1 (`prio 12`), added monotonic flush-epoch protection (`resetFlushEpoch_`) around `AudioEngine::flush()`, enforced 4-byte stereo frame alignment in `Snapclient::feedStereoAligned()`, and fixed `"snap-vol"` stack overflow (`4096 -> 6144` B internal DRAM + PSRAM JSON-RPC response buffer).
+- **Bilingual EN/PL Web UI, Version Metadata & Onboarding/Logs Polish (`web/i18n.js`, `web/app.js`, `web/pages/*`, `idf_wifi_manager.cpp`, `idf_logs.*`):**
+  - Bumped `version.txt` to `v0.2.7`, updated **About → Firmware** metadata and repo links, added full **English / Polish** Web UI translation (`500+` keys) with header SVG flag switcher, renamed Overview volume card to `Master Volume`, and updated Polish Identity/Audio labels.
+  - Made SoftAP fallback SSID use the configured Friendly Name after onboarding (`WifiManager::resolveApSsid_`) and fixed `/wifi` probe race & blank-password handling.
+  - Added **Serial TX logs (green LED)** master switch (`POST /api/uart-logs`, `NVS uart_log`) on the **Logs** page to mute normal UART0 green-LED blinks while preserving Web UI SSE logs and always keeping the `encoder: Hold override` green TX indicator active.
+- **mDNS & Snapserver Long-Idle Reliability (`idf_mdns.cpp`, `idf_events.h`, `idf_supervisor.cpp`, `snapcast_protocol.*`, `idf_snapclient.*`, `idf_main.cpp`):**
+  - Added silent `90 s` periodic mDNS re-announcement (`EV_MDNS_ANNOUNCE` -> `mdns_service_port_set` on `_http._tcp` & `_spotify-connect._tcp`) before ESP-IDF's `120 s` SRV/A TTL expires.
+  - Added Snapclient fast TCP keepalives (`TCP_KEEPIDLE = 10 s`, `TCP_KEEPINTVL = 5 s`, `TCP_KEEPCNT = 3`), `10 s` `kTime` heartbeat (`SNAPCAST_MSG_TIME`) on `:1704`, and silent `60 s` `Client.GetStatus` server presence verification (`Absent` -> clean reconnect + `Hello`).
+
+---
+
 ## `feat/airplay2` (Merged into `main`) — AirPlay 2, Volume Mode (`Software` / `Hardware`), Linear USB/HID Sync & RGB LED Steering
 
 > **Factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `E9E6F6E2920ECB24E2B0E82E22266CC7D73EEF3D13BC295E8B8ED8AC2B805CC8`)
@@ -33,7 +57,6 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 ---
 
 ## `feat/usb-low-latency` (Merged into `main`) — Low-Latency USB (`~22–26 ms`) & UI `[Audio]` Log Toggle
->>>>>>> feat/airplay2
 
 > **Factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `EC224934EE9A03F39B53AD9D35DCFA55D027FCC433125D50492D4E255985FC95`)
 

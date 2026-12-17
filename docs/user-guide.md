@@ -10,36 +10,36 @@
 ## Wi-Fi
 
 - **Station mode:** Reached via **`http://<hostname>.local/`** (default `http://geelen-audio.local/`) or router DHCP IP.
-- **AP fallback:** Unverified or unreachable credentials start **`Geelen-Audio`**. The reconnect ladder never interrupts an active onboarding session.
+- **AP fallback:** First-boot unconfigured devices broadcast **`Geelen-Audio`**. After onboarding, SoftAP fallback uses your configured **Friendly name**. The reconnect ladder never interrupts an active onboarding session.
 - Details: [wifi_onboarding.md](wifi_onboarding.md).
 
 ## USB audio (S3 default mode) & USB + Auto-Switch
 
 On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into a computer enumerates a **48 kHz 16-bit stereo UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~22–26 ms` end-to-end device latency).
 
-- **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 1, Spotify Connect, and DLNA preempt/mute USB automatically and return via a 4 s grace timer.
+- **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 2/1, Spotify Connect, and DLNA preempt/mute USB automatically and return via configurable `Encoder mute to disconnect` / per-protocol `Stop track to disconnect` timers.
 - **USB + Auto-Switch OFF:** standalone PC USB soundcard (network receivers stay idle).
 
 *(Note: Classic Bluetooth A2DP is disabled on S3 in this build; WROVER boards maintain Classic Bluetooth A2DP in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).)*
 
-## Direct Network Streaming (AirPlay 1, Spotify Connect, DLNA & Snapcast)
+## Direct Network Streaming (AirPlay 2/1, Spotify Connect, DLNA & Snapcast)
 
-- **Snapcast (`Network` mode):** Connects to your Snapserver (`port 1704`) and supports in-place Auto-Switch for AirPlay 1, Spotify Connect, and DLNA.
-- **Spotify Connect (`cspot`):** On-device Spotify Connect Zeroconf receiver (`_spotify-connect._tcp`) — no external `librespot` host required for direct streaming.
-- **AirPlay 1 (RAOP):** Advertises `_raop._tcp` on port `5000` (`<MAC>@<hostname>`).
+- **Snapcast (`Network` mode):** Connects to your Snapserver (`port 1704`) with bidirectional `Client.SetVolume` sync, `10 s` `kTime` heartbeat, `60 s` server presence verify, and in-place Auto-Switch for AirPlay, Spotify Connect, and DLNA.
+- **Spotify Connect (`cspot`):** On-device Spotify Connect Zeroconf receiver (`_spotify-connect._tcp`, periodically refreshed every `90 s`) — no external `librespot` host required.
+- **AirPlay 2 / 1 (`_airplay._tcp` + `_raop._tcp:7000`):** PTP multi-room sync and RAOP fallback.
 - **DLNA / UPnP:** Advertises renderer on SSDP `1900` (`http://<ip>/dlna/desc.xml`).
 
 ## Identity / mDNS & EC11 Encoder
 
-- **Overview**, **Wi-Fi onboarding**, and **About → Identity** edit **Friendly name** (`device_name`, reflected in browser title, sidebar brand, USB descriptor, mDNS, Spotify, AirPlay, DLNA) and **Hostname** (`http://<hostname>.local/`).
-- **EC11 Rotary Encoder** (`GPIO 12/13/14` on S3): rotate adjusts master volume (`±1%`), short press toggles mute.
+- **Overview**, **Wi-Fi onboarding**, and **About → Identity** edit **Friendly name** (`device_name`, reflected in browser title, sidebar brand, fallback AP SSID, USB descriptor, mDNS, Spotify, AirPlay, DLNA) and **Hostname** (`http://<hostname>.local/`).
+- **EC11 Rotary Encoder** (`GPIO 12/13/14` on S3, [encoder_steering.md](encoder_steering.md)): rotate adjusts the active target using per-target step sliders (`±3%` / `±2%` USB default), short press mutes, double click (`< 400 ms`) skips track on Spotify/USB, and hold (`>= 401 ms`) temporarily switches `Software <-> Hardware Master` while blinking the green TX LED.
 
 ## Web UI
 
-- **Dashboard:** Volume, source, meters. On Louder the knob and sliders
-  move the TAS fader; Amped uses software gain. Optional WS2812 colour and
-  brightness live on Overview (`POST /api/led`); pixel count is firmware
-  compile-time, not a slider.
+- **Language & Theme:** Instant **English / Polish** switcher (flag button in header) and light/dark theme toggle.
+- **Overview (`MASTER VOLUME` & Status LED):** Master volume readout, protocol/output summary, and WS2812 RGB Status LED steering (`GPIO 48`: Off, Solid, Protocol Mapped, Rainbow; Static/Breathing).
+- **Audio:** Independent Master ceiling × protocol soft volumes, `Software` / `Hardware` mode, configurable double-click & hold timers, `Encoder mute to disconnect`, per-protocol `Stop track to disconnect`, and per-target knob step sliders.
+- **Logs:** Live SSE viewer with `[Audio] 1s log` and **`Serial TX logs (green LED)`** switches (muting UART0 green TX flashes while preserving SSE logs and encoder Hold blinks).
 - **EQ:** Parametric curve. Amped caps at 10 bands (software, always
   ganged — independent L/R is Louder-only; the Amped cascade is already at
   the Core 1 budget). Louder caps at 15 on-chip; default is one shared L/R
