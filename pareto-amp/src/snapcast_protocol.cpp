@@ -21,6 +21,34 @@ bool parseSnapcastBaseHeader(const uint8_t* buf, size_t len,
   return true;
 }
 
+namespace {
+
+void writeLe16(uint8_t*& p, uint16_t v) {
+  *p++ = (uint8_t)(v & 0xff);
+  *p++ = (uint8_t)((v >> 8) & 0xff);
+}
+
+void writeLe32(uint8_t*& p, uint32_t v) {
+  *p++ = (uint8_t)(v & 0xff);
+  *p++ = (uint8_t)((v >> 8) & 0xff);
+  *p++ = (uint8_t)((v >> 16) & 0xff);
+  *p++ = (uint8_t)((v >> 24) & 0xff);
+}
+
+void writeBaseHeader(uint8_t*& p, uint16_t type, uint16_t id,
+                     int32_t sec, int32_t usec, uint32_t payload_size) {
+  writeLe16(p, type);
+  writeLe16(p, id);
+  writeLe16(p, 0);  // refersTo
+  writeLe32(p, static_cast<uint32_t>(sec));
+  writeLe32(p, static_cast<uint32_t>(usec));
+  writeLe32(p, 0);  // received.sec
+  writeLe32(p, 0);  // received.usec
+  writeLe32(p, payload_size);
+}
+
+}  // namespace
+
 size_t buildSnapcastHelloFrame(uint8_t* out, size_t out_sz,
                               const char* mac,
                               const char* hostname,
@@ -58,32 +86,26 @@ size_t buildSnapcastHelloFrame(uint8_t* out, size_t out_sz,
   if (out_sz < total) return 0;
 
   uint8_t* p = out;
-  auto w16 = [&p](uint16_t v) {
-    *p++ = (uint8_t)(v & 0xff);
-    *p++ = (uint8_t)((v >> 8) & 0xff);
-  };
-  auto w32 = [&p](uint32_t v) {
-    *p++ = (uint8_t)(v & 0xff);
-    *p++ = (uint8_t)((v >> 8) & 0xff);
-    *p++ = (uint8_t)((v >> 16) & 0xff);
-    *p++ = (uint8_t)((v >> 24) & 0xff);
-  };
-
   // BaseMessage (26 bytes). sent/received timestamps are left at zero; the
   // server fills in `received` server-side and doesn't rely on `sent`
   // being monotonic for Hello.
-  w16(SNAPCAST_MSG_HELLO);
-  w16(0);               // id
-  w16(0);               // refersTo
-  w32(0); w32(0);       // sent.sec, sent.usec
-  w32(0); w32(0);       // received.sec, received.usec
-  w32(payload_size);    // payload size
+  writeBaseHeader(p, SNAPCAST_MSG_HELLO, 0, 0, 0, payload_size);
 
   // JsonMessage payload: uint32 length + raw bytes.
-  w32((uint32_t)json_len);
+  writeLe32(p, (uint32_t)json_len);
   std::memcpy(p, json, (size_t)json_len);
   p += json_len;
 
+  return (size_t)(p - out);
+}
+
+size_t buildSnapcastTimeFrame(uint8_t* out, size_t out_sz,
+                              uint16_t id, int32_t sec, int32_t usec) {
+  if (!out || out_sz < SNAPCAST_TIME_FRAME_SIZE) return 0;
+  uint8_t* p = out;
+  writeBaseHeader(p, SNAPCAST_MSG_TIME, id, sec, usec, 8u);
+  writeLe32(p, 0u);  // latency.sec
+  writeLe32(p, 0u);  // latency.usec
   return (size_t)(p - out);
 }
 

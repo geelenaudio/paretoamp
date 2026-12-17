@@ -54,8 +54,17 @@ bool s_push_muted = false;
 uint32_t s_push_seq = 0;
 int64_t s_push_due_us = 0;
 int64_t s_push_guard_until_us = 0;
-// 0 = idle, 1 = post presence after connect, 2 = verify connected via Client.GetStatus then post/reconnect
+// 0 = idle
+// 1 = silent verify connected via Client.GetStatus (reconnect if server reports absent)
+// 2 = post presence after connect
+// 3 = verify connected via Client.GetStatus then post/reconnect
 std::atomic<uint8_t> s_presence_mode{0};
+
+enum class ClientPresence {
+  Connected,
+  Absent,
+  RpcUnavailable,
+};
 TaskHandle_t s_vol_task = nullptr;
 
 void readStaMacStr(char out[18]) {
@@ -151,7 +160,7 @@ bool sendHttpJsonRpcPost(const char* host, const char* json, size_t jlen,
   return sendTcpRequest(host, 1780, http_req, (size_t)hlen, rx_buf, rx_cap, nullptr);
 }
 
-bool checkClientConnectedOnServer(const char* host) {
+ClientPresence checkClientPresenceOnServer(const char* host) {
   char mac_str[18];
   readStaMacStr(mac_str);
 
@@ -161,32 +170,35 @@ bool checkClientConnectedOnServer(const char* host) {
       "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"Client.GetStatus\","
       "\"params\":{\"id\":\"%s\"}}",
       mac_str);
-  if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return false;
+  if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return ClientPresence::RpcUnavailable;
 
   constexpr size_t kRxCap = 768;
   char* rx = static_cast<char*>(heap_caps_malloc(kRxCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!rx) rx = static_cast<char*>(malloc(kRxCap));
-  if (!rx) return false;
+  if (!rx) return ClientPresence::RpcUnavailable;
 
   if (!sendHttpJsonRpcPost(host, json, (size_t)jlen, rx, kRxCap)) {
     free(rx);
-    return false;
+    return ClientPresence::RpcUnavailable;
   }
   const char* body = strstr(rx, "\r\n\r\n");
   body = body ? (body + 4) : rx;
   cJSON* root = cJSON_Parse(body);
   free(rx);
-  if (!root) return false;
+  if (!root) return ClientPresence::RpcUnavailable;
 
-  bool is_conn = false;
-  const cJSON* res = cJSON_GetObjectItemCaseSensitive(root, "result");
-  const cJSON* client = res ? cJSON_GetObjectItemCaseSensitive(res, "client") : nullptr;
-  const cJSON* conn = client ? cJSON_GetObjectItemCaseSensitive(client, "connected") : nullptr;
-  if (cJSON_IsBool(conn) && cJSON_IsTrue(conn)) {
-    is_conn = true;
+  ClientPresence presence = ClientPresence::Absent;
+  const cJSON* err = cJSON_GetObjectItemCaseSensitive(root, "error");
+  if (!err) {
+    const cJSON* res = cJSON_GetObjectItemCaseSensitive(root, "result");
+    const cJSON* client = res ? cJSON_GetObjectItemCaseSensitive(res, "client") : nullptr;
+    const cJSON* conn = client ? cJSON_GetObjectItemCaseSensitive(client, "connected") : nullptr;
+    if (cJSON_IsBool(conn) && cJSON_IsTrue(conn)) {
+      presence = ClientPresence::Connected;
+    }
   }
   cJSON_Delete(root);
-  return is_conn;
+  return presence;
 }
 
 bool pushClientVolumeRpc(const char* host, uint16_t stream_port, uint8_t pct, bool muted,
@@ -253,12 +265,16 @@ void snapVolTask(void*) {
         s_snap_cfg->getSnapcastHost(host, sizeof(host));
         const uint16_t port = s_snap_cfg->getSnapcastPort();
         if (host[0] != '\0') {
-          if (pres == 2 && s_snap_inst && s_snap_inst->isConnected() &&
-              !checkClientConnectedOnServer(host)) {
+          const bool need_verify = (pres == 1 || pres == 3);
+          const ClientPresence cp =
+              (need_verify && s_snap_inst && s_snap_inst->isConnected())
+                  ? checkClientPresenceOnServer(host)
+                  : ClientPresence::Connected;
+          if (need_verify && cp == ClientPresence::Absent) {
             ESP_LOGW(TAG, "Presence check: server %s reports client absent/offline; reconnecting", host);
             if (&on_snapcast_config_changed) on_snapcast_config_changed();
-          } else {
-            if (pres == 1) {
+          } else if (pres >= 2) {
+            if (pres == 2) {
               // Wait briefly after TCP Hello so initial ServerSettings settles first.
               vTaskDelay(pdMS_TO_TICKS(150));
             }
@@ -364,9 +380,17 @@ void snapclientSetRemoteVolumePct(uint8_t pct, bool muted) {
 
 void snapclientRequestPresencePost(bool verify_connected) {
   if (!s_snap_cfg) return;
-  const uint8_t want = verify_connected ? 2 : 1;
+  const uint8_t want = verify_connected ? 3 : 2;
   uint8_t cur = s_presence_mode.load(std::memory_order_acquire);
   while (cur < want && !s_presence_mode.compare_exchange_weak(cur, want, std::memory_order_acq_rel)) {
+  }
+  ensureVolTask();
+}
+
+void snapclientRequestPresenceVerify() {
+  if (!s_snap_cfg || !s_snap_inst || !s_snap_inst->isConnected()) return;
+  uint8_t cur = s_presence_mode.load(std::memory_order_acquire);
+  while (cur < 1 && !s_presence_mode.compare_exchange_weak(cur, 1, std::memory_order_acq_rel)) {
   }
   ensureVolTask();
 }
@@ -397,6 +421,14 @@ bool Snapclient::connect(const char* host, uint16_t port) {
   int one = 1;
   setsockopt(sock_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   setsockopt(sock_, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+#ifdef TCP_KEEPIDLE
+  int keepidle = 10;
+  int keepintvl = 5;
+  int keepcnt = 3;
+  setsockopt(sock_, IPPROTO_TCP, TCP_KEEPIDLE, &keepidle, sizeof(keepidle));
+  setsockopt(sock_, IPPROTO_TCP, TCP_KEEPINTVL, &keepintvl, sizeof(keepintvl));
+  setsockopt(sock_, IPPROTO_TCP, TCP_KEEPCNT, &keepcnt, sizeof(keepcnt));
+#endif
 
   // tick() uses BLOCKING recv() so the task sleeps between frames and LwIP
   // wakes it the instant bytes arrive (no 10 ms polling latency). The timeout
@@ -422,8 +454,29 @@ bool Snapclient::connect(const char* host, uint16_t port) {
   }
 
   connected_ = true;
+  last_time_tx_us_ = esp_timer_get_time();
   ESP_LOGI(TAG, "Connected to snapserver %s:%u (Hello sent)", host,
            (unsigned)port);
+  return true;
+}
+
+bool Snapclient::sendTimeHeartbeat() {
+  const int fd = sock_.load(std::memory_order_acquire);
+  if (fd < 0) return false;
+  const int64_t now_us = esp_timer_get_time();
+  const int32_t sec = static_cast<int32_t>(now_us / 1000000LL);
+  const int32_t usec = static_cast<int32_t>(now_us % 1000000LL);
+  uint8_t frame[geelen::SNAPCAST_TIME_FRAME_SIZE];
+  const size_t n = geelen::buildSnapcastTimeFrame(frame, sizeof(frame), ++time_seq_, sec, usec);
+  if (n == 0) return false;
+
+  size_t sent_total = 0;
+  while (sent_total < n) {
+    const int sent = ::send(fd, frame + sent_total, n - sent_total, 0);
+    if (sent <= 0) return false;
+    sent_total += (size_t)sent;
+  }
+  last_time_tx_us_ = now_us;
   return true;
 }
 
@@ -621,6 +674,15 @@ void Snapclient::feedStereoAligned(const uint8_t* data, size_t len) {
 void Snapclient::tick() {
   if (!connected_ || sock_ < 0) return;
   if (!engine_) return;
+
+  constexpr int64_t kTimeHeartbeatUs = 10000000LL;  // 10 s TCP/Snapcast liveness probe
+  if (esp_timer_get_time() - last_time_tx_us_ >= kTimeHeartbeatUs) {
+    if (!sendTimeHeartbeat()) {
+      ESP_LOGW(TAG, "Snapcast Time heartbeat failed; reconnecting");
+      disconnect();
+      return;
+    }
+  }
 
   if (silence_arb_ && arbitrator().isActive()) {
     const bool feeding = arbitrator().canFeed(ArbOwner::Snapclient);

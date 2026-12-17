@@ -79,6 +79,9 @@ typedef enum {
   // Per-protocol no-track idle disconnect timers (S3 Arbitrator mode).
   EV_SPOTIFY_IDLE_TIMEOUT,
 
+  // Periodic mDNS service re-announcement for Android / router cache TTLs.
+  EV_MDNS_ANNOUNCE,
+
   // Sentinel — keep last so handlers can range-check for forward compat.
   EV_COUNT_,
 } geelen_event_id_t;

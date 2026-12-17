@@ -90,6 +90,16 @@ size_t buildSnapcastHelloFrame(uint8_t* out, size_t out_sz,
                               const char* arch,
                               uint32_t instance);
 
+/** Snapcast Time heartbeat frame size (26-byte BaseMessage + 8-byte latency). */
+constexpr size_t SNAPCAST_TIME_FRAME_SIZE = SNAPCAST_BASE_HEADER_SIZE + 8;
+
+/**
+ * Serialize a Snapcast Time message (BaseMessage type=4 + 8-byte zero latency)
+ * into @p out. Returns SNAPCAST_TIME_FRAME_SIZE (34) or 0 if out_sz is too small.
+ */
+size_t buildSnapcastTimeFrame(uint8_t* out, size_t out_sz,
+                              uint16_t id, int32_t sec, int32_t usec);
+
 }  // namespace geelen
 
 #endif  // GEELEN_SNAPCAST_PROTOCOL_H

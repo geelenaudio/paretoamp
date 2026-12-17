@@ -34,6 +34,7 @@ class Snapclient {
   // Send a Snapcast Hello (message_type::kHello = 5). Called once per
   // successful connect() so the server registers us as a client.
   bool sendHello();
+  bool sendTimeHeartbeat();
 
   // Apply a ServerSettings (message_type::kServerSettings = 3) JSON payload.
   // Extracts `volume` (0..100) and `muted` (bool) and pushes them into the
@@ -61,6 +62,8 @@ class Snapclient {
   bool was_arb_feeding_{false};
   uint8_t active_chunk_streak_{0};
   int64_t last_nonzero_ms_{0};
+  uint16_t time_seq_{0};
+  int64_t last_time_tx_us_{0};
   uint8_t pcm_carry_[4]{};
   size_t pcm_carry_len_{0};
 
@@ -71,6 +74,7 @@ class Snapclient {
 bool snapclientIsConnected();
 void snapclientSetRemoteVolumePct(uint8_t pct, bool muted);
 void snapclientRequestPresencePost(bool verify_connected);
+void snapclientRequestPresenceVerify();
 
 }  // namespace geelen_idf
 

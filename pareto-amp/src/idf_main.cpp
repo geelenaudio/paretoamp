@@ -644,6 +644,7 @@ extern "C" void app_main(void) {
           char h[geelen_idf::SNAPCAST_HOST_MAX];
           bool was_connected = false;
           int64_t last_disconnect_ms = 0;
+          int64_t last_presence_verify_ms = 0;
           while (true) {
             if (g_snap_cfg_dirty.exchange(false, std::memory_order_acq_rel)) {
               g_snap.disconnect();
@@ -695,8 +696,15 @@ extern "C" void app_main(void) {
                 continue;
               }
               was_connected = true;
+              last_presence_verify_ms = esp_timer_get_time() / 1000LL;
               geelen_idf::stateStreamMarkDirty();
               geelen_idf::snapclientRequestPresencePost(false);
+            } else {
+              const int64_t now_ms = esp_timer_get_time() / 1000LL;
+              if (now_ms - last_presence_verify_ms >= 60000LL) {
+                last_presence_verify_ms = now_ms;
+                geelen_idf::snapclientRequestPresenceVerify();
+              }
             }
             g_snap.tick();
           }
