@@ -384,9 +384,9 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
   if (in_frames < 1) return;
 
   const size_t fill = s_engine->bufferedFrames();
-  // Target ~10 ms steady-state ring fill above 11.6 ms I2S DMA (~21.6 ms total USB latency)
-  // while keeping 2x margin above the 5 ms (220-frame) low-water threshold.
-  constexpr size_t kUsbTargetFrames = 440;
+  // Target ~12 ms steady-state ring fill above 11.6 ms I2S DMA (~23.6 ms total USB latency)
+  // while keeping 3x margin (~9 ms) above the 3 ms (132-frame) low-water threshold.
+  constexpr size_t kUsbTargetFrames = 530;
   const int32_t err = s_engine->isOutputActive()
                           ? ((int32_t)fill - (int32_t)kUsbTargetFrames)
                           : 0;
@@ -514,7 +514,15 @@ void pumpTask(void* /*arg*/) {
         (now - last) > kIdleStopUs) {
       if (s_streaming.exchange(false, std::memory_order_relaxed)) {
         eventPost(EV_USB_STOPPED, nullptr, 0);
-        s_pcm_flush.store(true, std::memory_order_relaxed);
+        // Drain stale tail immediately so a soon-after stream start cannot get
+        // flushed mid-startup by a deferred flag.
+        drainSb();
+        prefix = 0;
+        resetResample();
+        if (s_engine && !s_engine->isOutputActive() && !voiceFeedbackActive() &&
+            (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb))) {
+          s_engine->flush();
+        }
       }
     }
 
@@ -585,8 +593,9 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
     }
   }
 
-  // USB mode uses 4 * 128 = 512-frame DMA (~11.6 ms); 22 ms prefill / 5 ms low-water keeps ~21.6 ms latency.
-  s_engine->setPrefillConfig(22, 5);
+  // USB mode uses 4 * 128 = 512-frame DMA (~11.6 ms); 30 ms prefill (~1323 frames) leaves
+  // ~811 frames (~18.4 ms) after DMA prime, preventing startup rebuffer loops while settling to ~23.6 ms.
+  s_engine->setPrefillConfig(30, 3);
 
   if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 12, nullptr, 1) != pdPASS) {
     ESP_LOGE(TAG, "usb_pump task create failed");

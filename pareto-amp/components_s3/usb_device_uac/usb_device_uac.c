@@ -424,37 +424,16 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
 bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received, uint8_t func_id, uint8_t ep_out, uint8_t cur_alt_setting)
 {
     (void)rhport;
+    (void)n_bytes_received;
     (void)ep_out;
     (void)cur_alt_setting;
-
-    static bool new_play = false;
-    static int64_t last_time = 0;
-    int64_t now = esp_timer_get_time();
-
-    /**
-     * @brief If no data is received for a certain period, it is considered as the initiation
-     *        of a new audio transmission. At this point, the FIFO data is cleared, and a segment
-     *        of data is buffered in the I2S.
-     */
-    if (now - last_time > (int64_t)1000 * CONFIG_UAC_SPK_NEW_PLAY_INTERVAL) {
-        new_play = true;
-    }
-    last_time = now;
 
     int bytes_remained = tud_audio_n_available(func_id);
 
     size_t bytes_require = s_uac_device->spk_bytes_per_ms;
 
-    if (new_play) {
-        /*!< Buffer a segment of data in the I2S and control the data size to be half of the UAC FIFO size. */
-        bytes_require = SPK_INTERVAL_MS * s_uac_device->spk_bytes_per_ms / 2;
-        if (bytes_remained < (int)bytes_require) {
-            return true;
-        }
-        new_play = false;
-    }
-
-    // Drain available audio directly into output_cb without racing usb_spk_task over spk_buf.
+    // Drain available audio directly into output_cb without artificial holdback
+    // bursts (AudioEngine's prefill ring handles initial buffering cleanly).
     const size_t frame_sz = SPEAK_CHANNEL_NUM * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX;
     while (bytes_remained >= (int)bytes_require) {
         size_t chunk = (size_t)bytes_remained;
