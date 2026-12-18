@@ -15,7 +15,7 @@
 
 ## USB audio (S3 default mode) & USB + Auto-Switch
 
-On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into a computer enumerates a **48 kHz 16-bit stereo UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~22–26 ms` end-to-end device latency).
+On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into Windows, macOS, iOS, or Android enumerates a **48 kHz 16-bit stereo Adaptive UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~23.6 ms` end-to-end device latency).
 
 - **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 2/1, Spotify Connect, and DLNA preempt/mute USB automatically and return via configurable `Encoder mute to disconnect` / per-protocol `Stop track to disconnect` timers.
 - **USB + Auto-Switch OFF:** standalone PC USB soundcard (network receivers stay idle).
@@ -38,7 +38,7 @@ On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plug
 
 - **Language & Theme:** Instant **English / Polish** switcher (flag button in header) and light/dark theme toggle.
 - **Overview (`MASTER VOLUME` & Status LED):** Master volume readout, protocol/output summary, and WS2812 RGB Status LED steering (`GPIO 48`: Off, Solid, Protocol Mapped, Rainbow; Static/Breathing).
-- **Audio:** Independent Master ceiling × protocol soft volumes, `Software` / `Hardware` mode, configurable double-click & hold timers, `Encoder mute to disconnect`, per-protocol `Stop track to disconnect`, and per-target knob step sliders.
+- **Audio:** Independent Master ceiling × protocol soft volumes, `Software` / `Hardware` mode, configurable double-click & hold timers, `Encoder mute to disconnect`, per-protocol `Stop track to disconnect`, per-target knob step sliders, and per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) toggles.
 - **Logs:** Live SSE viewer with `[Audio] 1s log` and **`Serial TX logs (green LED)`** switches (muting UART0 green TX flashes while preserving SSE logs and encoder Hold blinks).
 - **EQ:** Parametric curve. Amped caps at 10 bands (software, always
   ganged — independent L/R is Louder-only; the Amped cascade is already at

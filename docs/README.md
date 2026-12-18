@@ -15,7 +15,7 @@ are diving into the code, start with **Architecture**.
 - [Using the firmware](using-firmware.md) — [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8) prebuilt factory binaries (`firmware/`), `esptool` `0x0` flashing, first-boot USB default & hotspot.
 - [Operating guide](operating_guide.md) — first-time setup, USB + Auto-Switch, Snapcast, AirPlay 1/2, Spotify Connect, DLNA, EC11 encoder, Logs/TX LED controls, troubleshooting.
 - [User guide](user-guide.md) — quick user reference (USB audio, AirPlay 1/2, Spotify Connect, Snapcast, Identity/mDNS, bilingual EN/PL Web UI, EQ presets).
-- [Changelog](changes.md) — consolidated implementation & release notes (`v0.2.0` → `v0.2.7`).
+- [Changelog](changes.md) — consolidated implementation & release notes (`v0.2.0` → `v0.2.8`).
 - [Manual test matrix](manual-test-matrix.md) — checklist for verifying a
   build before flashing.
 

@@ -37,7 +37,7 @@ On **ESP32-S3-N16R8**, the default fresh-flash workflow is **USB + Auto-Switch**
 
 | Mode | Who plays | When to use |
 |---|---|---|
-| **USB audio** *(fresh-flash default)* | PC over USB Audio Class 2.0 (`48 kHz` → `44.1 kHz`, `~22–26 ms`) | Low-latency desktop/PC soundcard; with **USB Auto-Switch** on, Snapcast/AirPlay 2/Spotify/DLNA preempt USB and return automatically |
+| **USB audio** *(fresh-flash default)* | Desktop / Mobile over Adaptive UAC2 (`48 kHz` → `44.1 kHz`, `~23.6 ms` on Windows/macOS/iOS/Android) | Low-latency soundcard; with **USB Auto-Switch** on, Snapcast/AirPlay 2/Spotify/DLNA preempt USB and return automatically |
 | **Snapcast (`Network`)** | A Snapserver on your LAN (`:1704`) | Multi-room sync; with **Auto-Switch** on, AirPlay 2, Spotify Connect, and DLNA hijack in-place with configurable `MuteWait` & stop-track return |
 | **AirPlay 2 / 1** | Apple AirPlay 2 & RAOP (`_airplay._tcp` / `_raop._tcp:7000`) | Standalone AirPlay receiver |
 | **Spotify Connect** | Spotify app (`_spotify-connect._tcp` / `cspot`) | Standalone Spotify Connect speaker |

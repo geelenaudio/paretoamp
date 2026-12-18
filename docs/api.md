@@ -97,6 +97,7 @@ Small metrics blob for the overview card.
   - `enc_hold_ms`: `150..3000` ms (default `401`)
   - `enc_step_master`: `1..50` `%` per detent on Master (default `3`)
   - `enc_step`: `{ snapclient, airplay, spotify, dlna, usb }` (`1..50` `%` for network protocols default `3`; even `2..20` `%` for `usb` default `2`)
+  - `zero_is_mute`: `{ snapclient, airplay, spotify, dlna, usb }` (`true` = treating `0%` volume from remote client, Web UI slider, or encoder as muted; `false` = keeping `0%` unmuted; default `true` for `spotify`, `false` for all other protocols)
 
 Full live volume snapshot (`volume` + `arb_grace_ms`) is included on `GET /api/state` and `/api/state/stream`.
 
