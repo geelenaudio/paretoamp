@@ -227,9 +227,9 @@ static bool init_i2s() {
   const bool usb_low_latency =
       (g_cfg.getAudioSource() == geelen_idf::AudioSource::Usb);
   if (usb_low_latency) {
-    // Low-latency USB soundcard DMA (~11.6 ms: 4 * 128 frames @ 44.1 kHz); AudioEngine's PSRAM
+    // Low-latency USB soundcard DMA (~17.4 ms: 6 * 128 frames @ 44.1 kHz); AudioEngine's PSRAM
     // ring still buffers 240-750 ms for AirPlay/Spotify/Snapcast in USB + Auto-Switch.
-    chan_cfg.dma_desc_num = 4;
+    chan_cfg.dma_desc_num = 6;
     chan_cfg.dma_frame_num = 128;
   } else {
     // (~185ms: 16 * 512 frames). If `i2s_channel_write` often returns ESP_ERR_TIMEOUT (263)

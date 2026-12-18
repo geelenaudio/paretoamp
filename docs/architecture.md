@@ -25,13 +25,13 @@ flowchart LR
     TCPIP["tcpip_task (LwIP)"]
     DLNA_TX["dlna-ssdp (prio 5, 8 KiB)"]
     CSPOT["cspot player / mercury (Spotify Connect)"]
-    USB_PHY["TinyUSB UAC2 Task (prio 15)<br/>(48 kHz 16-bit Adaptive UAC2)"]
+    USB_PHY["TinyUSB UAC2 Task (prio 19)<br/>(48 kHz 16-bit Adaptive UAC2)"]
     LED["led (prio 3)<br/>WS2812 animator, PSRAM stack"]
   end
 
   subgraph Core1["Core 1 (Audio Path + Control Plane)"]
     AUDIO["audio_task (prio 20)<br/>SPSC ring -> 10-band O2 PEQ -> I2S"]
-    PUMP["usb_pump (prio 12)<br/>48->44.1 kHz Q16.16 + PI drift"]
+    PUMP["usb_pump (prio 16)<br/>48->44.1 kHz Q16.16 + PI drift"]
     HTTP["esp_http_server (httpd, prio 10)<br/>SPA + REST + /spotify_info + DLNA SOAP"]
     ARB["AudioArbitrator<br/>(Usb / Snapclient / AirPlay2 / Spotify / DLNA / MuteWait)"]
     SUP["supervisor (prio 8)<br/>geelen_event loop + O(1) cpu-sampler"]
@@ -73,9 +73,9 @@ static geelen_idf::A2dpSink g_a2dp;
 ```
 
 The audio task is pinned to Core 1 at priority 20 to outrank everything that
-might preempt it. `usb_pump` sits at prio 12 — above httpd at 10 — so SPA
-SSE accept/prune/JSON cannot stall PCM drainage; `httpd` stays below the
-pump (`cspot` player tasks run on Core 0 so Core 1 audio & HTTP remain uncontended).
+might preempt it. `usb_pump` sits at prio 16 — well above httpd at 10 — so SPA
+SSE accept/prune/JSON cannot stall PCM drainage; `TinyUSB` sits at prio 19 on Core 0
+(above `tiT` LwIP at 18 and `cspot`), keeping USB ISO RX uncontended even under Wi-Fi load.
 Other producers (Snapcast, AirPlay 1, MP3 streamer, voice) sit at prio 3–5 on
 Core 1 so they can never starve I2S, while Wi-Fi / TinyUSB / LwIP / Spotify run on
 Core 0. Note that periodic CPU sampling (`idf_cpu_sampler.cpp`) uses O(1)
@@ -98,7 +98,7 @@ static void audio_task(void*) {
 `AudioEngine` owns a PSRAM ring sized for ~2 s of stereo s16 at 44.1 kHz (`88,200` frames):
 
 - **Snapclient / default (`AUDIO_PREFILL_MS = 750`, `AUDIO_LOW_WATER_MS = 150`):** `16 × 512` frame I2S DMA (`~185.8 ms`) absorbs network jitter cleanly.
-- **USB mode (`AudioSource::Usb`, `~23.6 ms` total latency):** `init_i2s()` selects `4 × 128 = 512` frames (`~11.6 ms` DMA queue), and `AudioEngine` uses `kUsbPrefillMs = 30`, `kUsbLowWaterMs = 3`, steady-state `kUsbTargetFrames = 530` (`~12.0 ms` ring with software PI clock-drift compensation inside `±250` frames, `192 B` `StreamBuffer` trigger, `16`-packet TinyUSB OUT FIFO, `CONFIG_UAC_SPK_INTERVAL_MS=6`), and `AudioEngine::setDmaLatencyMs()` so AirPlay playtime sync remains accurate under USB + Auto-Switch preemption.
+- **USB mode (`AudioSource::Usb`, `~34.4 ms` total latency):** `init_i2s()` selects `6 × 128 = 768` frames (`~17.4 ms` DMA queue), and `AudioEngine` uses `kUsbPrefillMs = 35`, `kUsbLowWaterMs = 5`, steady-state `kUsbTargetFrames = 750` (`~17.0 ms` ring with software PI clock-drift compensation inside `±250` frames, `192 B` `StreamBuffer` trigger, `16`-packet TinyUSB OUT FIFO, `CONFIG_UAC_SPK_INTERVAL_MS=6`), and `AudioEngine::setDmaLatencyMs()` so AirPlay playtime sync remains accurate under USB + Auto-Switch preemption.
 - **AirPlay 2/1 & Spotify (`AudioArbitrator` live tuning):** `kAirplayPrefillMs = 240` / `kAirplayLowWaterMs = 40` and `kSpotifyPrefillMs = 300` / `kSpotifyLowWaterMs = 60`, with `AudioArbitrator` managing epoch-guarded `flush()` handoffs (`MuteWait` `1 s – 20 m` default `4 s`, plus per-protocol `Stop track to disconnect` timers). See [encoder_steering.md](encoder_steering.md) for volume/knob steering.
 
 `feedPCM` serializes multiple producers (`usb_pump`, `Snapclient`, `airplay`, `cspot`, `dlna-mp3`, `voice`) against each other with `producer_mutex_`, while `audio_task` reads atomics `ring_head_` / `ring_tail_` lock-free (SPSC). EQ + limiter + volume run inside `process()` on the consumer side.

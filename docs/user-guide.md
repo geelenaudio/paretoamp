@@ -15,7 +15,7 @@
 
 ## USB audio (S3 default mode) & USB + Auto-Switch
 
-On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into Windows, macOS, iOS, or Android enumerates a **48 kHz 16-bit stereo Adaptive UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~23.6 ms` end-to-end device latency).
+On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into Windows, macOS, iOS, or Android enumerates a **48 kHz 16-bit stereo Adaptive UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~34.4 ms` end-to-end device latency).
 
 - **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 2/1, Spotify Connect, and DLNA preempt/mute USB automatically and return via configurable `Encoder mute to disconnect` / per-protocol `Stop track to disconnect` timers.
 - **USB + Auto-Switch OFF:** standalone PC USB soundcard (network receivers stay idle).

@@ -6,14 +6,14 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ## `v0.2.8` (Merged `feat/encoder` → `main`) — Cross-OS Adaptive UAC2, Startup Stutter Fix, AirPlay `0%` Unmuted & Per-Protocol `0%` Mode Toggle
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `C310C0672C97B30B080B04BACF8B2DD363E9F2480092453C8437BB2579EA5C22`)
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `97086CD224949085FE6BD9C8BC40DD368A21DA80E37750E5AD227335326F2E43`)
 
 - **Cross-OS Adaptive UAC2 & USB Host Support (`components_s3/usb_device_uac/*`, `idf_usb_audio.*`, `idf_encoder.cpp`, `sdkconfig.usb_audio`):**
   - Switched from async feedback endpoint to **Adaptive Isochronous OUT** (`CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP = 0`, `TUSB_ISO_EP_ATT_ADAPTIVE`, self-powered `2 mA` config descriptor, explicit `FRONT_LEFT | FRONT_RIGHT` channel config), resolving choppy playback and non-functional knobs on **macOS** and **iOS** while keeping **Windows** and **Android** plug-and-play.
-  - Raised `CONFIG_UAC_TINYUSB_TASK_PRIORITY = 15` (Core 0) and added a software **PI clock-drift tracker** (`err * 6 + int_ppm` inside `±250` frames) in `idf_usb_audio.cpp`.
+  - Raised `CONFIG_UAC_TINYUSB_TASK_PRIORITY = 19` (Core 0, Kconfig range raised `1..20`, above `tiT` `18`) and `usb_pump` to `prio 16` (Core 1), and added a software **PI clock-drift tracker** (`err * 6 + int_ppm` inside `±250` frames) in `idf_usb_audio.cpp`.
   - Replaced closed-loop USB encoder sweeps with direct relative HID Consumer Control pulses (`usbAudioStepHidVolume()`, `usbAudioToggleHidMute()`, `10 ms` press / `16 ms` gap), keeping encoder rotation aligned across Windows, macOS, iOS, and Android, and clearing USB mute cleanly on clockwise turns (`detents > 0`).
-- **USB Startup Stutter Elimination (`tusb_config_uac.h`, `usb_device_uac.c`, `idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`):**
-  - Raised USB startup prefill to **`30 ms`** (`1323` frames, leaving `~811` frames after the initial `512`-frame I2S DMA prime burst) and lowered `low_water` to **`3 ms`** (`132` frames), nearly tripling startup jitter headroom while settling smoothly to `kUsbTargetFrames = 530` (`~23.6 ms` total latency).
+- **USB Startup & Steady-State Stutter Elimination (`idf_main.cpp`, `tusb_config_uac.h`, `usb_device_uac.c`, `idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`):**
+  - Tuned USB I2S DMA to `6 × 128` (`~17.4 ms`), raised startup prefill to **`35 ms`** (`1543` frames, leaving `~775` frames after DMA prime) and `low_water` to **`5 ms`** (`220` frames), and set steady-state `kUsbTargetFrames = 750` (`~34.4 ms` total latency with `~12 ms` steady-state jitter margin).
   - Raised `CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ` to **`16` packets** (`0 ms` added latency), removed the `new_play` `3 ms` holdback burst in `tud_audio_rx_done_isr`, and moved `s_pcm_sb`/resampler/idle-engine flushes synchronously into the `EV_USB_STOPPED` transition.
 - **Voice Boot Prompt Startup Stability (`idf_voice_feedback.cpp`):**
   - Raised `voice` task priority to `11` and primed `4096` frames before playback so `"Wi-Fi connected"` / mode announcements never underrun or quiet on boot.
