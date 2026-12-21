@@ -118,6 +118,11 @@ extern "C" void on_audio_stats_log_changed() {
 extern "C" void on_uart_logs_changed() {
   geelen_idf::logsSetUartEnabled(g_cfg.getUartLogsEnabled());
 }
+extern "C" void on_knob_logs_changed() {
+  const bool on = g_cfg.getKnobLogsEnabled();
+  geelen_idf::logsSetKnobEnabled(on);
+  geelen_idf::usbAudioSetKnobLogsEnabled(on);
+}
 
 /** Called from `idf_api.cpp` appendSystemMetrics — forwards to `g_engine`. */
 extern "C" void geelen_engine_read_output_meters(float* pl, float* pr, float* rl, float* rr) {
@@ -418,6 +423,8 @@ extern "C" void app_main(void) {
   geelen_idf::supervisorBegin();
   g_cfg.begin();
   geelen_idf::logsSetUartEnabled(g_cfg.getUartLogsEnabled());
+  geelen_idf::logsSetKnobEnabled(g_cfg.getKnobLogsEnabled());
+  geelen_idf::usbAudioSetKnobLogsEnabled(g_cfg.getKnobLogsEnabled());
   geelen_idf::identityInit(&g_cfg);
   // Bring up the Mode Manager once the config is loaded so its log line
   // shows the persisted source. No producers are wired through it yet

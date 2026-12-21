@@ -62,6 +62,7 @@ export const api = {
         voice_feedback: true,
         audio_stats_log: false,
         uart_logs: true,
+        knob_logs: false,
         _legacy: true,
       };
     }
@@ -170,6 +171,10 @@ export const api = {
 
   async setUartLogs(enabled) {
     return await j("POST", "/api/uart-logs", { enabled: !!enabled });
+  },
+
+  async setKnobLogs(enabled) {
+    return await j("POST", "/api/knob-logs", { enabled: !!enabled });
   },
 
   async setDeviceName(name) {

@@ -195,6 +195,7 @@ struct Config {
   bool voice_feedback;  // spoken SPIFFS prompts (mode / Wi‑Fi / BT)
   bool audio_stats_log; // periodic 1 s [Audio] buf/underrun/dma_wait telemetry log
   bool uart_logs;       // forward logs to UART0 (green TX LED); false still preserves hold blink + Web UI logs
+  bool knob_logs;       // emit per-step encoder/UAC/protocol volume & mute logs (default false to prevent USB stutter)
   WifiPsMode wifi_ps;   // Phase 5: Wi-Fi power-save selector
 };
 
@@ -369,6 +370,9 @@ class ConfigManager {
 
   bool getUartLogsEnabled() const { return config_.uart_logs; }
   void setUartLogsEnabled(bool on);
+
+  bool getKnobLogsEnabled() const { return config_.knob_logs; }
+  void setKnobLogsEnabled(bool on);
 
   // Classic PIN for legacy PIN_REQ (SSP phones often never ask). Four digits.
   bool getBtPin(char* out, size_t max_len) const;

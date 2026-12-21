@@ -18,6 +18,7 @@
 #include "idf_a2dp_sink.h"
 #include "idf_config_manager.h"
 #include "idf_led.h"
+#include "idf_logs.h"
 #include "idf_spotify.h"
 #include "idf_usb_audio.h"
 #include "idf_volume.h"
@@ -252,9 +253,11 @@ void encoder_task(void*) {
         volumeSetHoldAltActive(false);
         const bool rest_hw = target_is_hw(false);
         load_target_state(rest_hw, active_proto, &live_pct, &live_muted);
-        ESP_LOGI(TAG, "Hold released -> %s (%u%%)",
-                 rest_hw ? "Hardware Master" : volProtoName(active_proto),
-                 (unsigned)live_pct);
+        if (logsGetKnobEnabled()) {
+          ESP_LOGI(TAG, "Hold released -> %s (%u%%)",
+                   rest_hw ? "Hardware Master" : volProtoName(active_proto),
+                   (unsigned)live_pct);
+        }
       } else if (!pairing_fired) {
         live_muted = !live_muted;
         bool skip_usb_mute_toggle = false;

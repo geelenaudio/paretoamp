@@ -598,7 +598,10 @@ bool TrackQueue::skipTrackUnlocked(SkipDirection dir, bool expectNotify) {
 
   if (skipped) {
     // Update frame data
+    playbackState->innerFrame.state.has_playing_track_index = true;
     playbackState->innerFrame.state.playing_track_index = currentTracksIndex;
+    playbackState->innerFrame.state.has_index = true;
+    playbackState->innerFrame.state.index = currentTracksIndex;
 
     if (expectNotify) {
       // Reset position to zero
@@ -665,7 +668,8 @@ bool TrackQueue::hasTracks() {
 
 bool TrackQueue::isFinished() {
   std::scoped_lock lock(tracksMutex);
-  return currentTracksIndex >= currentTracks.size() - 1;
+  return currentTracks.empty() || currentTracksIndex < 0 ||
+         static_cast<size_t>(currentTracksIndex) + 1 >= currentTracks.size();
 }
 
 bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
@@ -674,13 +678,19 @@ bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
 
   // Copy requested track list
   currentTracks = playbackState->remoteTracks;
-  currentTracksIndex = playbackState->innerFrame.state.playing_track_index;
+  if (currentTracks.empty()) {
+    currentTracksIndex = -1;
+  } else {
+    const uint32_t idx = playbackState->innerFrame.state.playing_track_index;
+    currentTracksIndex = (idx < currentTracks.size()) ? (int16_t)idx : 0;
+  }
 
   if (initial) {
     // Clear preloaded tracks
     preloadedTracks.clear();
 
-    if (currentTracksIndex < currentTracks.size()) {
+    if (currentTracksIndex >= 0 &&
+        static_cast<size_t>(currentTracksIndex) < currentTracks.size()) {
       // Push a song on the preloaded queue
       queueNextTrack(0, requestedPosition);
     }
@@ -689,10 +699,11 @@ bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
     notifyPending = true;
 
     playableSemaphore->give();
-  } else if (!preloadedTracks.empty() && preloadedTracks[0]->loading) {
-    // try to not re-load track if we are still loading it
-
-    // remove everything except first track
+  } else if (!preloadedTracks.empty() && currentTracksIndex >= 0 &&
+             static_cast<size_t>(currentTracksIndex) < currentTracks.size() &&
+             (preloadedTracks[0]->loading ||
+              preloadedTracks[0]->ref == currentTracks[currentTracksIndex])) {
+    // Preserve the active/in-flight head track and only rebuild upcoming tracks.
     preloadedTracks.erase(preloadedTracks.begin() + 1, preloadedTracks.end());
 
     // Push a song on the preloaded queue
@@ -704,9 +715,13 @@ bool TrackQueue::updateTracks(uint32_t requestedPosition, bool initial) {
     // Clear preloaded tracks
     preloadedTracks.clear();
 
-    // Push a song on the preloaded queue
-    CSPOT_LOG(info, "Re-loading current track");
-    queueNextTrack(0, requestedPosition);
+    if (currentTracksIndex >= 0 &&
+        static_cast<size_t>(currentTracksIndex) < currentTracks.size()) {
+      CSPOT_LOG(info, "Re-loading current track");
+      queueNextTrack(0, requestedPosition);
+      notifyPending = true;
+    }
+    playableSemaphore->give();
   }
 
   if (processSemaphore) {

@@ -42,6 +42,7 @@ std::atomic<bool> g_subscriber_active{false};
 // from re-subscribing.
 std::atomic<uint32_t> g_subscriber_epoch{0};
 std::atomic<bool> g_uart_logs_enabled{true};
+std::atomic<bool> g_knob_logs_enabled{false};
 
 // Hook invoked by ESP_LOGx. Runs in whatever task emitted the log.
 int log_vprintf_hook(const char* fmt, va_list ap) {
@@ -278,6 +279,14 @@ void logsSetUartEnabled(bool enabled) {
 
 bool logsGetUartEnabled() {
   return g_uart_logs_enabled.load(std::memory_order_relaxed);
+}
+
+void logsSetKnobEnabled(bool enabled) {
+  g_knob_logs_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool logsGetKnobEnabled() {
+  return g_knob_logs_enabled.load(std::memory_order_relaxed);
 }
 
 void logsRegisterStream(httpd_handle_t server) {

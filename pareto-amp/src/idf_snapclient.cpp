@@ -14,6 +14,7 @@
 #include "idf_voice_feedback.h"
 #include "idf_identity.h"
 #include "idf_config_manager.h"
+#include "idf_logs.h"
 #include "idf_volume.h"
 
 #include "esp_heap_caps.h"
@@ -618,12 +619,14 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
   const bool is_active = (!silence_arb_ || !arbitrator().isActive() ||
                           arbitrator().canFeed(ArbOwner::Snapclient) || in_mute_grace);
   volumeOnProtocolRemote(VolProto::Snapclient, last_volume_, last_muted_, is_active);
-  if (is_active) {
-    ESP_LOGI(TAG, "ServerSettings applied: volume=%u muted=%d (effective=%u)",
-             (unsigned)last_volume_, (int)last_muted_, (unsigned)effective);
-  } else {
-    ESP_LOGI(TAG, "ServerSettings cached while background: volume=%u muted=%d",
-             (unsigned)last_volume_, (int)last_muted_);
+  if (logsGetKnobEnabled()) {
+    if (is_active) {
+      ESP_LOGI(TAG, "ServerSettings applied: volume=%u muted=%d (effective=%u)",
+               (unsigned)last_volume_, (int)last_muted_, (unsigned)effective);
+    } else {
+      ESP_LOGI(TAG, "ServerSettings cached while background: volume=%u muted=%d",
+               (unsigned)last_volume_, (int)last_muted_);
+    }
   }
 
   cJSON_Delete(root);

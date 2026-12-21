@@ -266,7 +266,8 @@ esp_err_t cspotPlayer::handleGET(httpd_req_t* request) {
     httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "No Zeroconf info");
     return ESP_FAIL;
   }
-  httpd_resp_set_hdr(request, "Content-type", "application/json");
+  httpd_resp_set_type(request, "application/json");
+  CSPOT_LOG(info, "Zeroconf GET info (len=%u)", (unsigned)body.size());
   httpd_resp_send(request, body.c_str(), body.size());
   return ESP_OK;
 }
@@ -321,8 +322,13 @@ esp_err_t cspotPlayer::handlePOST(httpd_req_t* request) {
             if (blob) blob->loadZeroconfQuery(queryMap);
           }
           clientConnected.give();
+        } else {
+          CSPOT_LOG(error, "Zeroconf POST empty queryMap (content_len=%d total=%d)",
+                    (int)request->content_len, total);
         }
       }
+    } else {
+      CSPOT_LOG(error, "Zeroconf POST invalid content_len=%d", (int)request->content_len);
     }
   } else {
     cJSON_AddNumberToObject(response, "status", 202);
@@ -333,7 +339,7 @@ esp_err_t cspotPlayer::handlePOST(httpd_req_t* request) {
 
   char* responseStr = cJSON_PrintUnformatted(response);
   cJSON_Delete(response);
-  httpd_resp_set_hdr(request, "Content-type", "application/json");
+  httpd_resp_set_type(request, "application/json");
   esp_err_t rc = httpd_resp_send(request, responseStr ? responseStr : "{}", HTTPD_RESP_USE_STRLEN);
   free(responseStr);
   return rc;
@@ -687,7 +693,7 @@ esp_err_t cspot_handle_http_get(httpd_req_t* request) {
 esp_err_t cspot_handle_http_post(httpd_req_t* request) {
   cspotPlayer* p = s_player;
   if (!p) {
-    httpd_resp_set_hdr(request, "Content-type", "application/json");
+    httpd_resp_set_type(request, "application/json");
     httpd_resp_send_500(request);
     return ESP_FAIL;
   }

@@ -58,6 +58,8 @@ export default function Logs({ api, toast }) {
   const [statsBusy, setStatsBusy] = useState(false);
   const [uartLogs, setUartLogs] = useState(true);
   const [uartBusy, setUartBusy] = useState(false);
+  const [knobLogs, setKnobLogs] = useState(false);
+  const [knobBusy, setKnobBusy] = useState(false);
 
   const listRef = useRef(null);
   const bufferRef = useRef([]); // full history, trimmed to MAX_BUFFER
@@ -79,6 +81,9 @@ export default function Logs({ api, toast }) {
       }
       if (s && s.uart_logs !== undefined) {
         setUartLogs(!!s.uart_logs);
+      }
+      if (s && s.knob_logs !== undefined) {
+        setKnobLogs(!!s.knob_logs);
       }
     });
   }, [api]);
@@ -234,6 +239,23 @@ export default function Logs({ api, toast }) {
           </span>
           ${t("log.uartLabel")}
         </label>
+        <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px; cursor:pointer;"
+               title=${t("log.knobTitle")}>
+          <span class="switch">
+            <input type="checkbox" checked=${knobLogs} disabled=${knobBusy}
+                   onChange=${(e) => toggleLogSwitch({
+                     enabled: e.target.checked,
+                     curVal: knobLogs,
+                     setVal: setKnobLogs,
+                     busy: knobBusy,
+                     setBusy: setKnobBusy,
+                     rpc: api?.setKnobLogs,
+                     toastKey: "log.knobToast",
+                   })} />
+            <span class="switch__slider"></span>
+          </span>
+          ${t("log.knobLabel")}
+        </label>
 
         <div class="logs-toolbar__group logs-toolbar__group--end">
           <button class="btn" onClick=${copyAll}>${t("log.copy")}</button>
@@ -241,7 +263,7 @@ export default function Logs({ api, toast }) {
         </div>
       </div>
       <div style="margin-top: var(--sp-2); color: var(--fg-2); font-size: 12px;">
-        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")} · ${t("log.uartHint")}
+        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")} · ${t("log.uartHint")} · ${t("log.knobHint")}
       </div>
     </div>
 

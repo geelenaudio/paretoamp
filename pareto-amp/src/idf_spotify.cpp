@@ -12,6 +12,7 @@
 #include "idf_config_manager.h"
 #include "idf_events.h"
 #include "idf_led.h"
+#include "idf_logs.h"
 #include "idf_mdns.h"
 #include "idf_voice_feedback.h"
 #include "idf_volume.h"
@@ -30,7 +31,7 @@ namespace {
 constexpr const char* TAG = "spotify";
 constexpr uint32_t kSpotifyPrefillMs = 300;
 constexpr uint32_t kSpotifyLowWaterMs = 60;
-constexpr size_t kSpotifyHighWaterFrames = geelen::SAMPLE_RATE;  // 1000 ms
+constexpr size_t kSpotifyHighWaterFrames = (geelen::SAMPLE_RATE * 9) / 5;  // 1800 ms (covers ~1.1 s TLS track handover)
 
 geelen::AudioEngine* s_engine = nullptr;
 ConfigManager* s_cfg = nullptr;
@@ -183,7 +184,9 @@ bool spotify_cmd_cb(cspot_event_t event, ...) {
       uint8_t pct = (uint8_t)((vol16 * 100 + 32767) / 65535);
       const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Spotify));
       volumeOnProtocolRemote(VolProto::Spotify, pct, false, is_active);
-      ESP_LOGI(TAG, "CSPOT_VOLUME: %d -> %u%%", vol16, (unsigned)pct);
+      if (logsGetKnobEnabled()) {
+        ESP_LOGI(TAG, "CSPOT_VOLUME: %d -> %u%%", vol16, (unsigned)pct);
+      }
       break;
     }
 
@@ -385,7 +388,9 @@ bool spotifyIsActive() {
 
 bool spotifyNextTrack() {
   if (!s_cspot || !spotifyIsActive()) return false;
-  ESP_LOGI(TAG, "next track requested via encoder");
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "next track requested via encoder");
+  }
   return cspot_cmd(s_cspot, CSPOT_NEXT, nullptr);
 }
 

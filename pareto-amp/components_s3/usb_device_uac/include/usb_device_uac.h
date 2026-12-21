@@ -62,6 +62,12 @@ void uac_device_set_feedback_ppm(int32_t ppm);
  */
 bool uac_device_hid_consumer_report(uint16_t usage_code);
 
+/**
+ * @brief Enable or disable per-tick UAC volume/mute INFO logs inside TinyUSB task.
+ * Disabled by default to avoid blocking ISO OUT packets on USB knob turns.
+ */
+void uac_device_set_knob_logs_enabled(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

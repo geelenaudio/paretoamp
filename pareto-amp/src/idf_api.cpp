@@ -78,6 +78,7 @@ extern "C" void on_channels_changed() __attribute__((weak));
 extern "C" void on_led_changed()      __attribute__((weak));
 extern "C" void on_audio_stats_log_changed() __attribute__((weak));
 extern "C" void on_uart_logs_changed() __attribute__((weak));
+extern "C" void on_knob_logs_changed() __attribute__((weak));
 // Reports the peak gain (dB) of the currently-enabled EQ cascade(s),
 // computed by sweeping the engine's biquad responses. Returns 0 if the
 // hook is absent so the UI still has a usable number.
@@ -500,6 +501,7 @@ cJSON* buildStateJson(ConfigManager* cfg) {
   cJSON_AddBoolToObject(root, "voice_feedback", cfg->getVoiceFeedbackEnabled());
   cJSON_AddBoolToObject(root, "audio_stats_log", cfg->getAudioStatsLogEnabled());
   cJSON_AddBoolToObject(root, "uart_logs", cfg->getUartLogsEnabled());
+  cJSON_AddBoolToObject(root, "knob_logs", cfg->getKnobLogsEnabled());
 
   // Monotonic version, useful as an ETag analogue and so SPA clients can
   // detect dropped frames in the SSE stream.
@@ -1467,6 +1469,25 @@ static esp_err_t handle_post_uart_logs(httpd_req_t* req) {
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddBoolToObject(rj, "enabled", cfg->getUartLogsEnabled());
+  return send_json(req, rj);
+}
+
+// ---- /api/knob-logs ------------------------------------------------------
+
+static esp_err_t handle_post_knob_logs(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const bool enabled = jbool(body, "enabled", cfg->getKnobLogsEnabled());
+  cfg->setKnobLogsEnabled(enabled);
+  cJSON_Delete(body);
+  if (&on_knob_logs_changed) on_knob_logs_changed();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getKnobLogsEnabled());
   return send_json(req, rj);
 }
 
@@ -2624,6 +2645,7 @@ void registerApiHandlers(void* server_handle, ConfigManager* cfg) {
   reg("/api/voice-feedback",     HTTP_POST,   handle_post_voice_feedback);
   reg("/api/audio-stats-log",    HTTP_POST,   handle_post_audio_stats_log);
   reg("/api/uart-logs",          HTTP_POST,   handle_post_uart_logs);
+  reg("/api/knob-logs",          HTTP_POST,   handle_post_knob_logs);
   reg("/api/device-name",        HTTP_POST,   handle_post_device_name);
   reg("/api/identity",           HTTP_GET,    handle_get_identity);
   reg("/api/identity",           HTTP_POST,   handle_post_identity);

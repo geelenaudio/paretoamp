@@ -16,6 +16,7 @@
 #include "idf_events.h"
 #include "idf_identity.h"
 #include "idf_led.h"
+#include "idf_logs.h"
 #include "idf_mdns.h"
 #include "idf_voice_feedback.h"
 #include "idf_volume.h"
@@ -166,7 +167,9 @@ static void cb_set_volume_db(float volume_db) {
   s_ap_vol_inited.store(true, std::memory_order_release);
   const bool is_active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::AirPlay));
   volumeOnProtocolRemote(VolProto::AirPlay, pct, muted, is_active);
-  ESP_LOGI(TAG, "AirPlay volume: db=%.2f -> %u%% (muted=%d)", volume_db, (unsigned)pct, (int)muted);
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "AirPlay volume: db=%.2f -> %u%% (muted=%d)", volume_db, (unsigned)pct, (int)muted);
+  }
 }
 
 static void cb_on_activity(bool active) {
@@ -599,6 +602,7 @@ void airplaySetRemoteVolumePct(uint8_t pct, bool muted) {
 #include "idf_events.h"
 #include "idf_identity.h"
 #include "idf_led.h"
+#include "idf_logs.h"
 #include "idf_mdns.h"
 #include "idf_voice_feedback.h"
 #include "idf_volume.h"
@@ -831,7 +835,9 @@ bool on_raop_cmd(raop_event_t event, ...) {
           s_engine->setMuted(true);
           if (geelen_hal::dacHasHwVolume()) geelen_hal::dacSetVolume(0);
           ledShowVolume(0, true);
-          ESP_LOGI(TAG, "RAOP_VOLUME: muted (db=%.2f)", db);
+          if (logsGetKnobEnabled()) {
+            ESP_LOGI(TAG, "RAOP_VOLUME: muted (db=%.2f)", db);
+          }
         } else {
           uint8_t pct = map_raop_db_to_pct(db);
           s_engine->setMuted(false);
@@ -842,7 +848,9 @@ bool on_raop_cmd(raop_event_t event, ...) {
             s_engine->setVolume(pct);
           }
           ledShowVolume(pct, false);
-          ESP_LOGI(TAG, "RAOP_VOLUME: db=%.2f -> %u%%", db, (unsigned)pct);
+          if (logsGetKnobEnabled()) {
+            ESP_LOGI(TAG, "RAOP_VOLUME: db=%.2f -> %u%%", db, (unsigned)pct);
+          }
         }
       }
       break;

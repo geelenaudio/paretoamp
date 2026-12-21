@@ -103,24 +103,52 @@ void PlaybackState::setPlaybackState(const PlaybackState::State state) {
       break;
     case State::Stopped:
       break;
-    case State::Paused:
+    case State::Paused: {
       // Update state and recalculate current song position
       innerFrame.state.status = PlayStatus_kPlayStatusPause;
-      uint32_t diff = ctx->timeProvider->getSyncedTimestamp() -
-                      innerFrame.state.position_measured_at;
+      const uint64_t now = ctx->timeProvider->getSyncedTimestamp();
+      const uint64_t measured = innerFrame.state.position_measured_at;
+      const uint32_t diff =
+          (measured > 0 && now > measured) ? (uint32_t)(now - measured) : 0;
       this->updatePositionMs(innerFrame.state.position_ms + diff);
       break;
+    }
   }
 }
 
 void PlaybackState::syncWithRemote() {
-  innerFrame.state.context_uri = (char*)realloc(
-      innerFrame.state.context_uri, strlen(remoteFrame.state.context_uri) + 1);
+  if (remoteFrame.state.context_uri && remoteFrame.state.context_uri[0]) {
+    char* next_uri = (char*)realloc(
+        innerFrame.state.context_uri, strlen(remoteFrame.state.context_uri) + 1);
+    if (next_uri) {
+      innerFrame.state.context_uri = next_uri;
+      strcpy(innerFrame.state.context_uri, remoteFrame.state.context_uri);
+    }
+  }
 
-  strcpy(innerFrame.state.context_uri, remoteFrame.state.context_uri);
+  uint32_t track_idx = 0;
+  if (remoteFrame.state.has_playing_track_index) {
+    track_idx = remoteFrame.state.playing_track_index;
+  } else if (remoteFrame.state.has_index) {
+    track_idx = remoteFrame.state.index;
+  }
+  if (!remoteTracks.empty() && track_idx >= remoteTracks.size()) {
+    track_idx = 0;
+  }
 
   innerFrame.state.has_playing_track_index = true;
-  innerFrame.state.playing_track_index = remoteFrame.state.playing_track_index;
+  innerFrame.state.playing_track_index = track_idx;
+  innerFrame.state.has_index = true;
+  innerFrame.state.index = remoteFrame.state.has_index ? remoteFrame.state.index : track_idx;
+
+  if (remoteFrame.state.has_shuffle) {
+    innerFrame.state.has_shuffle = true;
+    innerFrame.state.shuffle = remoteFrame.state.shuffle;
+  }
+  if (remoteFrame.state.has_repeat) {
+    innerFrame.state.has_repeat = true;
+    innerFrame.state.repeat = remoteFrame.state.repeat;
+  }
 }
 
 bool PlaybackState::isActive() {

@@ -18,6 +18,7 @@
 #include "idf_config_manager.h"
 #include "idf_events.h"
 #include "idf_identity.h"
+#include "idf_logs.h"
 #include "idf_voice_feedback.h"
 #include "idf_volume.h"
 
@@ -486,7 +487,7 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
 
 void pumpTask(void* /*arg*/) {
   size_t prefix = 0;
-  ESP_LOGI(TAG, "usb_pump up (core 0, prio 10, host %u Hz -> %u Hz)",
+  ESP_LOGI(TAG, "usb_pump up (core 1, prio 16, host %u Hz -> %u Hz)",
            (unsigned)kHostRateHz, (unsigned)geelen::SAMPLE_RATE);
   for (;;) {
     if (s_streaming_evt_pending.exchange(false, std::memory_order_acquire)) {
@@ -705,6 +706,10 @@ bool usbAudioIsHostMuted() {
   return m;
 }
 
+void usbAudioSetKnobLogsEnabled(bool enabled) {
+  uac_device_set_knob_logs_enabled(enabled);
+}
+
 bool usbAudioIsActive() {
   return s_up.load(std::memory_order_acquire) &&
          (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
@@ -717,7 +722,9 @@ bool usbAudioNextTrack() {
   s_hid_next_retries = 0;
   taskEXIT_CRITICAL(&s_hid_mux);
 
-  ESP_LOGI(TAG, "next track requested via encoder (HID Scan Next Track)");
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "next track requested via encoder (HID Scan Next Track)");
+  }
   if (!esp_timer_is_active(s_hid_timer)) {
     esp_timer_start_once(s_hid_timer, 1000);
   }

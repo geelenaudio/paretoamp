@@ -13,8 +13,10 @@ TrackReference::TrackReference() : type(Type::TRACK) {}
 
 void TrackReference::decodeURI() {
   if (gid.size() == 0) {
+    if (uri.empty()) return;
     // Episode GID is being fetched via base62 encoded URI
-    auto idString = uri.substr(uri.find_last_of(":") + 1, uri.size());
+    const size_t colon = uri.find_last_of(":");
+    auto idString = (colon == std::string::npos) ? uri : uri.substr(colon + 1);
     gid = {0};
 
     std::string_view alphabet(base62Alphabet);

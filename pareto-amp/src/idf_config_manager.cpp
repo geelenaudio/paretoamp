@@ -145,6 +145,7 @@ static const char* NVS_KEY_ARB_SNAP      = "arb_snap";
 static const char* NVS_KEY_VOICE_FB     = "voice_fb";
 static const char* NVS_KEY_AUDIO_LOG    = "audio_log";
 static const char* NVS_KEY_UART_LOG     = "uart_log";
+static const char* NVS_KEY_KNOB_LOG     = "knob_log";
 static const char* NVS_KEY_WIFI_PS      = "wifi_ps";
 static const char* NVS_KEY_TT_FREQ     = "tt_freq";
 static const char* NVS_KEY_TT_AMP      = "tt_amp";
@@ -328,6 +329,7 @@ void ConfigManager::loadDefaults() {
   config_.voice_feedback = true;
   config_.audio_stats_log = false;
   config_.uart_logs = true;
+  config_.knob_logs = false;
   config_.wifi_ps = WifiPsMode::None;
 
 #if HAL_HAS_USB_AUDIO
@@ -738,6 +740,7 @@ bool ConfigManager::load() {
   config_.voice_feedback = nvsGetBool(h, NVS_KEY_VOICE_FB, true);
   config_.audio_stats_log = nvsGetBool(h, NVS_KEY_AUDIO_LOG, false);
   config_.uart_logs = nvsGetBool(h, NVS_KEY_UART_LOG, true);
+  config_.knob_logs = nvsGetBool(h, NVS_KEY_KNOB_LOG, false);
   if (nvs_get_u8(h, NVS_KEY_WIFI_PS, &tmp8) == ESP_OK && tmp8 <= 2u) {
     config_.wifi_ps = (WifiPsMode)tmp8;
   } else {
@@ -945,6 +948,7 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_VOICE_FB, config_.voice_feedback ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_AUDIO_LOG, config_.audio_stats_log ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_UART_LOG, config_.uart_logs ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_KNOB_LOG, config_.knob_logs ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_WIFI_PS, (uint8_t)config_.wifi_ps);
   }
   if (dm & D_TESTTONE) {
@@ -1524,6 +1528,11 @@ void ConfigManager::setAudioStatsLogEnabled(bool on) {
 
 void ConfigManager::setUartLogsEnabled(bool on) {
   config_.uart_logs = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setKnobLogsEnabled(bool on) {
+  config_.knob_logs = on;
   markDirtyNet();
 }
 

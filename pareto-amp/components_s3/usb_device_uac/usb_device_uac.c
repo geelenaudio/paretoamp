@@ -69,6 +69,7 @@ typedef struct {
 } uac_device_t;
 
 static uac_device_t *s_uac_device = NULL;
+static volatile bool s_uac_knob_logs = false;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define UAC_ENTER_CRITICAL()    portENTER_CRITICAL(&s_mux)
 #define UAC_EXIT_CRITICAL()     portEXIT_CRITICAL(&s_mux)
@@ -271,7 +272,9 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE) {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_1_t));
         s_uac_device->mute[request->bChannelNumber] = ((audio_control_cur_1_t const *)buf)->bCur;
-        ESP_LOGI(TAG, "UAC mute ch=%u val=%d", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
+        if (s_uac_knob_logs) {
+            ESP_LOGI(TAG, "UAC mute ch=%u val=%d", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
+        }
         if (s_uac_device->user_cfg.set_mute_cb) {
             s_uac_device->user_cfg.set_mute_cb(s_uac_device->mute[request->bChannelNumber], s_uac_device->user_cfg.cb_ctx);
         }
@@ -293,8 +296,10 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
             if (volume < 1) volume = 1;
             if (volume > 100) volume = 100;
         }
-        ESP_LOGI(TAG, "UAC vol ch=%u raw=0x%04x (%.2f dB -> %d%%)", request->bChannelNumber,
-                 (unsigned)(uint16_t)s_uac_device->volume[request->bChannelNumber], db_f, volume);
+        if (s_uac_knob_logs) {
+            ESP_LOGI(TAG, "UAC vol ch=%u raw=0x%04x (%.2f dB -> %d%%)", request->bChannelNumber,
+                     (unsigned)(uint16_t)s_uac_device->volume[request->bChannelNumber], db_f, volume);
+        }
         if (s_uac_device->user_cfg.set_volume_cb) {
             s_uac_device->user_cfg.set_volume_cb(volume, s_uac_device->user_cfg.cb_ctx);
         }
@@ -610,4 +615,9 @@ bool uac_device_hid_consumer_report(uint16_t usage_code)
     (void) usage_code;
     return false;
 #endif
+}
+
+void uac_device_set_knob_logs_enabled(bool enabled)
+{
+    s_uac_knob_logs = enabled;
 }

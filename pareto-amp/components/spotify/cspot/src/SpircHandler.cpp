@@ -129,6 +129,10 @@ void SpircHandler::disconnect() {
 void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
   // Decode received spirc frame
   const bool decodedOk = playbackState->decodeRemoteFrame(data);
+  if (!decodedOk && !playbackState->remoteFrame.has_typ) {
+    CSPOT_LOG(error, "Ignoring undecoded Spirc frame without typ (bytes=%u)", (unsigned)data.size());
+    return;
+  }
 
   switch (playbackState->remoteFrame.typ) {
     case MessageType_kMessageTypeNotify: {
@@ -207,7 +211,7 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
     case MessageType_kMessageTypeLoad: {
       this->trackPlayer->start();
 
-      CSPOT_LOG(debug, "Load frame decoded=%d bytes=%u tracks=%u has_state=%d ctx=%s idx=%u play_idx=%u",
+      CSPOT_LOG(info, "Load frame decoded=%d bytes=%u tracks=%u has_state=%d ctx=%s idx=%u play_idx=%u",
                 (int)decodedOk, (unsigned)data.size(),
                 (unsigned)playbackState->remoteTracks.size(),
                 (int)playbackState->remoteFrame.has_state,
@@ -227,18 +231,25 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
       playbackState->setActive(true);
       this->activatedAtLocalMs = getCurrentTimestamp();
 
-      playbackState->updatePositionMs(playbackState->remoteFrame.position);
-      playbackState->setPlaybackState(PlaybackState::State::Playing);
-
       playbackState->syncWithRemote();
+
+      const uint32_t loadPosMs = playbackState->remoteFrame.state.has_position_ms
+                                     ? playbackState->remoteFrame.state.position_ms
+                                     : playbackState->remoteFrame.position;
+      const bool startPaused =
+          playbackState->remoteFrame.state.has_status &&
+          playbackState->remoteFrame.state.status == PlayStatus_kPlayStatusPause;
+
+      playbackState->updatePositionMs(loadPosMs);
+      playbackState->setPlaybackState(startPaused ? PlaybackState::State::Paused
+                                                  : PlaybackState::State::Playing);
 
       // Reset before queuing so TrackPlayer does not consume the new track
       // prior to pendingReset being latched.
-      trackPlayer->resetState();
+      trackPlayer->resetState(startPaused);
 
       // Update track list in case we have a new one
-      trackQueue->updateTracks(playbackState->remoteFrame.state.position_ms,
-                               true);
+      trackQueue->updateTracks(loadPosMs, true);
 
       this->notify();
       break;
@@ -246,14 +257,26 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
     case MessageType_kMessageTypeReplace: {
       CSPOT_LOG(debug, "Got replace frame %d",
                 playbackState->remoteTracks.size());
+      if (playbackState->remoteTracks.empty()) {
+        CSPOT_LOG(info, "Ignoring empty replace frame to preserve current queue");
+        break;
+      }
+      const uint64_t nowTs = ctx->timeProvider->getSyncedTimestamp();
+      const uint64_t measuredTs = playbackState->innerFrame.state.position_measured_at;
+      const uint64_t elapsedMs =
+          (measuredTs > 0 && nowTs > measuredTs) ? (nowTs - measuredTs) : 0;
+      const uint32_t clampedElapsed = elapsedMs > 600000ULL ? 0U : (uint32_t)elapsedMs;
+      const uint32_t basePosMs = playbackState->remoteFrame.state.has_position_ms
+                                     ? playbackState->remoteFrame.state.position_ms
+                                     : playbackState->innerFrame.state.position_ms;
+      const bool isPlaying =
+          playbackState->innerFrame.state.status == PlayStatus_kPlayStatusPlay;
+      const uint32_t reqPosMs = basePosMs + (isPlaying ? clampedElapsed : 0U);
+
       playbackState->syncWithRemote();
 
       // 1st track is the current one, but update the position
-      bool cleared = trackQueue->updateTracks(
-          playbackState->remoteFrame.state.position_ms +
-              ctx->timeProvider->getSyncedTimestamp() -
-              playbackState->innerFrame.state.position_measured_at,
-          false);
+      bool cleared = trackQueue->updateTracks(reqPosMs, false);
 
       this->notify();
 
@@ -266,11 +289,23 @@ void SpircHandler::handleFrame(std::vector<uint8_t>& data) {
     }
     case MessageType_kMessageTypeShuffle: {
       CSPOT_LOG(debug, "Got shuffle frame");
+      if (playbackState->remoteFrame.has_state &&
+          playbackState->remoteFrame.state.has_shuffle) {
+        playbackState->innerFrame.state.has_shuffle = true;
+        playbackState->innerFrame.state.shuffle =
+            playbackState->remoteFrame.state.shuffle;
+      }
       this->notify();
       break;
     }
     case MessageType_kMessageTypeRepeat: {
       CSPOT_LOG(debug, "Got repeat frame");
+      if (playbackState->remoteFrame.has_state &&
+          playbackState->remoteFrame.state.has_repeat) {
+        playbackState->innerFrame.state.has_repeat = true;
+        playbackState->innerFrame.state.repeat =
+            playbackState->remoteFrame.state.repeat;
+      }
       this->notify();
       break;
     }

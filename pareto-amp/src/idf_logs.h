@@ -28,6 +28,11 @@ void logsInit();
 void logsSetUartEnabled(bool enabled);
 bool logsGetUartEnabled();
 
+// Enable/disable per-step knob/UAC/protocol volume & mute logs (default false
+// to prevent TinyUSB control-path stalls during USB knob stepping).
+void logsSetKnobEnabled(bool enabled);
+bool logsGetKnobEnabled();
+
 // Register the SSE endpoint under /api/logs/stream. Called from
 // registerApiHandlers once the ring is alive.
 void logsRegisterStream(httpd_handle_t server);

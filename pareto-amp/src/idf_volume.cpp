@@ -10,6 +10,7 @@
 #include "idf_audio_arbitrator.h"
 #include "idf_config_manager.h"
 #include "idf_led.h"
+#include "idf_logs.h"
 #include "idf_snapclient.h"
 #include "idf_spotify.h"
 #include "idf_state_stream.h"
@@ -263,10 +264,12 @@ void volumeOnMasterChanged() {
   ledShowVolume(pct, muted);
   stateStreamMarkDirty();
 
-  ESP_LOGI(TAG, "master L=%u R=%u muted=%d enc=%s active=%s(%u%%)",
-           (unsigned)m_l, (unsigned)m_r, (int)muted,
-           s_cfg->getVolumeMode() == VolumeMode::Hardware ? "hw" : "sw",
-           volProtoName(volumeActiveProto()), (unsigned)volumeGetProtoPct(volumeActiveProto()));
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "master L=%u R=%u muted=%d enc=%s active=%s(%u%%)",
+             (unsigned)m_l, (unsigned)m_r, (int)muted,
+             s_cfg->getVolumeMode() == VolumeMode::Hardware ? "hw" : "sw",
+             volProtoName(volumeActiveProto()), (unsigned)volumeGetProtoPct(volumeActiveProto()));
+  }
 }
 
 void volumeOnEncoderMasterLive(uint8_t pct, bool muted) {
