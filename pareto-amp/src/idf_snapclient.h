@@ -58,8 +58,15 @@ class Snapclient {
   void checkSilenceRelease(int64_t now_ms);
   void applyCachedVolume();
   void feedStereoAligned(const uint8_t* data, size_t len);
+  void resampleAndFeed(const uint8_t* data, size_t aligned_bytes);
+  void resetResampler();
   bool silence_arb_{false};
   bool was_arb_feeding_{false};
+  bool resamp_active_{false};
+  bool resamp_have_carry_{false};
+  uint32_t resamp_pos_q16_{0};
+  int16_t resamp_carry_[2]{0, 0};
+  uint32_t resamp_step_q16_{65536u};
   uint8_t active_chunk_streak_{0};
   int64_t last_nonzero_ms_{0};
   uint16_t time_seq_{0};

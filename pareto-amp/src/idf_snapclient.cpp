@@ -540,6 +540,7 @@ void Snapclient::disconnect() {
   active_chunk_streak_ = 0;
   last_nonzero_ms_ = 0;
   pcm_carry_len_ = 0;
+  resetResampler();
   if (silence_arb_ && arbitrator().isActive() && arbitrator().canFeed(ArbOwner::Snapclient)) {
     arbitrator().releaseOwnership(ArbOwner::Snapclient);
   }
@@ -655,6 +656,91 @@ void Snapclient::applyServerSettings(const char* json, size_t len) {
 //  3. For WireChunk, strip the 8-byte tv timestamp at the start of the
 //     payload and feed the rest to the audio engine. We track `ts_consumed`
 //     across recvs so a TCP-split frame is still fed correctly.
+namespace {
+constexpr size_t kSnapResampInMaxFrames = 128;
+constexpr size_t kSnapResampStartFrames = 57330u;   // 1.30 s: engage trim
+constexpr size_t kSnapResampStopFrames  = 35280u;   // 0.80 s: disengage trim
+constexpr size_t kSnapSilentDropFrames  = 52920u;   // 1.20 s: drop silent slices
+constexpr size_t kSnapResampMidFrames   = 74970u;   // 1.70 s: +4000 ppm
+constexpr size_t kSnapResampHighFrames  = 81585u;   // 1.85 s: +8000 ppm
+
+constexpr uint32_t kSnapStepLowQ16  = 65667u;       // +2000 ppm (~88 frames/s)
+constexpr uint32_t kSnapStepMidQ16  = 65798u;       // +4000 ppm (~176 frames/s)
+constexpr uint32_t kSnapStepHighQ16 = 66060u;       // +8000 ppm (~353 frames/s)
+
+// Static .bss scratch buffers to keep the 4096 B snap task stack safe.
+int16_t s_snap_resamp_win[(kSnapResampInMaxFrames + 1) * 2];
+int16_t s_snap_resamp_out[(kSnapResampInMaxFrames + 2) * 2];
+}  // namespace
+
+void Snapclient::resetResampler() {
+  resamp_active_ = false;
+  resamp_have_carry_ = false;
+  resamp_pos_q16_ = 0;
+  resamp_carry_[0] = 0;
+  resamp_carry_[1] = 0;
+  resamp_step_q16_ = 65536u;
+}
+
+void Snapclient::resampleAndFeed(const uint8_t* data, size_t aligned_bytes) {
+  if (!engine_ || !data || aligned_bytes < 4) return;
+  if (!resamp_active_) {
+    engine_->feedPCM(data, aligned_bytes);
+    return;
+  }
+
+  size_t frames_left = aligned_bytes / 4u;
+  const uint8_t* in = data;
+  while (frames_left > 0) {
+    const size_t n = frames_left > kSnapResampInMaxFrames ? kSnapResampInMaxFrames : frames_left;
+    size_t total = 0;
+    if (resamp_have_carry_) {
+      s_snap_resamp_win[0] = resamp_carry_[0];
+      s_snap_resamp_win[1] = resamp_carry_[1];
+      std::memcpy(s_snap_resamp_win + 2, in, n * 4u);
+      total = n + 1u;
+    } else {
+      std::memcpy(s_snap_resamp_win, in, n * 4u);
+      total = n;
+    }
+
+    if (total < 2u) {
+      resamp_carry_[0] = s_snap_resamp_win[0];
+      resamp_carry_[1] = s_snap_resamp_win[1];
+      resamp_have_carry_ = true;
+      break;
+    }
+
+    const uint32_t limit_q16 = static_cast<uint32_t>(total - 1u) << 16;
+    size_t out_frames = 0;
+    while (resamp_pos_q16_ < limit_q16) {
+      const size_t idx = resamp_pos_q16_ >> 16;
+      const int32_t frac = static_cast<int32_t>(resamp_pos_q16_ & 0xFFFFu);
+      const int32_t inv = 65536 - frac;
+      const int16_t* f0 = s_snap_resamp_win + idx * 2u;
+      const int16_t* f1 = f0 + 2u;
+      s_snap_resamp_out[out_frames * 2u] =
+          static_cast<int16_t>((static_cast<int32_t>(f0[0]) * inv + static_cast<int32_t>(f1[0]) * frac) >> 16);
+      s_snap_resamp_out[out_frames * 2u + 1u] =
+          static_cast<int16_t>((static_cast<int32_t>(f0[1]) * inv + static_cast<int32_t>(f1[1]) * frac) >> 16);
+      out_frames++;
+      resamp_pos_q16_ += resamp_step_q16_;
+    }
+
+    resamp_pos_q16_ -= limit_q16;
+    resamp_carry_[0] = s_snap_resamp_win[(total - 1u) * 2u];
+    resamp_carry_[1] = s_snap_resamp_win[(total - 1u) * 2u + 1u];
+    resamp_have_carry_ = true;
+
+    if (out_frames > 0) {
+      engine_->feedPCM(reinterpret_cast<const uint8_t*>(s_snap_resamp_out), out_frames * 4u);
+    }
+
+    in += n * 4u;
+    frames_left -= n;
+  }
+}
+
 void Snapclient::feedStereoAligned(const uint8_t* data, size_t len) {
   if (!engine_ || !data || len == 0) return;
   size_t off = 0;
@@ -665,14 +751,14 @@ void Snapclient::feedStereoAligned(const uint8_t* data, size_t len) {
     pcm_carry_len_ += take;
     off += take;
     if (pcm_carry_len_ == 4) {
-      engine_->feedPCM(pcm_carry_, 4);
+      resampleAndFeed(pcm_carry_, 4);
       pcm_carry_len_ = 0;
     }
   }
   const size_t rem = len - off;
   const size_t aligned = rem & ~(size_t)3;
   if (aligned > 0) {
-    engine_->feedPCM(data + off, aligned);
+    resampleAndFeed(data + off, aligned);
   }
   const size_t tail = rem - aligned;
   if (tail > 0) {
@@ -698,6 +784,7 @@ void Snapclient::tick() {
     const bool feeding = arbitrator().canFeed(ArbOwner::Snapclient);
     if (feeding && !was_arb_feeding_) {
       last_nonzero_ms_ = esp_timer_get_time() / 1000LL;
+      resetResampler();
     }
     was_arb_feeding_ = feeding;
   }
@@ -789,6 +876,26 @@ void Snapclient::tick() {
   size_t ts_consumed = 0;  // only meaningful for WireChunk
   bool chunk_has_audio = false;
   pcm_carry_len_ = 0;
+  size_t chunk_fill_frames = 0;
+  if (type == geelen::SNAPCAST_MSG_WIRE_CHUNK && engine_) {
+    chunk_fill_frames = engine_->bufferedFrames();
+    if (!resamp_active_ && chunk_fill_frames > kSnapResampStartFrames) {
+      resamp_active_ = true;
+      resamp_have_carry_ = false;
+      resamp_pos_q16_ = 0;
+    } else if (resamp_active_ && chunk_fill_frames < kSnapResampStopFrames) {
+      resetResampler();
+    }
+    if (resamp_active_) {
+      if (chunk_fill_frames > kSnapResampHighFrames) {
+        resamp_step_q16_ = kSnapStepHighQ16;
+      } else if (chunk_fill_frames > kSnapResampMidFrames) {
+        resamp_step_q16_ = kSnapStepMidQ16;
+      } else {
+        resamp_step_q16_ = kSnapStepLowQ16;
+      }
+    }
+  }
   int payload_eagain_retries = 0;
   while (remaining > 0) {
     const size_t want = remaining > READ_BUF_SIZE ? READ_BUF_SIZE : remaining;
@@ -829,12 +936,14 @@ void Snapclient::tick() {
     }
 
     const size_t pcm_len = (size_t)n - off;
+    bool slice_has_audio = false;
     if (silence_arb_ && pcm_len >= 2) {
       const uint8_t* p = buf_ + off;
       for (size_t i = 0; i + 1 < pcm_len; i += 2) {
         int16_t s = 0;
         std::memcpy(&s, p + i, sizeof(s));
         if (s > 16 || s < -16) {
+          slice_has_audio = true;
           chunk_has_audio = true;
           break;
         }
@@ -842,13 +951,21 @@ void Snapclient::tick() {
     }
 
     const bool snap_muted = last_muted_ || volumeGetProtoMuted(VolProto::Snapclient);
+    const bool drop_silent_slice =
+        silence_arb_ && !slice_has_audio && chunk_fill_frames > kSnapSilentDropFrames &&
+        pcm_carry_len_ == 0 && (pcm_len & 3u) == 0u;
     if (!geelen_idf::voiceFeedbackActive() && pcm_len > 0) {
       if (arbitrator().canFeed(ArbOwner::Snapclient)) {
-        feedStereoAligned(buf_ + off, pcm_len);
+        if (drop_silent_slice) {
+          resetResampler();
+        } else {
+          feedStereoAligned(buf_ + off, pcm_len);
+        }
       } else if (!snap_muted && silence_arb_ && chunk_has_audio && active_chunk_streak_ >= 2) {
         // Preemption on the final slice of a streak so audio starts immediately.
         if (arbitrator().requestOwnership(ArbOwner::Snapclient)) {
           last_nonzero_ms_ = esp_timer_get_time() / 1000LL;
+          resetResampler();
           applyCachedVolume();
           feedStereoAligned(buf_ + off, pcm_len);
         }
