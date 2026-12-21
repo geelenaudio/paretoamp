@@ -6,7 +6,7 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ## `v0.2.8` (Merged `feat/encoder` → `main`) — Cross-OS Adaptive UAC2, Startup Stutter Fix, AirPlay `0%` Unmuted & Per-Protocol `0%` Mode Toggle
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `97086CD224949085FE6BD9C8BC40DD368A21DA80E37750E5AD227335326F2E43`)
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `29F39A5850BEC4E6E1FDD16D84C669282354C3823279D2F5DCF33A2893607E21`)
 
 - **Cross-OS Adaptive UAC2 & USB Host Support (`components_s3/usb_device_uac/*`, `idf_usb_audio.*`, `idf_encoder.cpp`, `sdkconfig.usb_audio`):**
   - Switched from async feedback endpoint to **Adaptive Isochronous OUT** (`CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP = 0`, `TUSB_ISO_EP_ATT_ADAPTIVE`, self-powered `2 mA` config descriptor, explicit `FRONT_LEFT | FRONT_RIGHT` channel config), resolving choppy playback and non-functional knobs on **macOS** and **iOS** while keeping **Windows** and **Android** plug-and-play.
@@ -20,6 +20,10 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 - **AirPlay `0%` Unmuted & Per-Protocol `At 0% volume` Toggle (`idf_config_manager.*`, `idf_api.cpp`, `idf_volume.*`, `idf_airplay.cpp`, `idf_dlna.cpp`, `idf_encoder.cpp`, `web/pages/audio.js`, `web/i18n.js`):**
   - Added per-protocol `zero_is_mute` (`NVS zero_mute` bitmask, default `true` for `Spotify`, `false` for `Snapclient` / `AirPlay` / `DLNA` / `USB`; exposed on `/api/state` and `POST /api/volume/settings`) plus the **At 0% volume** (`Keep unmuted` / `Mute`) pill toggle at the end of every protocol block in **Audio**.
   - Updated `idf_airplay.cpp` (`cb_set_volume_db`, `airplaySetRemoteVolumePct`, `s_pushing_local_vol`) so incoming iOS/macOS/AirMusic `0%` (`-30 dB` / `-144 dB`) obeys the toggle (`Keep unmuted` by default, no false red LED or echo mute lock), while `0% = Mute` triggers mute/red LED/`MuteWait` consistently from remote clients, Web UI slider, and EC11 encoder and unmutes cleanly when stepping up or clicking Unmute (`s_pre_zero_pct` / `s_zero_auto_muted`).
+- **Spotify Connect Handover & `Knob / volume logs` Switch (`components/spotify/*`, `idf_spotify.cpp`, `idf_logs.*`, `usb_device_uac.*`, `idf_api.cpp`, `web/pages/logs.js`, `web/i18n.js`):**
+  - Added the **Knob / volume logs** toggle (`NVS knob_log`, default `false`, `POST /api/knob-logs`, EN/PL Logs UI) gating UAC volume/mute, encoder hold log (keeping green TX LED blink), master/Spotify/AirPlay volume, and Snapclient settings logs to prevent USB knob-stepping stutter.
+  - Raised `kSpotifyHighWaterFrames` from `1000 ms` to **`1800 ms`** (`79,380/88,200` frames, zero extra RAM / USB latency impact) to absorb `~1.06 s` TLS gaps across Spotify track transitions, switched `/spotify_info` to a single `Content-Type: application/json` header (`httpd_resp_set_type`), and improved `cspot` handover (`syncWithRemote()` / `Replace` / `Pause` / `isFinished()` / `decodeURI()` guards, `!remoteFrame.has_typ` partial-decode guard, and omitting synthetic `State.index` so receiver → Windows handover keeps the playlist position instead of resetting to track `0`).
+  - Updated the stale `usb_pump up` startup log string in `idf_usb_audio.cpp` to `core 1, prio 16`.
 - **Task & Watchdog Hardening (`idf_events.*`, `idf_supervisor.cpp`, `idf_encoder.cpp`):**
   - Raised `geelen-ev` and `encoder` stacks to **`4096 B`** in internal DRAM and excluded periodic `90 s` `EV_MDNS_ANNOUNCE` ticks from masking `on_any_event` / watchdog logs.
 

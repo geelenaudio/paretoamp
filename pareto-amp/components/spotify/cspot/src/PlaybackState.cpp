@@ -138,8 +138,9 @@ void PlaybackState::syncWithRemote() {
 
   innerFrame.state.has_playing_track_index = true;
   innerFrame.state.playing_track_index = track_idx;
-  innerFrame.state.has_index = true;
-  innerFrame.state.index = remoteFrame.state.has_index ? remoteFrame.state.index : track_idx;
+  // Experiment: omit State.index (upstream cspot behavior) and only report playing_track_index.
+  innerFrame.state.has_index = false;
+  innerFrame.state.index = 0;
 
   if (remoteFrame.state.has_shuffle) {
     innerFrame.state.has_shuffle = true;

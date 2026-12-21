@@ -600,8 +600,8 @@ bool TrackQueue::skipTrackUnlocked(SkipDirection dir, bool expectNotify) {
     // Update frame data
     playbackState->innerFrame.state.has_playing_track_index = true;
     playbackState->innerFrame.state.playing_track_index = currentTracksIndex;
-    playbackState->innerFrame.state.has_index = true;
-    playbackState->innerFrame.state.index = currentTracksIndex;
+    playbackState->innerFrame.state.has_index = false;
+    playbackState->innerFrame.state.index = 0;
 
     if (expectNotify) {
       // Reset position to zero
