@@ -173,7 +173,7 @@ ClientPresence checkClientPresenceOnServer(const char* host) {
       mac_str);
   if (jlen <= 0 || (size_t)jlen >= sizeof(json)) return ClientPresence::RpcUnavailable;
 
-  constexpr size_t kRxCap = 768;
+  constexpr size_t kRxCap = 1024;
   char* rx = static_cast<char*>(heap_caps_malloc(kRxCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!rx) rx = static_cast<char*>(malloc(kRxCap));
   if (!rx) return ClientPresence::RpcUnavailable;
@@ -472,9 +472,16 @@ bool Snapclient::sendTimeHeartbeat() {
   if (n == 0) return false;
 
   size_t sent_total = 0;
+  int eagain_retries = 0;
   while (sent_total < n) {
     const int sent = ::send(fd, frame + sent_total, n - sent_total, 0);
-    if (sent <= 0) return false;
+    if (sent == 0) return false;
+    if (sent < 0) {
+      if ((errno == EAGAIN || errno == EWOULDBLOCK) && ++eagain_retries <= 3) continue;
+      ESP_LOGW(TAG, "Time heartbeat send errno=%d", errno);
+      return false;
+    }
+    eagain_retries = 0;
     sent_total += (size_t)sent;
   }
   last_time_tx_us_ = now_us;
@@ -699,9 +706,17 @@ void Snapclient::tick() {
   size_t have = 0;
   while (have < sizeof(hdr)) {
     const int n = recv(sock_, hdr + have, sizeof(hdr) - have, 0);
-    if (n == 0) { disconnect(); return; }  // peer closed
+    if (n == 0) {
+      ESP_LOGW(TAG, "Snapserver closed connection (hdr have=%u)", (unsigned)have);
+      disconnect();
+      return;
+    }  // peer closed
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (!connected_.load(std::memory_order_acquire)) {
+          disconnect();
+          return;
+        }
         // SO_RCVTIMEO fired mid-header. If we already have some bytes, stay
         // put and keep reading — otherwise return so the outer loop can
         // notice disconnect() requests from the UI/config path.
@@ -713,6 +728,7 @@ void Snapclient::tick() {
       }
       // EBADF / ECONNRESET / ... — the caller disconnected us, or the peer
       // reset the connection. Tear down cleanly.
+      ESP_LOGW(TAG, "Snapserver hdr recv errno=%d (have=%u)", errno, (unsigned)have);
       disconnect();
       return;
     }
@@ -735,14 +751,26 @@ void Snapclient::tick() {
       payload_size >= 4u &&
       payload_size <= (uint32_t)READ_BUF_SIZE) {
     size_t got = 0;
+    int eagain_retries = 0;
     while (got < payload_size) {
       const int n = recv(sock_, buf_ + got, payload_size - got, 0);
-      if (n == 0) { disconnect(); return; }
-      if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
+      if (n == 0) {
+        ESP_LOGW(TAG, "Snapserver closed connection (ServerSettings got=%u/%u)",
+                 (unsigned)got, (unsigned)payload_size);
         disconnect();
         return;
       }
+      if (n < 0) {
+        if ((errno == EAGAIN || errno == EWOULDBLOCK) &&
+            connected_.load(std::memory_order_acquire) && ++eagain_retries <= 5) {
+          continue;
+        }
+        ESP_LOGW(TAG, "Snapserver ServerSettings recv errno=%d (got=%u/%u)",
+                 errno, (unsigned)got, (unsigned)payload_size);
+        disconnect();
+        return;
+      }
+      eagain_retries = 0;
       got += (size_t)n;
     }
     // JsonMessage payload layout: u32 json_len (LE) + json_len bytes.
@@ -761,10 +789,28 @@ void Snapclient::tick() {
   size_t ts_consumed = 0;  // only meaningful for WireChunk
   bool chunk_has_audio = false;
   pcm_carry_len_ = 0;
+  int payload_eagain_retries = 0;
   while (remaining > 0) {
     const size_t want = remaining > READ_BUF_SIZE ? READ_BUF_SIZE : remaining;
     const int n = recv(sock_, buf_, want, 0);
-    if (n <= 0) { disconnect(); return; }
+    if (n == 0) {
+      ESP_LOGW(TAG, "Snapserver closed connection (type=%u rem=%u/%u)",
+               (unsigned)type, (unsigned)remaining, (unsigned)payload_size);
+      disconnect();
+      return;
+    }
+    if (n < 0) {
+      if ((errno == EAGAIN || errno == EWOULDBLOCK) &&
+          connected_.load(std::memory_order_acquire) && ++payload_eagain_retries <= 5) {
+        continue;
+      }
+      ESP_LOGW(TAG, "Snapserver payload recv errno=%d (type=%u rem=%u/%u retries=%d)",
+               errno, (unsigned)type, (unsigned)remaining, (unsigned)payload_size,
+               payload_eagain_retries);
+      disconnect();
+      return;
+    }
+    payload_eagain_retries = 0;
     remaining -= (uint32_t)n;
 
     if (type != geelen::SNAPCAST_MSG_WIRE_CHUNK) continue;
