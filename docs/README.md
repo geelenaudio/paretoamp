@@ -32,6 +32,7 @@ are diving into the code, start with **Architecture**.
   each fires, FIFO ordering guarantees.
 - [Wi-Fi onboarding](wifi_onboarding.md) — validate-then-commit, AP
   fallback, extended portal fields, `.local/` / IP auto-redirect, Windows Option 114 / DNS / `/redirect` handling.
+- [2.4 GHz Wi-Fi tuning](wifi_24ghz_tuning.md) — OpenWrt `HE20` / `multicast_to_unicast_all='0'` / `txpower` guide, 1400 B ping & `iw` diagnostics, and measured ESP32-S3 Snapcast results.
 - [EQ](eq.md) — single-layer PEQ, software vs TAS5825M hardware backends.
 - [HAL](hal.md) — compile-time board selector and DAC interface.
 - [Identity](identity.md) — device name, hostname, mDNS, MAC override.
