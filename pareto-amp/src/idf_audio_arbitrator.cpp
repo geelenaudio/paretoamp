@@ -31,10 +31,10 @@ constexpr uint32_t kAirplayRingSteadyMs = 65;
 constexpr uint32_t kAirplayLowWaterMs = 40;
 constexpr uint32_t kSpotifyPrefillMs = 300;
 constexpr uint32_t kSpotifyLowWaterMs = 60;
-// USB mode uses 6 * 128 = 768-frame I2S DMA (~17.4 ms); 35 ms prefill (~1543 frames) leaves
-// ~775 frames (~17.6 ms, right at target 750) in ring after DMA prime, preventing rare underruns.
-constexpr uint32_t kUsbPrefillMs = 35;
-constexpr uint32_t kUsbLowWaterMs = 5;
+// USB mode uses 6 * 128 = 768-frame I2S DMA (~17.4 ms); 70 ms prefill (~3087 frames) leaves
+// ~2319 frames (~52.6 ms, near target 2205) in ring after DMA prime, giving ~47 ms jitter margin.
+constexpr uint32_t kUsbPrefillMs = 70;
+constexpr uint32_t kUsbLowWaterMs = 3;
 
 geelen::AudioEngine* s_engine = nullptr;
 ConfigManager* s_cfg = nullptr;

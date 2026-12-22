@@ -71,10 +71,10 @@ extern "C" {
 // SPK OUT EP (host-to-device = RX): keep EP size aligned to one complete audio frame.
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT   ((CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE / 1000 * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_RX) + CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_RX)
 
-// Hold >=16 ms of Full-Speed UAC OUT frames so Core 0 Wi-Fi bursts on
-// stream start cannot overrun TinyUSB's software FIFO while rx_done still
-// drains immediately packet-by-packet (0 ms added steady-state latency).
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ     CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT * 16
+// Hold >=32 ms of Full-Speed UAC OUT frames so Core 0 Wi-Fi/httpd bursts
+// cannot overrun TinyUSB's software FIFO while rx_done still drains immediately
+// packet-by-packet (0 ms added steady-state latency).
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ     CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT * 32
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX        CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT // Maximum EP OUT size for all AS alternate settings used
 
 // Number of Standard AS Interface Descriptors (4.9.1) defined per audio function - this is required to be able to remember the current alternate settings of these interfaces - We restrict us here to have a constant number for all audio functions (which means this has to be the maximum number of AS interfaces an audio function has and a second audio function with less AS interfaces just wastes a few bytes)

@@ -385,27 +385,28 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
   if (in_frames < 1) return;
 
   const size_t fill = s_engine->bufferedFrames();
-  // Target ~17.0 ms steady-state ring fill above 17.4 ms I2S DMA (~34.4 ms total USB latency)
-  // while keeping ~12 ms margin above the 5 ms (220-frame) low-water threshold.
-  constexpr size_t kUsbTargetFrames = 750;
+  // Target ~50.0 ms steady-state ring fill above 17.4 ms I2S DMA (~67.4 ms total USB latency)
+  // while keeping ~47 ms margin above the 3 ms (132-frame) low-water threshold so transient
+  // Windows/Core-0 jitter does not trigger rebuffer storms.
+  constexpr size_t kUsbTargetFrames = 2205;
   const int32_t err = s_engine->isOutputActive()
                           ? ((int32_t)fill - (int32_t)kUsbTargetFrames)
                           : 0;
 
   // PI clock-drift tracker around kUsbTargetFrames (zero added latency).
   // Integrates weighted by input frames only inside ±250 frames of target so
-  // startup prefill (970..1350) or EQ/CPU bursts never wind up the integrator.
+  // startup prefill or EQ/CPU bursts never wind up the integrator.
+  // Keep learned crystal-offset trim across transient rebuffers; resetResample()
+  // clears it on EV_USB_STOPPED (250 ms idle), flush, and arbitration leave.
   if (s_engine->isOutputActive()) {
     if (err >= -250 && err <= 250) {
       // Ki ≈ 0.5 ppm / (frame * s) at 48 kHz: delta_q8 = (err * in_frames * 128) / 48000.
       const int64_t inc_q8 = ((int64_t)err * (int64_t)in_frames * 128LL) / (int64_t)kHostRateHz;
       s_drift_int_q8 += (int32_t)inc_q8;
-      constexpr int32_t kIntMaxQ8 = 1500 * 256;
+      constexpr int32_t kIntMaxQ8 = 2000 * 256;
       if (s_drift_int_q8 > kIntMaxQ8) s_drift_int_q8 = kIntMaxQ8;
       if (s_drift_int_q8 < -kIntMaxQ8) s_drift_int_q8 = -kIntMaxQ8;
     }
-  } else {
-    s_drift_int_q8 = 0;
   }
   const int32_t int_ppm = s_drift_int_q8 / 256;
 
@@ -594,9 +595,9 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
     }
   }
 
-  // USB mode uses 6 * 128 = 768-frame DMA (~17.4 ms); 35 ms prefill (~1543 frames) lands
-  // near ~775 frames after DMA prime (~34.4 ms total latency, ~12 ms margin above 5 ms low-water).
-  s_engine->setPrefillConfig(35, 5);
+  // USB mode uses 6 * 128 = 768-frame DMA (~17.4 ms); 70 ms prefill (~3087 frames) lands
+  // near ~2319 frames after DMA prime (~67.4 ms total latency, ~47 ms margin above 3 ms low-water).
+  s_engine->setPrefillConfig(70, 3);
 
   if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 16, nullptr, 1) != pdPASS) {
     ESP_LOGE(TAG, "usb_pump task create failed");

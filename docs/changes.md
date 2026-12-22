@@ -4,9 +4,26 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ---
 
+## `v0.2.8.1` (`feat/encoder`) — USB Underrun Fix, Snapclient Resampler & OpenWrt 2.4 GHz Tuning Guide
+
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `F213737D4870B9A1BDB865A7DAE9EE6C8B22C23F543579C387535E0CA2005C91`)
+
+- **USB Mode Steady-State Underrun Elimination (`idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`, `tusb_config_uac.h`):**
+  - Raised `kUsbTargetFrames` from `750` (`17.0 ms`) → **`2205` (`50.0 ms`)**, `prefill` from `35` → **`70 ms`**, and `low_water` from `5` → **`3 ms`**, expanding jitter margin from `~12 ms` → **`~47 ms`** (`~67 ms` total latency including `6×128` DMA).
+  - Preserved `s_drift_int_q8` across transient `AudioEngine` rebuffers (reset only by `resetResample()` on `EV_USB_STOPPED`, flush, and arbitration leave) and widened `kIntMaxQ8` from `±1500` → **`±2000 ppm`**.
+  - Doubled `CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ` from `16` → **`32` packets** (`~32.6 ms`, zero added steady-state latency) so Core 0 Wi-Fi/httpd bursts cannot silently drop UAC OUT packets.
+  - Verified on `COM8` (`audio-oskar`): `49+ min` continuous USB playback (`2,963 s`) with **`underruns=0`, `overflows=0`, `i2s_err=0`**, followed by 1+ hour multi-protocol testing.
+- **Snapclient Q16.16 Linear Rate-Trim Resampler & Bounded `EAGAIN` Retries (`idf_snapclient.h`, `idf_snapclient.cpp`):**
+  - Added phase-continuous Q16.16 linear rate-trim resampling (static `.bss` scratch buffers, byte-safe `memcpy` load, zero raw frame drops) with hysteresis (`> 1.30 s` engage / `< 0.80 s` disengage, `+2000/+4000/+8000 ppm` steps) and frame-aligned silent-slice drop above `1.20 s` when `silence_arb_` is active.
+  - Added bounded `EAGAIN`/`EWOULDBLOCK` retries across `ServerSettings`, payload, and `kTime` heartbeat loops, raised `checkClientPresenceOnServer` PSRAM RX buffer to `1024 B`, and added disconnect-only `ESP_LOGW` lines.
+- **OpenWrt 2.4 GHz Wi-Fi Tuning Guide (`docs/wifi_24ghz_tuning.md`, `docs/README.md`):**
+  - Documented recommended OpenWrt 2.4 GHz settings (`HE20`, ch. `1/6/11`, `WMM` on, `multicast_to_unicast_all='0'`, keeping `txpower='26 dBm'`, `GTK=86400`), CLI backup/apply/rollback commands, **LuCI (Web UI) step-by-step setup**, `ping -l 1400` / `iw` diagnostics, and measured before/after results.
+
+---
+
 ## `v0.2.8` (Merged `feat/encoder` → `main`) — Cross-OS Adaptive UAC2, Startup Stutter Fix, AirPlay `0%` Unmuted & Per-Protocol `0%` Mode Toggle
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `29F39A5850BEC4E6E1FDD16D84C669282354C3823279D2F5DCF33A2893607E21`)
+> **Previous factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `29F39A5850BEC4E6E1FDD16D84C669282354C3823279D2F5DCF33A2893607E21`)
 
 - **Cross-OS Adaptive UAC2 & USB Host Support (`components_s3/usb_device_uac/*`, `idf_usb_audio.*`, `idf_encoder.cpp`, `sdkconfig.usb_audio`):**
   - Switched from async feedback endpoint to **Adaptive Isochronous OUT** (`CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP = 0`, `TUSB_ISO_EP_ATT_ADAPTIVE`, self-powered `2 mA` config descriptor, explicit `FRONT_LEFT | FRONT_RIGHT` channel config), resolving choppy playback and non-functional knobs on **macOS** and **iOS** while keeping **Windows** and **Android** plug-and-play.

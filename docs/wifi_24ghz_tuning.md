@@ -37,6 +37,32 @@ wifi reload radio0
 
 > **Note:** Verify mDNS / AirPlay / Spotify Connect discovery still works across 2.4 GHz and 5 GHz after setting `multicast_to_unicast_all='0'`. On 5 GHz (`radio1`), you can leave `multicast_to_unicast_all` enabled if needed.
 
+## OpenWrt LuCI (Web UI) Setup
+
+Equivalent steps in LuCI without SSH:
+
+1. **Back up first:** **System → Backup / Flash Firmware → Generate archive** (saves `/etc/config/wireless` and full router config).
+2. Open **Network → Wireless**.
+3. On the **2.4 GHz radio (`radio0`)**, click **Edit**:
+   - **Device Configuration → General Setup:**
+     - **Operating frequency:** Mode = **`AX`** (keeps 802.11ax range for phones), Channel = **`6`** *(or `1` / `11` — whichever has lowest busy %)*, Width = **`20 MHz`** (`HE20`).
+     - **Maximum transmit power:** **`auto` / driver default** *(e.g. `26 dBm` on `PA` — do **not** drop to `20 dBm` if ESP32-S3 TX rate falls below `MCS 7`)*.
+   - **Device Configuration → Advanced Settings:**
+     - Keep your existing **Country Code** (e.g. `PA`).
+     - **Cell density:** **`Disabled` / `0`** (keeps legacy IoT smart plugs connected; only raise after confirming all plugs reconnect).
+   - **Interface Configuration → General Setup:**
+     - Keep your SSID / Network (`lan`) as is.
+   - **Interface Configuration → Wireless Security:**
+     - **Time interval for rekeying GTK:** **`86400`**.
+   - **Interface Configuration → Advanced Settings:**
+     - **WMM Mode:** **Checked (Enabled)**.
+     - **Multicast to unicast:** **Unchecked (Disabled)** — *critical fix* (stops duplicating mDNS/SSDP/broadcast frames as unicast to every idle IoT plug).
+     - **DTIM Interval:** **`2`**.
+4. Leave the **5 GHz radio (`radio1`)** unchanged.
+5. Click **Save**, then **Save & Apply** (only `radio0` reloads).
+
+> **Tip:** If you have trouble finding the **Multicast to unicast** checkbox on newer LuCI versions, check **Interface Configuration → Advanced Settings → Isolate Clients / Multicast to Unicast** — or verify with `uci show wireless.default_radio0` that `multicast_to_unicast_all='0'` is set.
+
 ## How to Diagnose Audio Stutter vs. Network
 
 ### 1. Test with 1400-byte pings (not default 32-byte pings!)
