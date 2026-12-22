@@ -6,7 +6,7 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ## `v0.2.8.1` (`feat/encoder`) — USB Underrun Fix, Snapclient Resampler & OpenWrt 2.4 GHz Tuning Guide
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `F213737D4870B9A1BDB865A7DAE9EE6C8B22C23F543579C387535E0CA2005C91`)
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `F6FFF664A52C028D8EEB77BE0ABCAA455288A91F6FB0083BAE1A68950434D6B0`)
 
 - **USB Mode Steady-State Underrun Elimination (`idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`, `tusb_config_uac.h`):**
   - Raised `kUsbTargetFrames` from `750` (`17.0 ms`) → **`2205` (`50.0 ms`)**, `prefill` from `35` → **`70 ms`**, and `low_water` from `5` → **`3 ms`**, expanding jitter margin from `~12 ms` → **`~47 ms`** (`~67 ms` total latency including `6×128` DMA).
@@ -16,6 +16,8 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 - **Snapclient Q16.16 Linear Rate-Trim Resampler & Bounded `EAGAIN` Retries (`idf_snapclient.h`, `idf_snapclient.cpp`):**
   - Added phase-continuous Q16.16 linear rate-trim resampling (static `.bss` scratch buffers, byte-safe `memcpy` load, zero raw frame drops) with hysteresis (`> 1.30 s` engage / `< 0.80 s` disengage, `+2000/+4000/+8000 ppm` steps) and frame-aligned silent-slice drop above `1.20 s` when `silence_arb_` is active.
   - Added bounded `EAGAIN`/`EWOULDBLOCK` retries across `ServerSettings`, payload, and `kTime` heartbeat loops, raised `checkClientPresenceOnServer` PSRAM RX buffer to `1024 B`, and added disconnect-only `ESP_LOGW` lines.
+- **Default LED Protocol & Mute Colors (`idf_config_manager.cpp`, `web/pages/overview.js`):**
+  - Updated defaults to Spotify `#2B9800`, AirPlay `#004BBE`, DLNA `#6300C6`, Snapclient `#C55000`, USB `#C09800`, and Muted `#C40000`.
 - **OpenWrt 2.4 GHz Wi-Fi Tuning Guide (`docs/wifi_24ghz_tuning.md`, `docs/README.md`):**
   - Documented recommended OpenWrt 2.4 GHz settings (`HE20`, ch. `1/6/11`, `WMM` on, `multicast_to_unicast_all='0'`, keeping `txpower='26 dBm'`, `GTK=86400`), CLI backup/apply/rollback commands, **LuCI (Web UI) step-by-step setup**, `ping -l 1400` / `iw` diagnostics, and measured before/after results.
 
