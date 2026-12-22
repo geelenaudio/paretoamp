@@ -94,21 +94,21 @@ const LED_PATTERNS = [
 ];
 
 const LED_PROTO_DEFS = [
-  { key: "spotify",    label: "Spotify",         def: "#2BFF00" },
-  { key: "airplay",    label: "AirPlay",         def: "#0062FF" },
-  { key: "dlna",       label: "DLNA / UPnP",     def: "#7A00F5" },
-  { key: "snapclient", label: "Snapclient",      def: "#FF6600" },
-  { key: "usb",        label: "USB Audio (DAC)", def: "#FFDD00" },
-  { key: "muted",      labelKey: "ov.led.proto.muted", def: "#FF0000" },
+  { key: "spotify",    label: "Spotify",         def: "#2B9800" },
+  { key: "airplay",    label: "AirPlay",         def: "#004BBE" },
+  { key: "dlna",       label: "DLNA / UPnP",     def: "#6300C6" },
+  { key: "snapclient", label: "Snapclient",      def: "#C55000" },
+  { key: "usb",        label: "USB Audio (DAC)", def: "#C09800" },
+  { key: "muted",      labelKey: "ov.led.proto.muted", def: "#C40000" },
 ];
 
 const LED_PREDEFINED = [
-  { label: "Spotify",    hex: "#2BFF00" },
-  { label: "AirPlay",    hex: "#0062FF" },
-  { label: "DLNA",       hex: "#7A00F5" },
-  { label: "Snapclient", hex: "#FF6600" },
-  { label: "USB DAC",    hex: "#FFDD00" },
-  { labelKey: "ov.led.proto.muted",  hex: "#FF0000" },
+  { label: "Spotify",    hex: "#2B9800" },
+  { label: "AirPlay",    hex: "#004BBE" },
+  { label: "DLNA",       hex: "#6300C6" },
+  { label: "Snapclient", hex: "#C55000" },
+  { label: "USB DAC",    hex: "#C09800" },
+  { labelKey: "ov.led.proto.muted",  hex: "#C40000" },
   { labelKey: "ov.led.swatch.white", hex: "#FFFFFF" },
 ];
 

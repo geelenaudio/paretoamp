@@ -92,12 +92,12 @@ static const char* NVS_KEY_LED_PAT       = "led_pat";
 static const char* NVS_KEY_LED_MAP       = "led_map";
 
 static constexpr LedRgb kDefaultLedProtoColors[static_cast<size_t>(LedProtoSlot::kCount)] = {
-  {0x2B, 0xFF, 0x00},  // Spotify     #2BFF00
-  {0x00, 0x62, 0xFF},  // AirPlay     #0062FF
-  {0x7A, 0x00, 0xF5},  // DLNA/UPnP   #7A00F5
-  {0xFF, 0x66, 0x00},  // Snapclient  #FF6600
-  {0xFF, 0xDD, 0x00},  // USB Audio   #FFDD00
-  {0xFF, 0x00, 0x00},  // Muted       #FF0000
+  {0x2B, 0x98, 0x00},  // Spotify     #2B9800
+  {0x00, 0x4B, 0xBE},  // AirPlay     #004BBE
+  {0x63, 0x00, 0xC6},  // DLNA/UPnP   #6300C6
+  {0xC5, 0x50, 0x00},  // Snapclient  #C55000
+  {0xC0, 0x98, 0x00},  // USB Audio   #C09800
+  {0xC4, 0x00, 0x00},  // Muted       #C40000
 };
 
 static void loadDefaultLedSteering(Config& cfg) {
