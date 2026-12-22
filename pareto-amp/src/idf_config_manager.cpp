@@ -66,7 +66,7 @@ static const char* NVS_KEY_ENC_STEP_SPT  = "enc_step_spt";
 static const char* NVS_KEY_ENC_STEP_DLN  = "enc_step_dln";
 static const char* NVS_KEY_ENC_STEP_USB  = "enc_step_usb";
 static const char* NVS_KEY_ZERO_MUTE     = "zero_mute";
-static constexpr uint8_t kDefaultZeroMuteMask = (1u << 2);  // VolProto::Spotify
+static constexpr uint8_t kDefaultZeroMuteMask = (1u << 2) | (1u << 4);  // VolProto::Spotify | VolProto::Usb
 static constexpr uint8_t kValidZeroMuteMask   = 0x1Fu;      // 5 protocols (0..4)
 
 static uint8_t sanitizeEncStep(uint8_t pct, bool even_usb) {
@@ -104,8 +104,8 @@ static void loadDefaultLedSteering(Config& cfg) {
   cfg.led_r = 255;
   cfg.led_g = 255;
   cfg.led_b = 255;
-  cfg.led_bri = 30;
-  cfg.led_color_mode = LedColorMode::Off;
+  cfg.led_bri = 31;
+  cfg.led_color_mode = LedColorMode::Protocol;
   cfg.led_user = false;
   cfg.led_pattern = LedPattern::Static;
   memcpy(cfg.led_proto_colors, kDefaultLedProtoColors, sizeof(cfg.led_proto_colors));
@@ -278,22 +278,22 @@ void ConfigManager::loadDefaults() {
   config_.vol_r = VOLUME_DEFAULT;
   config_.muted = false;
   config_.volume_mode = VolumeMode::Software;
-  config_.init_vol_snap = -1;
-  config_.init_vol_airplay = -1;
-  config_.init_vol_spotify = -1;
-  config_.init_vol_dlna = -1;
-  config_.arb_grace_ms = 4000;
+  config_.init_vol_snap = 20;
+  config_.init_vol_airplay = 20;
+  config_.init_vol_spotify = 20;
+  config_.init_vol_dlna = 50;
+  config_.arb_grace_ms = 120000;
   config_.snap_idle_sec = 1;
-  config_.airplay_idle_sec = 0;
-  config_.spotify_idle_sec = 1;
+  config_.airplay_idle_sec = 120;
+  config_.spotify_idle_sec = 5;
   config_.enc_double_click_ms = 400;
-  config_.enc_hold_ms = 401;
-  config_.enc_step_master = 3;
-  config_.enc_step_snap = 3;
-  config_.enc_step_airplay = 3;
-  config_.enc_step_spotify = 3;
-  config_.enc_step_dlna = 3;
-  config_.enc_step_usb = 2;
+  config_.enc_hold_ms = 200;
+  config_.enc_step_master = 10;
+  config_.enc_step_snap = 5;
+  config_.enc_step_airplay = 5;
+  config_.enc_step_spotify = 5;
+  config_.enc_step_dlna = 5;
+  config_.enc_step_usb = 10;
   config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
@@ -305,7 +305,7 @@ void ConfigManager::loadDefaults() {
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
   config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_on = false;
+  config_.eq_on = true;
   config_.eq_active_slot = 0xFF;  // "unsaved / modified"
   config_.eq_hr_mode = HeadroomMode::Auto;
   config_.eq_hr_manual_db = 0.0f;
@@ -321,14 +321,14 @@ void ConfigManager::loadDefaults() {
   memset(bt_mac_, 0, sizeof(bt_mac_));
   config_.dlna_on = false;
   config_.auto_switch_enabled = true;
-  config_.usb_auto_switch = false;
+  config_.usb_auto_switch = true;
   config_.arb_mix_airplay = true;
   config_.arb_mix_dlna = true;
   config_.arb_mix_spotify = true;
   config_.arb_mix_snap = true;
   config_.voice_feedback = true;
   config_.audio_stats_log = false;
-  config_.uart_logs = true;
+  config_.uart_logs = false;
   config_.knob_logs = false;
   config_.wifi_ps = WifiPsMode::None;
 
@@ -506,7 +506,7 @@ bool ConfigManager::load() {
     config_.led_color_mode = (config_.led_bri == 0) ? LedColorMode::Off : LedColorMode::Solid;
 #if CONFIG_IDF_TARGET_ESP32S3
   } else if (config_.led_bri == 0) {
-    config_.led_bri = 30;
+    config_.led_bri = 31;
 #endif
   }
   if (nvs_get_u8(h, NVS_KEY_LED_PAT, &tmp8) == ESP_OK &&
@@ -732,14 +732,14 @@ bool ConfigManager::load() {
 
   config_.dlna_on = nvsGetBool(h, NVS_KEY_DLNA_ON, false);
   config_.auto_switch_enabled = nvsGetBool(h, NVS_KEY_AUTO_SW, true);
-  config_.usb_auto_switch = nvsGetBool(h, NVS_KEY_USB_ASW, false);
+  config_.usb_auto_switch = nvsGetBool(h, NVS_KEY_USB_ASW, true);
   config_.arb_mix_airplay = nvsGetBool(h, NVS_KEY_ARB_AP, true);
   config_.arb_mix_dlna = nvsGetBool(h, NVS_KEY_ARB_DLNA, true);
   config_.arb_mix_spotify = nvsGetBool(h, NVS_KEY_ARB_SPOT, true);
   config_.arb_mix_snap = nvsGetBool(h, NVS_KEY_ARB_SNAP, true);
   config_.voice_feedback = nvsGetBool(h, NVS_KEY_VOICE_FB, true);
   config_.audio_stats_log = nvsGetBool(h, NVS_KEY_AUDIO_LOG, false);
-  config_.uart_logs = nvsGetBool(h, NVS_KEY_UART_LOG, true);
+  config_.uart_logs = nvsGetBool(h, NVS_KEY_UART_LOG, false);
   config_.knob_logs = nvsGetBool(h, NVS_KEY_KNOB_LOG, false);
   if (nvs_get_u8(h, NVS_KEY_WIFI_PS, &tmp8) == ESP_OK && tmp8 <= 2u) {
     config_.wifi_ps = (WifiPsMode)tmp8;
@@ -1634,7 +1634,7 @@ void ConfigManager::resetEq() {
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
   config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_on = false;
+  config_.eq_on = true;
   config_.eq_active_slot = 0xFF;
   config_.eq_hr_mode = HeadroomMode::Auto;
   config_.eq_hr_manual_db = 0.0f;
@@ -1676,22 +1676,22 @@ void ConfigManager::resetAudio() {
   config_.vol_r = VOLUME_DEFAULT;
   config_.muted = false;
   config_.volume_mode = VolumeMode::Software;
-  config_.init_vol_snap = -1;
-  config_.init_vol_airplay = -1;
-  config_.init_vol_spotify = -1;
-  config_.init_vol_dlna = -1;
-  config_.arb_grace_ms = 4000;
+  config_.init_vol_snap = 20;
+  config_.init_vol_airplay = 20;
+  config_.init_vol_spotify = 20;
+  config_.init_vol_dlna = 50;
+  config_.arb_grace_ms = 120000;
   config_.snap_idle_sec = 1;
-  config_.airplay_idle_sec = 0;
-  config_.spotify_idle_sec = 1;
+  config_.airplay_idle_sec = 120;
+  config_.spotify_idle_sec = 5;
   config_.enc_double_click_ms = 400;
-  config_.enc_hold_ms = 401;
-  config_.enc_step_master = 3;
-  config_.enc_step_snap = 3;
-  config_.enc_step_airplay = 3;
-  config_.enc_step_spotify = 3;
-  config_.enc_step_dlna = 3;
-  config_.enc_step_usb = 2;
+  config_.enc_hold_ms = 200;
+  config_.enc_step_master = 10;
+  config_.enc_step_snap = 5;
+  config_.enc_step_airplay = 5;
+  config_.enc_step_spotify = 5;
+  config_.enc_step_dlna = 5;
+  config_.enc_step_usb = 10;
   config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;

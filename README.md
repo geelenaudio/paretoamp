@@ -8,7 +8,7 @@ Built on [geelenaudio/paretoamp](https://github.com/geelenaudio/paretoamp), tail
 
 ### What This Firmware Adds on ESP32-S3-N16R8
 
-> **Newest release (`v0.2.8.1`, `feat/encoder`):** **`v0.2.8.1 — ESP32-S3-N16R8 (S3N16R8)`** ([`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin)) — Adaptive UAC2 (`Windows`, `macOS`, `iOS`, `Android`), cross-OS relative HID knob steering, USB PI clock-drift tracker with `6×128` DMA / `70/3 ms` prefill (`2205`-frame / `50 ms` ring target, `~47 ms` jitter margin, `~67 ms` total latency, `32`-pkt OUT FIFO, `TinyUSB` prio `19` / `usb_pump` prio `16`), **Snapclient Q16.16 linear rate-trim resampler** + bounded `EAGAIN` retries, **AirPlay 2 + RAOP** (`0%` unmuted by default), per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) flag, Auto-Switch mixer protocol flags, deterministic hostname-based USB identity, **`Software` / `Hardware` Volume Mode** with UI-configurable EC11 `>= 401 ms` hold override & `< 400 ms` double-click track skip, decoupled `Encoder mute to disconnect` (`1 s – 20 m`) and per-protocol `Stop track to disconnect`, **bidirectional Snapclient → Snapserver `Client.SetVolume` sync**, **onboard WS2812 RGB Status LED (`GPIO 48`) with LED steering**, [OpenWrt 2.4 GHz Wi-Fi tuning guide](docs/wifi_24ghz_tuning.md), and a **bilingual EN/PL Web UI**.
+> **Newest release (`v0.2.8.1`, `main` & `feat/encoder`):** **`v0.2.8.1 — ESP32-S3-N16R8 (S3N16R8)`** ([`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin), [release notes](docs/release-v0.2.8.1.md), [PL flashing guide](docs/instrukcja-flashowania-pl.md)) — Adaptive UAC2 (`Windows`, `macOS`, `iOS`, `Android`), cross-OS relative HID knob steering, USB PI clock-drift tracker with `6×128` DMA / `70/3 ms` prefill (`2205`-frame / `50 ms` ring target, `~47 ms` jitter margin, `~67 ms` total latency, `32`-pkt OUT FIFO, `TinyUSB` prio `19` / `usb_pump` prio `16`), **Snapclient Q16.16 linear rate-trim resampler** + bounded `EAGAIN` retries, **AirPlay 2 + RAOP** (`0%` unmuted by default), per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) flag, Auto-Switch mixer protocol flags, **out-of-the-box defaults synced from `COM8`** (`Protocol/Static` LED, `usb_auto_switch=true`, protocol volumes, EQ on + Auto headroom, all logs off), deterministic hostname-based USB identity, **`Software` / `Hardware` Volume Mode** with UI-configurable EC11 hold override & double-click track skip, decoupled `Encoder mute to disconnect` and per-protocol `Stop track to disconnect`, **bidirectional Snapclient → Snapserver `Client.SetVolume` sync**, **onboard WS2812 RGB Status LED (`GPIO 48`) with LED steering**, [OpenWrt 2.4 GHz Wi-Fi tuning guide](docs/wifi_24ghz_tuning.md), and a **bilingual EN/PL Web UI**.
 
 - **Low-Latency (`~67 ms`) `48 kHz` Adaptive UAC2 USB Soundcard *(Fresh-Flash Default)*:** Stereo speaker-only TinyUSB UAC2 + HID Consumer Control composite gadget on native USB OTG (`GPIO 19/20`, `CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=0`, self-powered `2 mA`, `FRONT_LEFT|FRONT_RIGHT`, `.bcdDevice = 0x0103`, deterministic Friendly Name / hostname serial USB descriptors) with `TinyUSB` task prio `19` (Core 0, above `tiT`), `usb_pump` prio `16` (Core 1), `32`-packet UAC OUT FIFO, `48 kHz → 44.1 kHz` Q16.16 resampling + PI clock-drift tracker (`kUsbTargetFrames = 2205`, `±2000 ppm` integrator preserved across transient rebuffers, `192 B` `StreamBuffer` trigger), `6 × 128` I2S DMA (`~17.4 ms`), `70/3 ms` prefill/low-water (`~47 ms` jitter margin), linear Windows dB-to-% mapping (`bRes = 32`), and cross-OS relative HID volume/mute/skip sync.
 - **UI-Switchable `[Audio] 1s log`, `Serial TX logs (green LED)` & Onboard LEDs:** Periodic `[Audio] buf=... dma_wait=...` stats are **off by default** (`POST /api/audio-stats-log`), and normal UART0 serial TX output can be silenced live via **`Serial TX logs (green LED)`** on the **Logs** page (`POST /api/uart-logs`) so the green TX LED stops flashing during `cspot`/Snapclient/knob bursts while preserving Web UI SSE logs and always keeping the `encoder: Hold override` green indicator active. Onboard **WS2812B RGB Status LED** (`HAL_HAS_WS2812=1`, **`GPIO 48`**) is controlled from **Overview → Status LED** (`POST /api/led`).
@@ -125,13 +125,13 @@ Full wiring & verification walkthrough: [docs/hardware/amped-s3-n16r8-wiring-fla
 
 Default `16 MB` factory binary (`bootloader` + `partitions_s3_16mb.csv` + `ota_data` + `app` + `3 MB` SPIFFS Web UI & 8 voice prompts):
 
-- **Newest / Default (`v0.2.8` build, `48 kHz` Adaptive UAC2 + cross-OS HID sync + AirPlay 2 + `0%` mute toggle + EN/PL UI):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) (`11,665,408` bytes, SHA-256 `29F39A5850BEC4E6E1FDD16D84C669282354C3823279D2F5DCF33A2893607E21`)
+- **Newest / Default (`v0.2.8.1`, `48 kHz` Adaptive UAC2 `70/3 ms` + Snapclient resampler + synced defaults + AirPlay 2 + EN/PL UI):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `7D9B204237C419C346C731E5A2F8290E4792022DFAEAEAEC6675B84E43F1F82F`)
 - All variants & checksums: [`firmware/README.md`](firmware/README.md) · [`firmware/SHA256SUMS.txt`](firmware/SHA256SUMS.txt)
 
 ```sh
 pip install esptool
 esptool --chip esp32s3 --port COM8 --baud 460800 erase-flash
-esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin
+esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin
 ```
 
 ### Option B — Build & Flash from Source (PlatformIO)
@@ -167,7 +167,7 @@ chunk_ms = 20
 
 ## Documentation
 
-- [Changelog & Release Notes](docs/changes.md) — Consolidated history (`v0.2.0` → `v0.2.8`)
+- [Changelog & Release Notes](docs/changes.md) — Consolidated history (`v0.2.0` → `v0.2.8.1`) · [`v0.2.8.1` Release Notes](docs/release-v0.2.8.1.md) · [Instrukcja flashowania (PL)](docs/instrukcja-flashowania-pl.md)
 - [Encoder Steering](docs/encoder_steering.md) — EC11 hardware, `Software`/`Hardware` modes, Hold override, double-click skip, per-target knob steps, & `MuteWait`
 - [Architecture](docs/architecture.md) · [Audio Modes](docs/audio_modes.md) · [Control Plane](docs/control_plane.md)
 - [Wi-Fi Onboarding](docs/wifi_onboarding.md) · [Using the Firmware](docs/using-firmware.md) · [Operating Guide](docs/operating_guide.md) · [User Guide](docs/user-guide.md)

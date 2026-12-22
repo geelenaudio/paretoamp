@@ -37,7 +37,7 @@ constexpr int8_t EQ_GAIN_MAX = 12;
 
 constexpr uint8_t VOLUME_MIN = 0;
 constexpr uint8_t VOLUME_MAX = 100;
-constexpr uint8_t VOLUME_DEFAULT = 80;
+constexpr uint8_t VOLUME_DEFAULT = 100;
 
 // Parametric-EQ storage capacity. Matches `geelen::EQ_MAX_BANDS`; this
 // symbol is kept as a namespaced alias so callers in this translation unit

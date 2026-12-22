@@ -13,6 +13,8 @@ are diving into the code, start with **Architecture**.
 ### Operations
 
 - [Using the firmware](using-firmware.md) — [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8) prebuilt factory binaries (`firmware/`), `esptool` `0x0` flashing, first-boot USB default & hotspot.
+- [Instrukcja flashowania (PL)](instrukcja-flashowania-pl.md) — Polish step-by-step update & full NVS wipe guide for `v0.2.8.1`.
+- [Release notes `v0.2.8.1`](release-v0.2.8.1.md) — standalone release notes for `v0.2.8.1` (defaults, USB fix, Snapclient resampler, Wi-Fi docs).
 - [Operating guide](operating_guide.md) — first-time setup, USB + Auto-Switch, Snapcast, AirPlay 1/2, Spotify Connect, DLNA, EC11 encoder, Logs/TX LED controls, troubleshooting.
 - [User guide](user-guide.md) — quick user reference (USB audio, AirPlay 1/2, Spotify Connect, Snapcast, Identity/mDNS, bilingual EN/PL Web UI, EQ presets).
 - [Changelog](changes.md) — consolidated implementation & release notes (`v0.2.0` → `v0.2.8`).

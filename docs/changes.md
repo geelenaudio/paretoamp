@@ -4,9 +4,15 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ---
 
-## `v0.2.8.1` (`feat/encoder`) — USB Underrun Fix, Snapclient Resampler & OpenWrt 2.4 GHz Tuning Guide
+## `v0.2.8.1` (`main` & `feat/encoder`) — USB Underrun Fix, Snapclient Resampler, Synced Defaults & OpenWrt 2.4 GHz Tuning Guide
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `F6FFF664A52C028D8EEB77BE0ABCAA455288A91F6FB0083BAE1A68950434D6B0`)
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `7D9B204237C419C346C731E5A2F8290E4792022DFAEAEAEC6675B84E43F1F82F`) — see also [release-v0.2.8.1.md](release-v0.2.8.1.md) and [instrukcja-flashowania-pl.md](instrukcja-flashowania-pl.md).
+
+- **Out-of-the-Box Firmware Defaults Synced from Verified `COM8` Setup (`idf_config_manager.h`, `idf_config_manager.cpp`, `idf_logs.cpp`):**
+  - Mode & switching: `USB` mode with `usb_auto_switch = true`, `auto_switch_enabled = true`, and all mixer protocols enabled.
+  - LED WS2812: `Protocol` / `Static`, brightness `31%`, `led_user = false` (clean boot animation transition into protocol color), with updated default colors.
+  - Volumes & encoder: `VOLUME_DEFAULT = 100` (`Software`), initial protocol levels Snapclient `20%`, AirPlay `20%`, Spotify `20%`, DLNA `50%`, USB host-driven (`-1`); `zero_is_mute` enabled for `Spotify` & `USB`; steps Master `10%`, USB `10%`, others `5%`; `enc_hold_ms = 200`, `enc_double_click_ms = 400`; `arb_grace_ms = 120000`, `snap_idle_sec = 1`, `airplay_idle_sec = 120`, `spotify_idle_sec = 5`.
+  - EQ & logs: `eq_on = true`, `eq_hr_mode = HeadroomMode::Auto`, flat `0 dB` bands; all logs off by default (`audio_stats_log = false`, `uart_logs = false`, `knob_logs = false`, `g_uart_logs_enabled = false`).
 
 - **USB Mode Steady-State Underrun Elimination (`idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`, `tusb_config_uac.h`):**
   - Raised `kUsbTargetFrames` from `750` (`17.0 ms`) → **`2205` (`50.0 ms`)**, `prefill` from `35` → **`70 ms`**, and `low_water` from `5` → **`3 ms`**, expanding jitter margin from `~12 ms` → **`~47 ms`** (`~67 ms` total latency including `6×128` DMA).
