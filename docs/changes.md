@@ -6,7 +6,13 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ## `v0.2.8.1` (`main` & `feat/encoder`) — USB Underrun Fix, Snapclient Resampler, Synced Defaults & OpenWrt 2.4 GHz Tuning Guide
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `7D9B204237C419C346C731E5A2F8290E4792022DFAEAEAEC6675B84E43F1F82F`) — see also [release-v0.2.8.1.md](release-v0.2.8.1.md) and [instrukcja-flashowania-pl.md](instrukcja-flashowania-pl.md).
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `9D5998934132B5B7B9BBBBBB1E56604B868588CF3B54B63E68369AF466936BA5`) — see also [release-v0.2.8.1.md](release-v0.2.8.1.md) and [instrukcja-flashowania-pl.md](instrukcja-flashowania-pl.md).
+
+- **USB Mode Resume Stutter & `EV_USB_STOPPED` Underflow Race Fix (`idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`):**
+  - Fixed a cross-core `uint64_t` underflow in `pumpTask()` where reading `now` before `s_last_pcm_us` allowed Core 0 `uacOutputCb()` updates to wrap `(now - last)` to `~1.8e19 > kIdleStopUs`, triggering bogus mid-playback `EV_USB_STOPPED`, `drainSb()`, and resampler resets (`s_pos_q16`, `s_carry_frame`). Now reads `last` (`memory_order_acquire`) before `now`, guards `now > last && xStreamBufferBytesAvailable(s_pcm_sb) == 0`, and re-verifies `last2 == last` before posting `EV_USB_STOPPED` or draining.
+  - Centered `kUsbPrefillMs` at **`62 ms`** (compensating `CONFIG_FREERTOS_HZ = 100` wakeup overshoot), added an `~80 ms` EMA filter (`s_err_filt_q8`), `500 ms` start settle, `±120 ppm` normal P-cap inside `±800` frames (`±2000 ppm` emergency), `±0.5 ppm/ms` slew limit, and damped `Ki` (`128 → 16`, preserving `s_drift_int_q8` across idle pause/resume).
+  - Added lightweight 1 s `[USB]` telemetry (`pkts`, `bytes`, `sz=min..max`, `gap_max`, `sb_drop`, `fill=min..max`, `ppm`, `int`) gated behind `[Audio] 1s log`.
+  - Verified on `COM8` across 6 consecutive pause/resume cycles (`sz=192..192`, `gap_max=1.2–1.4 ms`, `sb_drop=0`, zero mid-playback `EV_USB_STOPPED`, zero audible stutters).
 
 - **Out-of-the-Box Firmware Defaults Synced from Verified `COM8` Setup (`idf_config_manager.h`, `idf_config_manager.cpp`, `idf_logs.cpp`):**
   - Mode & switching: `USB` mode with `usb_auto_switch = true`, `auto_switch_enabled = true`, and all mixer protocols enabled.

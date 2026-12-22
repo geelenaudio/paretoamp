@@ -1,7 +1,7 @@
 # Release Notes — `v0.2.8.1` (ESP32-S3-N16R8)
 
 **Factory image:** `firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin` (`11,665,408` bytes, offset `0x0`)
-**SHA-256:** `7D9B204237C419C346C731E5A2F8290E4792022DFAEAEAEC6675B84E43F1F82F`
+**SHA-256:** `9D5998934132B5B7B9BBBBBB1E56604B868588CF3B54B63E68369AF466936BA5`
 
 ## Summary
 
@@ -12,10 +12,12 @@ Verified across `49+` minutes of continuous USB playback (`underruns=0`, `overfl
 ## What Changed Since `v0.2.8`
 
 ### USB Audio Stability Fix
-- Raised USB ring target from `750` (`17.0 ms`) → **`2205` frames (`50.0 ms`)**, startup prefill from `35` → **`70 ms`**, and low-water threshold from `5` → **`3 ms`**.
+- Raised USB ring target from `750` (`17.0 ms`) → **`2205` frames (`50.0 ms`)**, startup prefill from `35` → **`62 ms`** (centered right on `2205` after `6×128` DMA + `0–10 ms` tick wakeup), and low-water threshold from `5` → **`3 ms`**.
   - Expands steady-state jitter margin from `~12 ms` → **`~47 ms`** (`~67 ms` total latency including `6×128` I2S DMA).
-- Preserved the learned PI clock-drift integrator (`s_drift_int_q8`) across transient `AudioEngine` rebuffers (still cleared on `EV_USB_STOPPED` 250 ms idle, flush, and arbitration leave) and widened `kIntMaxQ8` from `±1500` → **`±2000 ppm`**.
+- Fixed a cross-core **`uint64_t` underflow race** in `pumpTask()` (`idf_usb_audio.cpp`): reading `last` (`memory_order_acquire`) before `now` with `now > last` and `xStreamBufferBytesAvailable(s_pcm_sb) == 0` (plus re-checking `last2 == last`) prevents false mid-playback `EV_USB_STOPPED` + `drainSb()` audio drops and resampler resets.
+- Smoothed the PI clock-drift tracker with an **`~80 ms` EMA error filter** (`s_err_filt_q8`), **`500 ms` start settle**, **`±120 ppm` normal P-cap** inside `±800` frames (`±2000 ppm` emergency), **`±0.5 ppm/ms` slew limit**, and **8× damped `Ki`** (`128 → 16`), while preserving learned `s_drift_int_q8` across idle pause/resume.
 - Doubled TinyUSB's UAC OUT software FIFO (`CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ`) from `16` → **`32` packets** (`~32.6 ms`, zero added steady-state latency) to protect against Core 0 Wi-Fi/httpd spikes.
+- Added lightweight 1 s `[USB]` telemetry (`pkts`, `bytes`, `sz=min..max`, `gap_max`, `sb_drop`, `fill=min..max`, `ppm`, `int`) gated behind `[Audio] 1s log` (off by default).
 
 ### Snapclient Drift & Resilience
 - Added a phase-continuous **Q16.16 linear rate-trim resampler** (static `.bss` scratch buffers, byte-safe `memcpy` load, zero raw frame drops) with hysteresis (`> 1.30 s` engage / `< 0.80 s` disengage; `+2000 / +4000 / +8000 ppm` trim steps) and frame-aligned silent-slice drop above `1.20 s` when `silence_arb_` is active.

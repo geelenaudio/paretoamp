@@ -81,9 +81,24 @@ uint32_t s_pos_q16 = 0;
 int16_t s_carry_frame[2] = {0, 0};
 bool s_have_carry = false;
 int32_t s_drift_ppm = 0;
+// Low-pass filtered ring error (frames, Q8) removes the 344 Hz 128-frame DMA-pop sawtooth.
+int32_t s_err_filt_q8 = 0;
 // Integral clock-drift trim (ppm, Q8 fractional ppm) so host/I2S crystal offset
-// cannot cause steady-state droop past the 5 ms low-water mark.
+// cannot cause steady-state droop past the low-water mark.
 int32_t s_drift_int_q8 = 0;
+
+// Lightweight lock-free USB RX diagnostics (logged once/sec only when audio_stats_log is ON).
+std::atomic<uint32_t> s_rx_pkts{0};
+std::atomic<uint32_t> s_rx_bytes{0};
+std::atomic<uint32_t> s_rx_gap_max_us{0};
+std::atomic<uint32_t> s_rx_sz_min{0xFFFFFFFFU};
+std::atomic<uint32_t> s_rx_sz_max{0};
+uint64_t s_rx_prev_us = 0;
+uint64_t s_last_usb_stats_us = 0;
+uint32_t s_active_frames = 0;
+size_t s_stat_fill_min = SIZE_MAX;
+size_t s_stat_fill_max = 0;
+uint32_t s_stat_sb_drops = 0;
 
 // HID Consumer Control host volume/mute/media sync (runs off audio/encoder path via esp_timer).
 constexpr uint16_t kHidUsageNone      = 0x0000;
@@ -289,9 +304,35 @@ void releaseUsbSerialJtag() {
 esp_err_t uacOutputCb(uint8_t* buf, size_t len, void* /*ctx*/) {
   if (!buf || len == 0 || !s_pcm_sb) return ESP_OK;
 
-  s_last_pcm_us.store((uint64_t)esp_timer_get_time(), std::memory_order_relaxed);
+  const uint64_t now_us = (uint64_t)esp_timer_get_time();
+  s_last_pcm_us.store(now_us, std::memory_order_release);
   bool was = s_streaming.exchange(true, std::memory_order_relaxed);
-  if (!was) s_streaming_evt_pending.store(true, std::memory_order_release);
+  if (!was) {
+    s_streaming_evt_pending.store(true, std::memory_order_release);
+    s_rx_prev_us = now_us;
+  } else {
+    const uint64_t prev = s_rx_prev_us;
+    s_rx_prev_us = now_us;
+    if (prev != 0 && now_us >= prev) {
+      const uint64_t gap = now_us - prev;
+      const uint32_t gap32 = (gap > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)gap;
+      uint32_t cur_max = s_rx_gap_max_us.load(std::memory_order_relaxed);
+      while (gap32 > cur_max &&
+             !s_rx_gap_max_us.compare_exchange_weak(cur_max, gap32, std::memory_order_relaxed)) {
+      }
+    }
+  }
+  s_rx_pkts.fetch_add(1, std::memory_order_relaxed);
+  s_rx_bytes.fetch_add((uint32_t)len, std::memory_order_relaxed);
+  const uint32_t len32 = (uint32_t)len;
+  uint32_t cur_min = s_rx_sz_min.load(std::memory_order_relaxed);
+  while (len32 < cur_min &&
+         !s_rx_sz_min.compare_exchange_weak(cur_min, len32, std::memory_order_relaxed)) {
+  }
+  uint32_t cur_sz_max = s_rx_sz_max.load(std::memory_order_relaxed);
+  while (len32 > cur_sz_max &&
+         !s_rx_sz_max.compare_exchange_weak(cur_sz_max, len32, std::memory_order_relaxed)) {
+  }
 
   if (voiceFeedbackActive() ||
       (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb))) {
@@ -360,11 +401,29 @@ void uacVolumeCb(uint32_t volume, void* /*ctx*/) {
   volumeOnProtocolRemote(VolProto::Usb, pct, host_muted, active);
 }
 
-void resetResample() {
+void resetResample(bool keep_int = false) {
   s_pos_q16 = 0;
   s_have_carry = false;
-  s_drift_ppm = 0;
-  s_drift_int_q8 = 0;
+  s_err_filt_q8 = 0;
+  s_active_frames = 0;
+  if (!keep_int) {
+    s_drift_ppm = 0;
+    s_drift_int_q8 = 0;
+  } else {
+    s_drift_ppm = s_drift_int_q8 / 256;
+  }
+}
+
+void resetUsbStats(uint64_t now_us) {
+  s_rx_pkts.store(0, std::memory_order_relaxed);
+  s_rx_bytes.store(0, std::memory_order_relaxed);
+  s_rx_gap_max_us.store(0, std::memory_order_relaxed);
+  s_rx_sz_min.store(0xFFFFFFFFU, std::memory_order_relaxed);
+  s_rx_sz_max.store(0, std::memory_order_relaxed);
+  s_stat_fill_min = SIZE_MAX;
+  s_stat_fill_max = 0;
+  s_stat_sb_drops = 0;
+  s_last_usb_stats_us = now_us;
 }
 
 void drainSb() {
@@ -385,33 +444,50 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
   if (in_frames < 1) return;
 
   const size_t fill = s_engine->bufferedFrames();
+  const bool active = s_engine->isOutputActive();
+  if (active) {
+    if (fill < s_stat_fill_min) s_stat_fill_min = fill;
+    if (fill > s_stat_fill_max) s_stat_fill_max = fill;
+  }
+
   // Target ~50.0 ms steady-state ring fill above 17.4 ms I2S DMA (~67.4 ms total USB latency)
   // while keeping ~47 ms margin above the 3 ms (132-frame) low-water threshold so transient
   // Windows/Core-0 jitter does not trigger rebuffer storms.
   constexpr size_t kUsbTargetFrames = 2205;
-  const int32_t err = s_engine->isOutputActive()
-                          ? ((int32_t)fill - (int32_t)kUsbTargetFrames)
-                          : 0;
+  const int32_t err = active ? ((int32_t)fill - (int32_t)kUsbTargetFrames) : 0;
 
-  // PI clock-drift tracker around kUsbTargetFrames (zero added latency).
-  // Integrates weighted by input frames only inside ±250 frames of target so
-  // startup prefill or EQ/CPU bursts never wind up the integrator.
-  // Keep learned crystal-offset trim across transient rebuffers; resetResample()
-  // clears it on EV_USB_STOPPED (250 ms idle), flush, and arbitration leave.
-  if (s_engine->isOutputActive()) {
-    if (err >= -250 && err <= 250) {
-      // Ki ≈ 0.5 ppm / (frame * s) at 48 kHz: delta_q8 = (err * in_frames * 128) / 48000.
-      const int64_t inc_q8 = ((int64_t)err * (int64_t)in_frames * 128LL) / (int64_t)kHostRateHz;
+  // Filtered PI clock-drift tracker around kUsbTargetFrames (zero added latency).
+  // Hold at learned crystal trim (int_ppm) during the first 500 ms after start so
+  // DMA prime never winds up the integrator or slams the resample ratio on resume.
+  // Inside the normal safe band (±800 frames = ±18 ms), cap P-term at ±120 ppm;
+  // only engage stronger correction if fill actually drifts far from target.
+  int32_t err_filt = 0;
+  bool settled = false;
+  if (active) {
+    if (s_active_frames < kHostRateHz) s_active_frames += (uint32_t)in_frames;
+    settled = (s_active_frames >= (kHostRateHz / 2));  // 500 ms
+    const int32_t raw_err_q8 = err * 256;
+    int32_t alpha_q8 = (int32_t)(((int64_t)in_frames * 256LL) / 3840LL);
+    if (alpha_q8 < 1) alpha_q8 = 1;
+    if (alpha_q8 > 64) alpha_q8 = 64;
+    s_err_filt_q8 += (int32_t)(((int64_t)(raw_err_q8 - s_err_filt_q8) * alpha_q8) >> 8);
+    err_filt = s_err_filt_q8 / 256;
+    if (settled && err_filt >= -250 && err_filt <= 250) {
+      // Ki ≈ 0.0625 ppm / (frame * s) at 48 kHz: delta_q8 = (err_filt * in_frames * 16) / 48000.
+      const int64_t inc_q8 = ((int64_t)err_filt * (int64_t)in_frames * 16LL) / (int64_t)kHostRateHz;
       s_drift_int_q8 += (int32_t)inc_q8;
       constexpr int32_t kIntMaxQ8 = 2000 * 256;
       if (s_drift_int_q8 > kIntMaxQ8) s_drift_int_q8 = kIntMaxQ8;
       if (s_drift_int_q8 < -kIntMaxQ8) s_drift_int_q8 = -kIntMaxQ8;
     }
+  } else {
+    s_active_frames = 0;
+    s_err_filt_q8 = 0;
   }
   const int32_t int_ppm = s_drift_int_q8 / 256;
 
   // Pace USB host clock smoothly via async feedback EP (-2000..+2000 ppm).
-  int32_t fb_ppm = -((err * 2000) / 1024) - int_ppm;
+  int32_t fb_ppm = -((err_filt * 2000) / 1024) - int_ppm;
   if (fb_ppm > 2000) fb_ppm = 2000;
   if (fb_ppm < -2000) fb_ppm = -2000;
   uac_device_set_feedback_ppm(fb_ppm);
@@ -426,12 +502,31 @@ void resampleAndFeed(const uint8_t* data, uint32_t len) {
     return;
   }
 
-  // Software PI drift compensation (±2000 ppm max = ±3.5 cents, imperceptible)
-  // backs up async feedback so host/I2S drift cannot drain past low_water=5 ms.
-  int32_t ppm = (s_engine->isOutputActive() ? (err * 6 + int_ppm) : 0);
-  if (ppm > 2000) ppm = 2000;
-  if (ppm < -2000) ppm = -2000;
-  s_drift_ppm = ppm;
+  // Software PI drift compensation (±2000 ppm emergency cap, gentle ±120 ppm P-term
+  // inside ±800 frames around target) with smooth slew-rate limit (~0.5 ppm/ms).
+  int32_t p_ppm = 0;
+  if (settled) {
+    if (err_filt > 800 || err_filt < -800) {
+      p_ppm = err_filt * 2;
+    } else {
+      p_ppm = err_filt / 2;
+      if (p_ppm > 120) p_ppm = 120;
+      if (p_ppm < -120) p_ppm = -120;
+    }
+  }
+  int32_t ppm_target = int_ppm + p_ppm;
+  if (ppm_target > 2000) ppm_target = 2000;
+  if (ppm_target < -2000) ppm_target = -2000;
+  if (!active || !settled) {
+    s_drift_ppm = int_ppm;
+  } else {
+    int32_t max_delta = (int32_t)((in_frames + 47) / 96);
+    if (max_delta < 1) max_delta = 1;
+    const int32_t delta = ppm_target - s_drift_ppm;
+    if (delta > max_delta) s_drift_ppm += max_delta;
+    else if (delta < -max_delta) s_drift_ppm -= max_delta;
+    else s_drift_ppm = ppm_target;
+  }
 
   size_t w_frames = 0;
   size_t consumed = 0;
@@ -493,13 +588,14 @@ void pumpTask(void* /*arg*/) {
   for (;;) {
     if (s_streaming_evt_pending.exchange(false, std::memory_order_acquire)) {
       ESP_LOGI(TAG, "USB audio streaming started");
+      resetUsbStats((uint64_t)esp_timer_get_time());
       eventPost(EV_USB_STREAMING, nullptr, 0);
     }
 
     if (arbitrator().isActive() && !arbitrator().canFeed(ArbOwner::Usb)) {
       drainSb();
       prefix = 0;
-      resetResample();
+      resetResample(/*keep_int=*/false);
       vTaskDelay(pdMS_TO_TICKS(20));
       continue;
     }
@@ -507,23 +603,33 @@ void pumpTask(void* /*arg*/) {
     if (s_pcm_flush.exchange(false, std::memory_order_relaxed)) {
       drainSb();
       prefix = 0;
-      resetResample();
+      resetResample(/*keep_int=*/false);
     }
 
+    // Read `last` BEFORE `now` and guard `now > last` so a concurrent Core 0
+    // uacOutputCb timestamp update can never underflow uint64_t (now - last)
+    // and trigger a false EV_USB_STOPPED + drainSb() mid-playback!
+    const uint64_t last = s_last_pcm_us.load(std::memory_order_acquire);
     const uint64_t now = (uint64_t)esp_timer_get_time();
-    const uint64_t last = s_last_pcm_us.load(std::memory_order_relaxed);
     if (s_streaming.load(std::memory_order_relaxed) && last != 0 &&
-        (now - last) > kIdleStopUs) {
+        now > last && (now - last) > kIdleStopUs &&
+        xStreamBufferBytesAvailable(s_pcm_sb) == 0) {
       if (s_streaming.exchange(false, std::memory_order_relaxed)) {
-        eventPost(EV_USB_STOPPED, nullptr, 0);
-        // Drain stale tail immediately so a soon-after stream start cannot get
-        // flushed mid-startup by a deferred flag.
-        drainSb();
-        prefix = 0;
-        resetResample();
-        if (s_engine && !s_engine->isOutputActive() && !voiceFeedbackActive() &&
-            (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb))) {
-          s_engine->flush();
+        // Drain any stale tail only if host truly stopped (re-check timestamp).
+        const uint64_t last2 = s_last_pcm_us.load(std::memory_order_acquire);
+        if (last2 == last) {
+          eventPost(EV_USB_STOPPED, nullptr, 0);
+          drainSb();
+          prefix = 0;
+          resetResample(/*keep_int=*/true);
+          resetUsbStats(now);
+          if (s_engine && !s_engine->isOutputActive() && !voiceFeedbackActive() &&
+              (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb))) {
+            s_engine->flush();
+          }
+        } else {
+          // A fresh packet arrived right across the exchange — keep streaming!
+          s_streaming.store(true, std::memory_order_relaxed);
         }
       }
     }
@@ -532,6 +638,7 @@ void pumpTask(void* /*arg*/) {
                                           pdMS_TO_TICKS(20));
     const uint32_t drops = s_sb_drops.exchange(0, std::memory_order_relaxed);
     if (drops > 0) {
+      s_stat_sb_drops += drops;
       ESP_LOGW(TAG, "pcm StreamBuffer overflow drops=%lu", (unsigned long)drops);
     }
     const size_t total = prefix + n;
@@ -541,6 +648,31 @@ void pumpTask(void* /*arg*/) {
     }
     prefix = total - aligned;
     if (prefix > 0 && aligned > 0) memmove(s_pump_rx, s_pump_rx + aligned, prefix);
+
+    if (s_streaming.load(std::memory_order_relaxed) && s_engine && s_engine->statsLogEnabled()) {
+      const uint64_t t_now = (uint64_t)esp_timer_get_time();
+      if (s_last_usb_stats_us == 0) {
+        s_last_usb_stats_us = t_now;
+      } else if ((t_now - s_last_usb_stats_us) >= 1000000ULL) {
+        s_last_usb_stats_us = t_now;
+        const uint32_t pkts = s_rx_pkts.exchange(0, std::memory_order_relaxed);
+        const uint32_t bytes = s_rx_bytes.exchange(0, std::memory_order_relaxed);
+        const uint32_t gap_us = s_rx_gap_max_us.exchange(0, std::memory_order_relaxed);
+        const uint32_t sz_min_raw = s_rx_sz_min.exchange(0xFFFFFFFFU, std::memory_order_relaxed);
+        const uint32_t sz_min = (sz_min_raw == 0xFFFFFFFFU) ? 0 : sz_min_raw;
+        const uint32_t sz_max = s_rx_sz_max.exchange(0, std::memory_order_relaxed);
+        const uint32_t sb_d = s_stat_sb_drops;
+        s_stat_sb_drops = 0;
+        const size_t fmin = (s_stat_fill_min == SIZE_MAX) ? 0 : s_stat_fill_min;
+        const size_t fmax = s_stat_fill_max;
+        s_stat_fill_min = SIZE_MAX;
+        s_stat_fill_max = 0;
+        ESP_LOGI(TAG, "[USB] pkts=%lu bytes=%lu sz=%lu..%lu gap_max=%.1fms sb_drop=%lu fill=%u..%u ppm=%+ld int=%+ld",
+                 (unsigned long)pkts, (unsigned long)bytes, (unsigned long)sz_min, (unsigned long)sz_max,
+                 (double)gap_us / 1000.0, (unsigned long)sb_d, (unsigned)fmin, (unsigned)fmax,
+                 (long)s_drift_ppm, (long)(s_drift_int_q8 / 256));
+      }
+    }
   }
 }
 
@@ -595,9 +727,9 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
     }
   }
 
-  // USB mode uses 6 * 128 = 768-frame DMA (~17.4 ms); 70 ms prefill (~3087 frames) lands
-  // near ~2319 frames after DMA prime (~67.4 ms total latency, ~47 ms margin above 3 ms low-water).
-  s_engine->setPrefillConfig(70, 3);
+  // USB mode uses 6 * 128 = 768-frame DMA (~17.4 ms); 62 ms prefill (~2734 frames) + 0..10 ms
+  // FreeRTOS tick wake lands centered near target 2205 frames (~67 ms total latency, ~47 ms margin).
+  s_engine->setPrefillConfig(62, 3);
 
   if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 16, nullptr, 1) != pdPASS) {
     ESP_LOGE(TAG, "usb_pump task create failed");
