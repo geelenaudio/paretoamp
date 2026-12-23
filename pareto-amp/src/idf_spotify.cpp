@@ -410,6 +410,14 @@ bool spotifyPlayPause() {
   return cspot_cmd(s_cspot, CSPOT_TOGGLE, nullptr);
 }
 
+bool spotifyStopPlayback() {
+  if (!s_cspot || !spotifyIsActive()) return false;
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "stop requested via button");
+  }
+  return cspot_cmd(s_cspot, CSPOT_STOP, nullptr);
+}
+
 bool spotifyRegisterHttpHandlers(httpd_handle_t server) {
   if (!server) return false;
   httpd_uri_t get_uri{

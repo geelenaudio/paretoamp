@@ -34,6 +34,7 @@ bool usbAudioIsActive();
 bool usbAudioNextTrack();
 bool usbAudioPrevTrack();
 bool usbAudioPlayPause();
+bool usbAudioStop();
 uint32_t usbAudioHostRateHz();
 void usbAudioSetHostVolumePct(uint8_t pct, bool muted);
 void usbAudioStepHidVolume(int clicks);
@@ -48,6 +49,7 @@ inline bool usbAudioIsActive() { return false; }
 inline bool usbAudioNextTrack() { return false; }
 inline bool usbAudioPrevTrack() { return false; }
 inline bool usbAudioPlayPause() { return false; }
+inline bool usbAudioStop() { return false; }
 inline uint32_t usbAudioHostRateHz() { return 0; }
 inline void usbAudioSetHostVolumePct(uint8_t, bool) {}
 inline void usbAudioStepHidVolume(int) {}

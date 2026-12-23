@@ -129,6 +129,7 @@ enum class MediaAction : uint8_t {
   Pause = 1,
   Next = 2,
   Prev = 3,
+  Stop = 4,
 };
 
 const char* mediaActionName(MediaAction a);

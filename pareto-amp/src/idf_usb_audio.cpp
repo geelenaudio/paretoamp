@@ -104,6 +104,7 @@ uint32_t s_stat_sb_drops = 0;
 constexpr uint16_t kHidUsageNone      = 0x0000;
 constexpr uint16_t kHidUsageNextTrack = 0x00B5;
 constexpr uint16_t kHidUsagePrevTrack = 0x00B6;
+constexpr uint16_t kHidUsageStop      = 0x00B7;
 constexpr uint16_t kHidUsagePlayPause = 0x00CD;
 constexpr uint16_t kHidUsageMute      = 0x00E2;
 constexpr uint16_t kHidUsageVolUp     = 0x00E9;
@@ -876,6 +877,10 @@ bool usbAudioPrevTrack() {
 
 bool usbAudioPlayPause() {
   return queueHidMediaUsage(kHidUsagePlayPause, "play/pause");
+}
+
+bool usbAudioStop() {
+  return queueHidMediaUsage(kHidUsageStop, "stop");
 }
 
 bool usbAudioMounted() { return s_up.load(std::memory_order_relaxed); }

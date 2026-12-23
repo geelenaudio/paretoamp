@@ -112,6 +112,7 @@ Full wiring & verification walkthrough: [docs/hardware/amped-s3-n16r8-wiring-fla
 | I2S `DIN` (`DATA`) | **`GPIO5`** | `HAL_PIN_I2S_DATA` |
 | Amp Enable *(external Class-D only)* | **`GPIO7`** | Leave disconnected on UDA1334A breakouts |
 | EC11 `CLK` (`A`) / `DT` (`B`) / `SW` | **`GPIO12`** / **`GPIO13`** / **`GPIO14`** | Power breakouts from **`3.3V`** (never `5V`); internal pull-ups enabled |
+| Media switches *(optional, `INPUT_PULLUP` → `GND`)* | **`GPIO16`** / **`GPIO17`** / **`GPIO18`** | `Prev` (`16`) · `Pause/Play`, hold `≥700 ms` → `Stop` (`17`) · `Next` (`18`); works on Spotify & USB HID |
 
 - **Onboard LEDs:** **WS2812B RGB (`GPIO 48`, `HAL_HAS_WS2812=1`)** for Color/Protocol status steering + **Red** = status/power · **Green** = UART0 TX (toggled via `Serial TX logs (green LED)` & `[Audio] 1s log`, always blinks during encoder Hold override) · **Blue** = flashing.
 

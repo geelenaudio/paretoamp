@@ -35,6 +35,17 @@ See [amped-s3.md](amped-s3.md) for the short hardware profile and [Hardware vari
 | `GND` | **`GND`** | Common ground |
 | `+` *(breakout PCB only)* | **`3.3V`** | Never connect `+` to `5V` |
 
+### Optional Media Switch Buttons (`HAL_HAS_MEDIA_BTNS = 1`, Internal Pull-Ups Enabled)
+
+Compatible with any SPST normally-open momentary button or mechanical keyboard switch (Cherry MX, Gateron, Kailh, Choc, etc.). Wire one leg of each switch to the GPIO below and the second leg to **`GND`** (no external resistors needed; `20 ms` software debounce inside the `2 ms` `encoder_task` poll loop). Works on **Spotify Connect** and **USB Audio** (HID Consumer Control; AirPlay reverse control requires DACP and is not yet implemented).
+
+| Action | ESP32-S3 Pin | Macro | Notes |
+| --- | --- | --- | --- |
+| **Previous** (`Prev`) | **`GPIO16`** | `HAL_PIN_BTN_PREV` | Short press → `Prev` (`CSPOT_PREV` / HID `0x00B6`) |
+| **Pause / Play** *(Hold → Stop)* | **`GPIO17`** | `HAL_PIN_BTN_PAUSE` | Short press → `Pause / Play` (`CSPOT_TOGGLE` / HID `0x00CD`); Hold **`≥ 700 ms`** → `Stop` (`CSPOT_STOP` / HID `0x00B7`) |
+| **Next** (`Skip`) | **`GPIO18`** | `HAL_PIN_BTN_NEXT` | Short press → `Next` (`CSPOT_NEXT` / HID `0x00B5`) |
+| Common return | **`GND`** | — | Shared ground across all switches |
+
 ### USB Ports & Reserved GPIOs (ESP32-S3-N16R8)
 
 - **Native USB OTG (`GPIO 19, 20`):** Used by TinyUSB UAC2 USB Audio (`host 48,000 Hz -> 44,100 Hz`) and USB-Serial-JTAG in non-USB modes.

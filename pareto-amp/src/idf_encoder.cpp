@@ -43,6 +43,8 @@ constexpr int64_t kPersistUs = 250000;
 constexpr int64_t kPairHoldUs = 401000;
 constexpr int64_t kDoubleClickUs = 400000;
 constexpr int64_t kHoldBlinkUs = 250000;
+constexpr int64_t kBtnDebounceUs = 20000;   // 20 ms mechanical switch debounce
+constexpr int64_t kBtnStopHoldUs = 700000;  // 700 ms hold on Pause/Play button -> Stop
 // CONFIG_FREERTOS_HZ=100, so pdMS_TO_TICKS(2)==0. vTaskDelay(0) never
 // runs IDLE0 and trips the task WDT. Wake from a 2 ms esp_timer instead.
 constexpr uint64_t kPollUs = 2000;
@@ -123,6 +125,30 @@ void encoder_task(void*) {
   int64_t press_start_us = 0;
   bool pairing_fired = sw_was_down;
   bool hold_alt = false;
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+  struct MediaBtnState {
+    gpio_num_t pin;
+    bool raw_down;
+    bool stable_down;
+    bool hold_fired;
+    int64_t last_change_us;
+    int64_t press_us;
+    MediaAction press_action;
+    MediaAction hold_action;
+  };
+  MediaBtnState btns[3] = {
+      {HAL_PIN_BTN_PREV,  false, false, false, 0, 0, MediaAction::Prev,  MediaAction::Off},
+      {HAL_PIN_BTN_PAUSE, false, false, false, 0, 0, MediaAction::Pause, MediaAction::Stop},
+      {HAL_PIN_BTN_NEXT,  false, false, false, 0, 0, MediaAction::Next,  MediaAction::Off},
+  };
+  for (auto& b : btns) {
+    const bool down = (gpio_get_level(b.pin) == 0);
+    b.raw_down = down;
+    b.stable_down = down;
+    b.hold_fired = down;
+    b.last_change_us = esp_timer_get_time();
+  }
+#endif
   int64_t last_blink_us = 0;
   uint8_t pending_taps = 0;
   int64_t tap_deadline_us = 0;
@@ -332,6 +358,35 @@ void encoder_task(void*) {
       dirty = false;
     }
 
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+    for (auto& b : btns) {
+      const bool raw = (gpio_get_level(b.pin) == 0);
+      if (raw != b.raw_down) {
+        b.raw_down = raw;
+        b.last_change_us = now;
+      }
+      if (raw != b.stable_down && (now - b.last_change_us) >= kBtnDebounceUs) {
+        b.stable_down = raw;
+        if (b.stable_down) {
+          b.press_us = now;
+          b.hold_fired = false;
+          if (b.hold_action == MediaAction::Off) {
+            // Instant trigger on press for buttons without a hold action.
+            (void)encoderRunMediaAction(b.press_action);
+          }
+        } else if (b.hold_action != MediaAction::Off && !b.hold_fired) {
+          // Short release fires Pause/Play when Stop wasn't triggered by hold.
+          (void)encoderRunMediaAction(b.press_action);
+        }
+      }
+      if (b.stable_down && b.hold_action != MediaAction::Off && !b.hold_fired &&
+          (now - b.press_us) >= kBtnStopHoldUs) {
+        b.hold_fired = true;
+        (void)encoderRunMediaAction(b.hold_action);
+      }
+    }
+#endif
+
     if (s_have_timer.load(std::memory_order_relaxed)) {
       ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     } else {
@@ -356,6 +411,10 @@ bool encoderRunMediaAction(MediaAction action) {
       if (spotifyIsActive()) return spotifyPrevTrack();
       if (usbAudioIsActive()) return usbAudioPrevTrack();
       return false;
+    case MediaAction::Stop:
+      if (spotifyIsActive()) return spotifyStopPlayback();
+      if (usbAudioIsActive()) return usbAudioStop();
+      return false;
     case MediaAction::Off:
     default:
       return false;
@@ -368,10 +427,20 @@ void encoderBegin(ConfigManager* cfg) {
   gpio_reset_pin(HAL_PIN_ENC_B);
   gpio_reset_pin(HAL_PIN_ENC_SW);
 
+  uint64_t pin_mask = (1ULL << (unsigned)HAL_PIN_ENC_A) |
+                      (1ULL << (unsigned)HAL_PIN_ENC_B) |
+                      (1ULL << (unsigned)HAL_PIN_ENC_SW);
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+  gpio_reset_pin(HAL_PIN_BTN_PREV);
+  gpio_reset_pin(HAL_PIN_BTN_PAUSE);
+  gpio_reset_pin(HAL_PIN_BTN_NEXT);
+  pin_mask |= (1ULL << (unsigned)HAL_PIN_BTN_PREV) |
+              (1ULL << (unsigned)HAL_PIN_BTN_PAUSE) |
+              (1ULL << (unsigned)HAL_PIN_BTN_NEXT);
+#endif
+
   gpio_config_t io = {};
-  io.pin_bit_mask = (1ULL << (unsigned)HAL_PIN_ENC_A) |
-                    (1ULL << (unsigned)HAL_PIN_ENC_B) |
-                    (1ULL << (unsigned)HAL_PIN_ENC_SW);
+  io.pin_bit_mask = pin_mask;
   io.mode = GPIO_MODE_INPUT;
   io.pull_up_en = GPIO_PULLUP_ENABLE;
   io.pull_down_en = GPIO_PULLDOWN_DISABLE;
@@ -403,8 +472,15 @@ void encoderBegin(ConfigManager* cfg) {
     s_have_timer.store(false, std::memory_order_relaxed);
   }
 
-  ESP_LOGI(TAG, "up (A=%d B=%d SW=%d, core 0, prio 4, poll=%s)",
+  ESP_LOGI(TAG, "up (A=%d B=%d SW=%d"
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+           " btns=%d/%d/%d"
+#endif
+           ", core 0, prio 4, poll=%s)",
            (int)HAL_PIN_ENC_A, (int)HAL_PIN_ENC_B, (int)HAL_PIN_ENC_SW,
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+           (int)HAL_PIN_BTN_PREV, (int)HAL_PIN_BTN_PAUSE, (int)HAL_PIN_BTN_NEXT,
+#endif
            s_have_timer.load(std::memory_order_relaxed) ? "2ms timer" : "1 tick");
 }
 

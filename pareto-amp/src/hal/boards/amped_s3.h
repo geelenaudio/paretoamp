@@ -63,3 +63,10 @@
 #define HAL_PIN_ENC_A   GPIO_NUM_12
 #define HAL_PIN_ENC_B   GPIO_NUM_13
 #define HAL_PIN_ENC_SW  GPIO_NUM_14
+
+// Optional mechanical media switches (active-LOW to GND, internal pull-ups).
+// Leave unconnected if not populated.
+#define HAL_HAS_MEDIA_BTNS 1
+#define HAL_PIN_BTN_PREV   GPIO_NUM_16
+#define HAL_PIN_BTN_PAUSE  GPIO_NUM_17
+#define HAL_PIN_BTN_NEXT   GPIO_NUM_18

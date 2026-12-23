@@ -31,6 +31,7 @@ bool spotifyIsActive();
 bool spotifyNextTrack();
 bool spotifyPrevTrack();
 bool spotifyPlayPause();
+bool spotifyStopPlayback();
 void spotifySetEnabled(bool enabled);
 void spotifyStopSession();
 void spotifySetRemoteVolumePct(uint8_t pct);
@@ -45,6 +46,7 @@ inline bool spotifyIsActive() { return false; }
 inline bool spotifyNextTrack() { return false; }
 inline bool spotifyPrevTrack() { return false; }
 inline bool spotifyPlayPause() { return false; }
+inline bool spotifyStopPlayback() { return false; }
 inline void spotifySetEnabled(bool) {}
 inline void spotifyStopSession() {}
 inline void spotifySetRemoteVolumePct(uint8_t) {}

@@ -77,6 +77,7 @@ const char* mediaActionName(MediaAction a) {
     case MediaAction::Pause: return "pause";
     case MediaAction::Next:  return "next";
     case MediaAction::Prev:  return "prev";
+    case MediaAction::Stop:  return "stop";
     case MediaAction::Off:
     default:                 return "off";
   }
@@ -92,6 +93,7 @@ bool parseMediaActionStr(const char* s, MediaAction* out) {
   if (!strcmp(s, "prev") || !strcmp(s, "previous") || !strcmp(s, "back")) {
     *out = MediaAction::Prev; return true;
   }
+  if (!strcmp(s, "stop")) { *out = MediaAction::Stop; return true; }
   return false;
 }
 
