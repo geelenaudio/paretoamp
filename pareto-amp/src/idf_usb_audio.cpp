@@ -103,6 +103,8 @@ uint32_t s_stat_sb_drops = 0;
 // HID Consumer Control host volume/mute/media sync (runs off audio/encoder path via esp_timer).
 constexpr uint16_t kHidUsageNone      = 0x0000;
 constexpr uint16_t kHidUsageNextTrack = 0x00B5;
+constexpr uint16_t kHidUsagePrevTrack = 0x00B6;
+constexpr uint16_t kHidUsagePlayPause = 0x00CD;
 constexpr uint16_t kHidUsageMute      = 0x00E2;
 constexpr uint16_t kHidUsageVolUp     = 0x00E9;
 constexpr uint16_t kHidUsageVolDn     = 0x00EA;
@@ -113,13 +115,13 @@ bool s_host_muted = false;
 uint8_t s_target_vol_pct = 100;
 bool s_target_muted = false;
 bool s_hid_sync_requested = false;
-bool s_hid_next_pending = false;
+uint16_t s_hid_media_usage = kHidUsageNone;
 bool s_hid_key_pressed = false;
 int16_t s_hid_vol_delta = 0;
 uint8_t s_hid_mute_toggles = 0;
 uint8_t s_hid_mute_attempts = 0;
 uint8_t s_hid_stall_steps = 0;
-uint8_t s_hid_next_retries = 0;
+uint8_t s_hid_media_retries = 0;
 uint8_t s_hid_last_host_vol = 100;
 uint8_t s_hid_steps_budget = 0;
 int64_t s_hid_sync_until_us = 0;
@@ -144,7 +146,7 @@ void hidSyncTimerCb(void* /*arg*/) {
         s_hid_sync_until_us = now + 200000;
       }
       keep_running = s_up.load(std::memory_order_relaxed) &&
-                     (s_hid_next_pending || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 ||
+                     (s_hid_media_usage != kHidUsageNone || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 ||
                       (s_hid_sync_requested && s_hid_steps_budget > 0));
       taskEXIT_CRITICAL(&s_hid_mux);
       if (keep_running) {
@@ -155,13 +157,13 @@ void hidSyncTimerCb(void* /*arg*/) {
     bool retry = false;
     taskENTER_CRITICAL(&s_hid_mux);
     if (s_up.load(std::memory_order_relaxed) &&
-        (s_hid_next_pending || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 || s_hid_steps_budget > 0)) {
+        (s_hid_media_usage != kHidUsageNone || s_hid_mute_toggles > 0 || s_hid_vol_delta != 0 || s_hid_steps_budget > 0)) {
       if (s_hid_sync_requested && s_hid_steps_budget > 0) s_hid_steps_budget--;
       retry = true;
     } else {
       s_hid_key_pressed = false;
       s_hid_sync_requested = false;
-      s_hid_next_pending = false;
+      s_hid_media_usage = kHidUsageNone;
       s_hid_vol_delta = 0;
       s_hid_mute_toggles = 0;
     }
@@ -181,11 +183,11 @@ void hidSyncTimerCb(void* /*arg*/) {
   taskENTER_CRITICAL(&s_hid_mux);
   if (!s_up.load(std::memory_order_relaxed)) {
     s_hid_sync_requested = false;
-    s_hid_next_pending = false;
+    s_hid_media_usage = kHidUsageNone;
     s_hid_vol_delta = 0;
     s_hid_mute_toggles = 0;
-  } else if (s_hid_next_pending) {
-    usage = kHidUsageNextTrack;
+  } else if (s_hid_media_usage != kHidUsageNone) {
+    usage = s_hid_media_usage;
     sending_next = true;
   } else if (s_hid_mute_toggles > 0) {
     if (now >= s_hid_mute_cooldown_us) {
@@ -250,8 +252,8 @@ void hidSyncTimerCb(void* /*arg*/) {
       taskENTER_CRITICAL(&s_hid_mux);
       s_hid_key_pressed = true;
       if (sending_next) {
-        s_hid_next_pending = false;
-        s_hid_next_retries = 0;
+        s_hid_media_usage = kHidUsageNone;
+        s_hid_media_retries = 0;
       } else if (!sending_rel) {
         if (s_hid_steps_budget > 0) s_hid_steps_budget--;
         if (stalled_vol) s_hid_stall_steps++;
@@ -265,11 +267,11 @@ void hidSyncTimerCb(void* /*arg*/) {
       bool retry = false;
       taskENTER_CRITICAL(&s_hid_mux);
       if (sending_next) {
-        if (s_up.load(std::memory_order_relaxed) && s_hid_next_retries < 6) {
-          s_hid_next_retries++;
+        if (s_up.load(std::memory_order_relaxed) && s_hid_media_retries < 6) {
+          s_hid_media_retries++;
           retry = true;
         } else {
-          s_hid_next_pending = false;
+          s_hid_media_usage = kHidUsageNone;
         }
       } else if (!sending_rel) {
         if (s_up.load(std::memory_order_relaxed) && s_hid_steps_budget > 0) {
@@ -848,20 +850,32 @@ bool usbAudioIsActive() {
          (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::Usb));
 }
 
-bool usbAudioNextTrack() {
+bool queueHidMediaUsage(uint16_t usage, const char* label) {
   if (!s_hid_timer || !usbAudioIsActive()) return false;
   taskENTER_CRITICAL(&s_hid_mux);
-  s_hid_next_pending = true;
-  s_hid_next_retries = 0;
+  s_hid_media_usage = usage;
+  s_hid_media_retries = 0;
   taskEXIT_CRITICAL(&s_hid_mux);
 
   if (logsGetKnobEnabled()) {
-    ESP_LOGI(TAG, "next track requested via encoder (HID Scan Next Track)");
+    ESP_LOGI(TAG, "%s requested via encoder (HID 0x%04X)", label, (unsigned)usage);
   }
   if (!esp_timer_is_active(s_hid_timer)) {
     esp_timer_start_once(s_hid_timer, 1000);
   }
   return true;
+}
+
+bool usbAudioNextTrack() {
+  return queueHidMediaUsage(kHidUsageNextTrack, "next track");
+}
+
+bool usbAudioPrevTrack() {
+  return queueHidMediaUsage(kHidUsagePrevTrack, "previous track");
+}
+
+bool usbAudioPlayPause() {
+  return queueHidMediaUsage(kHidUsagePlayPause, "play/pause");
 }
 
 bool usbAudioMounted() { return s_up.load(std::memory_order_relaxed); }

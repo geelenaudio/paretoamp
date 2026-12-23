@@ -124,11 +124,43 @@ void encoder_task(void*) {
   bool pairing_fired = sw_was_down;
   bool hold_alt = false;
   int64_t last_blink_us = 0;
-  int64_t last_click_us = 0;
+  uint8_t pending_taps = 0;
+  int64_t tap_deadline_us = 0;
   bool dirty = false;
   bool dirty_hw_target = false;
   VolProto dirty_proto = active_proto;
   int64_t persist_at_us = 0;
+
+  const auto do_mute_toggle = [&](bool hw_target) {
+    live_muted = !live_muted;
+    bool skip_usb_mute_toggle = false;
+    if (!hw_target && !live_muted && live_pct == 0 && volumeGetProtoZeroIsMute(active_proto)) {
+      live_pct = volumeGetProtoPreZeroPct(active_proto);
+      if (active_proto == VolProto::Usb && !usbAudioIsHostMuted()) {
+        usbAudioSetHostVolumePct(live_pct, false);
+        skip_usb_mute_toggle = true;
+      }
+    }
+    if (hw_target) {
+      volumeOnEncoderMasterLive(live_pct, live_muted);
+    } else {
+      volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
+      if (active_proto == VolProto::Usb && !skip_usb_mute_toggle) {
+        usbAudioToggleHidMute();
+      }
+    }
+    persist_now(live_pct, live_muted, hw_target, active_proto,
+                hw_target || active_proto != VolProto::Usb);
+    dirty = false;
+  };
+
+  const auto fire_taps = [&](uint8_t taps, bool hw_target) {
+    if (taps == 1) {
+      do_mute_toggle(hw_target);
+    } else if (taps >= 2 && taps <= 4 && s_cfg) {
+      (void)encoderRunMediaAction(s_cfg->getEncTapAction(taps));
+    }
+  };
 
   for (;;) {
     const int64_t now = esp_timer_get_time();
@@ -202,7 +234,8 @@ void encoder_task(void*) {
         dirty_hw_target = hw_target;
         dirty_proto = active_proto;
         persist_at_us = now + kPersistUs;
-        last_click_us = 0;
+        pending_taps = 0;
+        tap_deadline_us = 0;
       }
     }
 
@@ -217,7 +250,8 @@ void encoder_task(void*) {
     }
     if (sw_down && !pairing_fired && (now - press_start_us) >= hold_us) {
       pairing_fired = true;
-      last_click_us = 0;
+      pending_taps = 0;
+      tap_deadline_us = 0;
 #if CONFIG_BT_ENABLED
       if (a2dpForcePairingWindow()) {
         ESP_LOGI(TAG, "long-press pairing window");
@@ -259,39 +293,38 @@ void encoder_task(void*) {
                    (unsigned)live_pct);
         }
       } else if (!pairing_fired) {
-        live_muted = !live_muted;
-        bool skip_usb_mute_toggle = false;
-        if (!hw_target && !live_muted && live_pct == 0 && volumeGetProtoZeroIsMute(active_proto)) {
-          live_pct = volumeGetProtoPreZeroPct(active_proto);
-          if (active_proto == VolProto::Usb && !usbAudioIsHostMuted()) {
-            usbAudioSetHostVolumePct(live_pct, false);
-            skip_usb_mute_toggle = true;
-          }
-        }
-        if (hw_target) {
-          volumeOnEncoderMasterLive(live_pct, live_muted);
+        const bool has2 = s_cfg && (s_cfg->getEncTapAction(2) != MediaAction::Off);
+        const bool has3 = s_cfg && (s_cfg->getEncTapAction(3) != MediaAction::Off);
+        const bool has4 = s_cfg && (s_cfg->getEncTapAction(4) != MediaAction::Off);
+        if (!has2 && !has3 && !has4) {
+          pending_taps = 0;
+          tap_deadline_us = 0;
+          do_mute_toggle(hw_target);
         } else {
-          volumeOnEncoderProtoLive(active_proto, live_pct, live_muted);
-          if (active_proto == VolProto::Usb && !skip_usb_mute_toggle) {
-            usbAudioToggleHidMute();
+          if (pending_taps < 4) pending_taps++;
+          const bool can_more =
+              (pending_taps == 1 && (has2 || has3 || has4)) ||
+              (pending_taps == 2 && (has3 || has4)) ||
+              (pending_taps == 3 && has4);
+          if (!can_more) {
+            const uint8_t taps = pending_taps;
+            pending_taps = 0;
+            tap_deadline_us = 0;
+            fire_taps(taps, hw_target);
+          } else {
+            tap_deadline_us = now + dbl_us;
           }
-        }
-        persist_now(live_pct, live_muted, hw_target, active_proto,
-                    hw_target || active_proto != VolProto::Usb);
-        dirty = false;
-        if (last_click_us != 0 && (now - last_click_us) < dbl_us) {
-          last_click_us = 0;
-          if (spotifyIsActive()) {
-            (void)spotifyNextTrack();
-          } else if (usbAudioIsActive()) {
-            (void)usbAudioNextTrack();
-          }
-        } else {
-          last_click_us = now;
         }
       }
     }
     sw_was_down = sw_down;
+
+    if (!sw_down && pending_taps > 0 && tap_deadline_us != 0 && now >= tap_deadline_us) {
+      const uint8_t taps = pending_taps;
+      pending_taps = 0;
+      tap_deadline_us = 0;
+      fire_taps(taps, hw_target);
+    }
 
     if (dirty && now >= persist_at_us) {
       persist_now(live_pct, live_muted, dirty_hw_target, dirty_proto,
@@ -308,6 +341,26 @@ void encoder_task(void*) {
 }
 
 }  // namespace
+
+bool encoderRunMediaAction(MediaAction action) {
+  switch (action) {
+    case MediaAction::Pause:
+      if (spotifyIsActive()) return spotifyPlayPause();
+      if (usbAudioIsActive()) return usbAudioPlayPause();
+      return false;
+    case MediaAction::Next:
+      if (spotifyIsActive()) return spotifyNextTrack();
+      if (usbAudioIsActive()) return usbAudioNextTrack();
+      return false;
+    case MediaAction::Prev:
+      if (spotifyIsActive()) return spotifyPrevTrack();
+      if (usbAudioIsActive()) return usbAudioPrevTrack();
+      return false;
+    case MediaAction::Off:
+    default:
+      return false;
+  }
+}
 
 void encoderBegin(ConfigManager* cfg) {
   s_cfg = cfg;
@@ -362,6 +415,7 @@ void encoderBegin(ConfigManager* cfg) {
 namespace geelen_idf {
 
 void encoderBegin(ConfigManager*) {}
+bool encoderRunMediaAction(MediaAction) { return false; }
 
 }  // namespace geelen_idf
 

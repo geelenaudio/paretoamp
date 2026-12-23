@@ -84,6 +84,9 @@ static constexpr size_t kReconnectLadderLen =
 // After this many consecutive failed attempts (~50 s of cumulative
 // backoff), trigger the AP fallback so the user can reconfigure.
 static constexpr uint8_t kMaxReconnectAttempts = 6;
+// While in AP fallback (with stored, previously verified creds and zero
+// clients attached to the soft AP), retry STA gently every 60 s.
+static constexpr int64_t kApFallbackRetryUs = 60'000'000;
 
 static uint32_t ipToU32_(const esp_ip4_addr_t& ip) {
   return ip.addr;
@@ -282,16 +285,71 @@ void WifiManager::scheduleStaReconnect_() {
   }
 }
 
+void WifiManager::scheduleApFallbackRetry_() {
+  if (!reconnect_timer_ || !cfg_) return;
+  if (!status_.ap_running || status_.sta_connected) return;
+  if (!cfg_->getWifiApAutoReconnect() || !cfg_->getWifiEverConnectedOk()) {
+    esp_timer_stop((esp_timer_handle_t)reconnect_timer_);
+    return;
+  }
+  char ssid[WIFI_SSID_MAX]{};
+  cfg_->getWifiSsid(ssid, sizeof(ssid));
+  if (ssid[0] == '\0') return;
+  esp_timer_stop((esp_timer_handle_t)reconnect_timer_);
+  esp_err_t e = esp_timer_start_once((esp_timer_handle_t)reconnect_timer_, kApFallbackRetryUs);
+  if (e != ESP_OK) {
+    ESP_LOGW(TAG, "AP fallback retry timer start: %s", esp_err_to_name(e));
+  } else {
+    ESP_LOGD(TAG, "AP fallback STA retry scheduled in %lld s",
+             (long long)(kApFallbackRetryUs / 1'000'000));
+  }
+}
+
+void WifiManager::onApAutoReconnectSettingChanged() {
+  if (!cfg_) return;
+  if (cfg_->getWifiApAutoReconnect()) {
+    if (status_.ap_running && !status_.sta_connected) {
+      scheduleApFallbackRetry_();
+    }
+  } else if (status_.ap_running) {
+    cancelStaReconnectTimer_();
+  }
+}
+
 void WifiManager::reconnectTimerCb_(void* arg) {
   auto* self = static_cast<WifiManager*>(arg);
   if (!self || !self->cfg_) return;
   if (self->status_.sta_connected) return;
-  if (self->status_.ap_running) return;
-  if (self->probing_) return;
+  if (self->probing_) {
+    if (self->status_.ap_running) self->scheduleApFallbackRetry_();
+    return;
+  }
 
   char ssid[WIFI_SSID_MAX]{};
   self->cfg_->getWifiSsid(ssid, sizeof(ssid));
   if (ssid[0] == '\0') return;  // never configured — nothing to reconnect to
+
+  if (self->status_.ap_running) {
+    if (!self->cfg_->getWifiApAutoReconnect() || !self->cfg_->getWifiEverConnectedOk()) {
+      return;
+    }
+    wifi_sta_list_t ap_clients{};
+    const esp_err_t list_err = esp_wifi_ap_get_sta_list(&ap_clients);
+    if (list_err == ESP_OK && ap_clients.num > 0) {
+      ESP_LOGD(TAG, "AP fallback retry skipped (%d client(s) connected to soft AP)",
+               (int)ap_clients.num);
+      self->scheduleApFallbackRetry_();
+      return;
+    }
+    ESP_LOGI(TAG, "AP fallback retry: connecting STA to %s", ssid);
+    esp_err_t r = esp_wifi_connect();
+    if (r != ESP_OK) {
+      ESP_LOGD(TAG, "AP fallback esp_wifi_connect() returned %s", esp_err_to_name(r));
+    }
+    // Always re-arm so we keep trying every 60 s until GOT_IP cancels it.
+    self->scheduleApFallbackRetry_();
+    return;
+  }
 
   ++self->reconnect_attempts_;
 
@@ -338,6 +396,9 @@ void WifiManager::startApFallback_() {
 
   // Start captive DNS responder task
   xTaskCreatePinnedToCore(&WifiManager::dnsTask_, "dns", 4096, this, 3, nullptr, 0);
+
+  // Schedule gentle 60 s background STA recovery if enabled & previously verified.
+  scheduleApFallbackRetry_();
 }
 
 void WifiManager::stopAp_() {
@@ -347,6 +408,13 @@ void WifiManager::stopAp_() {
   if (dns_sock_ >= 0) {
     close(dns_sock_);
     dns_sock_ = -1;
+  }
+
+  if (status_.sta_connected) {
+    esp_err_t e = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (e != ESP_OK) {
+      ESP_LOGW(TAG, "esp_wifi_set_mode(STA) after fallback recovery: %s", esp_err_to_name(e));
+    }
   }
 
   ESP_LOGI(TAG, "AP stopped");
@@ -386,15 +454,17 @@ void WifiManager::wifiEventHandler_(void* arg, esp_event_base_t event_base, int3
       ev_wifi_down_t payload{reason};
       eventPost(EV_WIFI_DOWN, &payload, sizeof(payload));
 
-      // Phase 1 reconnect ladder. Skip the ladder entirely once the soft
-      // AP is up: at that point the user is reconfiguring, and we don't
-      // want a stale STA reconnect to flip the radio out from under the
-      // captive portal.
-      if (self->cfg_ && !self->status_.ap_running) {
+      // Phase 1 reconnect ladder (before AP fallback), or gentle 60 s retry
+      // while AP fallback is active with verified creds and zero AP clients.
+      if (self->cfg_) {
         char ssid[WIFI_SSID_MAX]{};
         self->cfg_->getWifiSsid(ssid, sizeof(ssid));
         if (ssid[0] != '\0') {
-          self->scheduleStaReconnect_();
+          if (self->status_.ap_running) {
+            self->scheduleApFallbackRetry_();
+          } else {
+            self->scheduleStaReconnect_();
+          }
         }
       }
     }

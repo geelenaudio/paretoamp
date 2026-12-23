@@ -59,6 +59,9 @@ static const char* NVS_KEY_AP_IDLE_S     = "ap_idle_s";
 static const char* NVS_KEY_SPOT_IDLE_S   = "spot_idle_s";
 static const char* NVS_KEY_ENC_DBL_MS    = "enc_dbl_ms";
 static const char* NVS_KEY_ENC_HOLD_MS   = "enc_hold_ms";
+static const char* NVS_KEY_ENC_TAP2_ACT  = "enc_act_2";
+static const char* NVS_KEY_ENC_TAP3_ACT  = "enc_act_3";
+static const char* NVS_KEY_ENC_TAP4_ACT  = "enc_act_4";
 static const char* NVS_KEY_ENC_STEP_MST  = "enc_step_mst";
 static const char* NVS_KEY_ENC_STEP_SNP  = "enc_step_snp";
 static const char* NVS_KEY_ENC_STEP_AP   = "enc_step_ap";
@@ -68,6 +71,33 @@ static const char* NVS_KEY_ENC_STEP_USB  = "enc_step_usb";
 static const char* NVS_KEY_ZERO_MUTE     = "zero_mute";
 static constexpr uint8_t kDefaultZeroMuteMask = (1u << 2) | (1u << 4);  // VolProto::Spotify | VolProto::Usb
 static constexpr uint8_t kValidZeroMuteMask   = 0x1Fu;      // 5 protocols (0..4)
+
+const char* mediaActionName(MediaAction a) {
+  switch (a) {
+    case MediaAction::Pause: return "pause";
+    case MediaAction::Next:  return "next";
+    case MediaAction::Prev:  return "prev";
+    case MediaAction::Off:
+    default:                 return "off";
+  }
+}
+
+bool parseMediaActionStr(const char* s, MediaAction* out) {
+  if (!s || !out) return false;
+  if (!strcmp(s, "off") || !strcmp(s, "none")) { *out = MediaAction::Off; return true; }
+  if (!strcmp(s, "pause") || !strcmp(s, "play_pause") || !strcmp(s, "toggle")) {
+    *out = MediaAction::Pause; return true;
+  }
+  if (!strcmp(s, "next") || !strcmp(s, "skip")) { *out = MediaAction::Next; return true; }
+  if (!strcmp(s, "prev") || !strcmp(s, "previous") || !strcmp(s, "back")) {
+    *out = MediaAction::Prev; return true;
+  }
+  return false;
+}
+
+static MediaAction sanitizeMediaAction(uint8_t raw, MediaAction fallback) {
+  return (raw <= static_cast<uint8_t>(MediaAction::Prev)) ? static_cast<MediaAction>(raw) : fallback;
+}
 
 static uint8_t sanitizeEncStep(uint8_t pct, bool even_usb) {
   if (even_usb) {
@@ -147,6 +177,7 @@ static const char* NVS_KEY_AUDIO_LOG    = "audio_log";
 static const char* NVS_KEY_UART_LOG     = "uart_log";
 static const char* NVS_KEY_KNOB_LOG     = "knob_log";
 static const char* NVS_KEY_WIFI_PS      = "wifi_ps";
+static const char* NVS_KEY_WIFI_AP_REC  = "wifi_ap_rec";
 static const char* NVS_KEY_TT_FREQ     = "tt_freq";
 static const char* NVS_KEY_TT_AMP      = "tt_amp";
 static const char* NVS_KEY_TT_PAN      = "tt_pan";
@@ -288,6 +319,9 @@ void ConfigManager::loadDefaults() {
   config_.spotify_idle_sec = 5;
   config_.enc_double_click_ms = 400;
   config_.enc_hold_ms = 200;
+  config_.enc_tap2_action = MediaAction::Next;
+  config_.enc_tap3_action = MediaAction::Prev;
+  config_.enc_tap4_action = MediaAction::Pause;
   config_.enc_step_master = 10;
   config_.enc_step_snap = 5;
   config_.enc_step_airplay = 5;
@@ -331,6 +365,7 @@ void ConfigManager::loadDefaults() {
   config_.uart_logs = false;
   config_.knob_logs = false;
   config_.wifi_ps = WifiPsMode::None;
+  config_.wifi_ap_auto_reconnect = true;
 
 #if HAL_HAS_USB_AUDIO
   audio_source_ = AudioSource::Usb;
@@ -470,6 +505,18 @@ bool ConfigManager::load() {
       if (raw < 150u) raw = 150u;
       if (raw > 3000u) raw = 3000u;
       config_.enc_hold_ms = raw;
+    }
+  }
+  {
+    uint8_t a = 0;
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP2_ACT, &a) == ESP_OK) {
+      config_.enc_tap2_action = sanitizeMediaAction(a, MediaAction::Next);
+    }
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP3_ACT, &a) == ESP_OK) {
+      config_.enc_tap3_action = sanitizeMediaAction(a, MediaAction::Prev);
+    }
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP4_ACT, &a) == ESP_OK) {
+      config_.enc_tap4_action = sanitizeMediaAction(a, MediaAction::Pause);
     }
   }
   const auto load_step = [&](const char* key, uint8_t& out, bool even_usb) {
@@ -746,6 +793,7 @@ bool ConfigManager::load() {
   } else {
     config_.wifi_ps = WifiPsMode::None;
   }
+  config_.wifi_ap_auto_reconnect = nvsGetBool(h, NVS_KEY_WIFI_AP_REC, true);
 
   uint8_t src = 0;
   bool source_needs_migration = false;
@@ -892,6 +940,9 @@ bool ConfigManager::save() {
     nvs_set_u16(h, NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec);
     nvs_set_u16(h, NVS_KEY_ENC_DBL_MS, config_.enc_double_click_ms);
     nvs_set_u16(h, NVS_KEY_ENC_HOLD_MS, config_.enc_hold_ms);
+    nvs_set_u8(h, NVS_KEY_ENC_TAP2_ACT, static_cast<uint8_t>(config_.enc_tap2_action));
+    nvs_set_u8(h, NVS_KEY_ENC_TAP3_ACT, static_cast<uint8_t>(config_.enc_tap3_action));
+    nvs_set_u8(h, NVS_KEY_ENC_TAP4_ACT, static_cast<uint8_t>(config_.enc_tap4_action));
     nvs_set_u8(h, NVS_KEY_ENC_STEP_MST, config_.enc_step_master);
     nvs_set_u8(h, NVS_KEY_ENC_STEP_SNP, config_.enc_step_snap);
     nvs_set_u8(h, NVS_KEY_ENC_STEP_AP,  config_.enc_step_airplay);
@@ -950,6 +1001,7 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_UART_LOG, config_.uart_logs ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_KNOB_LOG, config_.knob_logs ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_WIFI_PS, (uint8_t)config_.wifi_ps);
+    nvs_set_u8(h, NVS_KEY_WIFI_AP_REC, config_.wifi_ap_auto_reconnect ? 1u : 0u);
   }
   if (dm & D_TESTTONE) {
     nvs_set_blob(h, NVS_KEY_TT_FREQ, &tt_freq_hz_, sizeof(tt_freq_hz_));
@@ -1122,6 +1174,24 @@ void ConfigManager::setEncHoldMs(uint16_t ms) {
   if (ms < 150u) ms = 150u;
   if (ms > 3000u) ms = 3000u;
   config_.enc_hold_ms = ms;
+  markDirtyAudio();
+}
+MediaAction ConfigManager::getEncTapAction(uint8_t taps) const {
+  switch (taps) {
+    case 2:  return config_.enc_tap2_action;
+    case 3:  return config_.enc_tap3_action;
+    case 4:  return config_.enc_tap4_action;
+    default: return MediaAction::Off;
+  }
+}
+void ConfigManager::setEncTapAction(uint8_t taps, MediaAction act) {
+  const MediaAction clean = sanitizeMediaAction(static_cast<uint8_t>(act), MediaAction::Off);
+  switch (taps) {
+    case 2: config_.enc_tap2_action = clean; break;
+    case 3: config_.enc_tap3_action = clean; break;
+    case 4: config_.enc_tap4_action = clean; break;
+    default: return;
+  }
   markDirtyAudio();
 }
 void ConfigManager::setEncStepMaster(uint8_t pct) {
@@ -1573,6 +1643,12 @@ void ConfigManager::setWifiPsMode(WifiPsMode mode) {
   markDirtyNet();
 }
 
+void ConfigManager::setWifiApAutoReconnect(bool enabled) {
+  if (config_.wifi_ap_auto_reconnect == enabled) return;
+  config_.wifi_ap_auto_reconnect = enabled;
+  markDirtyNet();
+}
+
 // ---- Reset scopes ---------------------------------------------------------
 
 static void nvsErase(const char* key) {
@@ -1686,6 +1762,9 @@ void ConfigManager::resetAudio() {
   config_.spotify_idle_sec = 5;
   config_.enc_double_click_ms = 400;
   config_.enc_hold_ms = 200;
+  config_.enc_tap2_action = MediaAction::Next;
+  config_.enc_tap3_action = MediaAction::Prev;
+  config_.enc_tap4_action = MediaAction::Pause;
   config_.enc_step_master = 10;
   config_.enc_step_snap = 5;
   config_.enc_step_airplay = 5;

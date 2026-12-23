@@ -124,6 +124,16 @@ struct LedRgb {
 /** Wire format matches `geelen::EqBand` (16 bytes). */
 using ParametricBand = geelen::EqBand;
 
+enum class MediaAction : uint8_t {
+  Off = 0,
+  Pause = 1,
+  Next = 2,
+  Prev = 3,
+};
+
+const char* mediaActionName(MediaAction a);
+bool parseMediaActionStr(const char* s, MediaAction* out);
+
 struct Config {
   // Legacy scalars — kept as compatibility for older callers (Snap
   // ServerSettings handler, Phase 0 UI). vol_l / vol_r are the source of
@@ -146,8 +156,11 @@ struct Config {
   uint16_t snap_idle_sec;    // 0 = never, 1..600 = no-audio release s (default 1)
   uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = stop-track disconnect s
   uint16_t spotify_idle_sec; // 0 = never, 1..600 = stop-track disconnect s (default 1)
-  uint16_t enc_double_click_ms; // 100..2000 ms double-click skip window (default 400)
-  uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 401)
+  uint16_t enc_double_click_ms; // 100..2000 ms multi-tap window (default 400)
+  uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 200)
+  MediaAction enc_tap2_action;  // double-tap action (default Next)
+  MediaAction enc_tap3_action;  // triple-tap action (default Prev)
+  MediaAction enc_tap4_action;  // quadruple-tap action (default Pause)
   uint8_t enc_step_master;      // 1..50 % per encoder detent on Master (default 3)
   uint8_t enc_step_snap;        // 1..50 % per encoder detent on Snapclient (default 3)
   uint8_t enc_step_airplay;     // 1..50 % per encoder detent on AirPlay (default 3)
@@ -197,6 +210,7 @@ struct Config {
   bool uart_logs;       // forward logs to UART0 (green TX LED); false still preserves hold blink + Web UI logs
   bool knob_logs;       // emit per-step encoder/UAC/protocol volume & mute logs (default false to prevent USB stutter)
   WifiPsMode wifi_ps;   // Phase 5: Wi-Fi power-save selector
+  bool wifi_ap_auto_reconnect;  // Retry stored STA every 60 s while in AP fallback with 0 AP clients
 };
 
 class ConfigManager {
@@ -237,6 +251,8 @@ class ConfigManager {
   void setEncDoubleClickMs(uint16_t ms);
   uint16_t getEncHoldMs() const { return config_.enc_hold_ms; }
   void setEncHoldMs(uint16_t ms);
+  MediaAction getEncTapAction(uint8_t taps) const;
+  void setEncTapAction(uint8_t taps, MediaAction act);
   uint8_t getEncStepMaster() const { return config_.enc_step_master; }
   void setEncStepMaster(uint8_t pct);
   uint8_t getEncStepSnap() const { return config_.enc_step_snap; }
@@ -386,6 +402,8 @@ class ConfigManager {
   // BT coex.
   WifiPsMode getWifiPsMode() const { return config_.wifi_ps; }
   void setWifiPsMode(WifiPsMode mode);
+  bool getWifiApAutoReconnect() const { return config_.wifi_ap_auto_reconnect; }
+  void setWifiApAutoReconnect(bool enabled);
 
   // ---- Test tone (NVS when in TestTone mode; live via /api/test-tone) ----
   float getTestToneFreqHz() const { return tt_freq_hz_; }

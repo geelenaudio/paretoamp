@@ -394,6 +394,22 @@ bool spotifyNextTrack() {
   return cspot_cmd(s_cspot, CSPOT_NEXT, nullptr);
 }
 
+bool spotifyPrevTrack() {
+  if (!s_cspot || !spotifyIsActive()) return false;
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "previous track requested via encoder");
+  }
+  return cspot_cmd(s_cspot, CSPOT_PREV, nullptr);
+}
+
+bool spotifyPlayPause() {
+  if (!s_cspot || !spotifyIsActive()) return false;
+  if (logsGetKnobEnabled()) {
+    ESP_LOGI(TAG, "play/pause requested via encoder");
+  }
+  return cspot_cmd(s_cspot, CSPOT_TOGGLE, nullptr);
+}
+
 bool spotifyRegisterHttpHandlers(httpd_handle_t server) {
   if (!server) return false;
   httpd_uri_t get_uri{

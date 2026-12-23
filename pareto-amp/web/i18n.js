@@ -244,8 +244,17 @@ const MESSAGES = {
   "aud.beh.swDesc": ["Software (Active App): knob normally steers the active app's software volume without overwriting Master. Hold ≥ {ms} ms to temporarily steer Master output ceiling.", "Programowa (Aktywna aplikacja): pokrętło domyślnie reguluje głośność aktywnej aplikacji bez nadpisywania Master. Przytrzymaj ≥ {ms} ms, aby tymczasowo sterować limitem Master."],
   "aud.beh.hwToast": ["Hardware Master: knob steers Master (hold ≥ {ms} ms for active app)", "Tryb sprzętowy Master: pokrętło steruje Master (przytrzymaj ≥ {ms} ms dla aplikacji)"],
   "aud.beh.swToast": ["Software App: knob steers active app (hold ≥ {ms} ms for Master)", "Tryb programowy: pokrętło steruje aplikacją (przytrzymaj ≥ {ms} ms dla Master)"],
-  "aud.beh.dblLabel": ["Double-click track skip window (< {ms} ms)", "Czas dwukliku pominięcia utworu (< {ms} ms)"],
+  "aud.beh.dblLabel": ["Multi-tap action window (< {ms} ms)", "Okno wielokliku akcji (< {ms} ms)"],
   "aud.beh.holdLabel": ["Hold threshold for opposite target (≥ {ms} ms)", "Czas przytrzymania dla drugiego trybu (≥ {ms} ms)"],
+  "aud.tap.title": ["Multi-tap encoder actions", "Akcje wielokliku enkodera"],
+  "aud.tap.desc": ["Assign playback actions for double, triple, and quadruple clicks (works on Spotify Connect and USB Audio; AirPlay reverse control requires DACP and is not supported yet). Reuses the same action handler planned for physical buttons.", "Przypisz akcje odtwarzania dla dwukliku, trójkliku i czterokliku (działa w Spotify Connect i USB Audio; sterowanie wsteczne AirPlay wymaga DACP i nie jest jeszcze wspierane). Wykorzystuje ten sam mechanizm planowany dla przycisków fizycznych."],
+  "aud.tap.double": ["Double tap", "Dwuklik (2×)"],
+  "aud.tap.triple": ["Triple tap", "Trójklik (3×)"],
+  "aud.tap.quad": ["Quadruple tap", "Czteroklik (4×)"],
+  "aud.tap.actOff": ["Off", "Wył."],
+  "aud.tap.actPause": ["Pause / Play", "Pauza / Graj"],
+  "aud.tap.actNext": ["Skip next", "Następny"],
+  "aud.tap.actPrev": ["Previous", "Poprzedni"],
 
   "aud.muteDisc.title": ["Encoder mute to disconnect", "Wyciszenie enkoderem do rozłączenia"],
   "aud.muteDisc.desc": ["Wait time after muting a protocol before returning to default audio. (Lowering software volume to 0% keeps the protocol connected)", "Czas oczekiwania po wyciszeniu protokołu przed powrotem do domyślnego źródła dźwięku. (Ściszenie programowe do 0% utrzymuje połączenie z protokołem)"],
@@ -525,6 +534,9 @@ const MESSAGES = {
   "wifi.ps.minHint": ["Modem-sleep. ~1–2 ms extra inbound latency.", "Uśpienie modemu. ~1–2 ms dodatkowego opóźnienia."],
   "wifi.ps.max": ["Max modem", "Maks. modem"],
   "wifi.ps.maxHint": ["Aggressive sleep. Visible audio glitches likely.", "Agresywne uśpienie. Możliwe trzaski w dźwięku."],
+  "wifi.apReconn": ["Auto-reconnect to saved Wi-Fi from fallback AP (every 60 s)", "Auto-łączenie z zapisanym Wi-Fi w trybie awaryjnego AP (co 60 s)"],
+  "wifi.apReconnHint": ["While in fallback AP mode, retries the saved network every 60 s only if credentials were previously verified, no setup validation is running, and no client is connected to the fallback hotspot. Switches back to normal Wi-Fi mode automatically once connected.", "W trybie awaryjnego AP ponawia próbę połączenia z zapisaną siecią co 60 s tylko wtedy, gdy dane były wcześniej zweryfikowane, nie trwa walidacja i żaden telefon/komputer nie jest podłączony do hotspotu. Po połączeniu automatycznie wyłącza hotspot."],
+  "wifi.apReconnSaved": ["Fallback auto-reconnect setting saved.", "Zapisano ustawienie auto-łączenia z awaryjnego AP."],
 
   // Reset page
   "rst.title": ["Reset", "Reset"],

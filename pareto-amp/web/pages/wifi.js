@@ -70,6 +70,8 @@ export default function Wifi({ api, toast }) {
   // so a fast double-tap doesn't fire two requests.
   const [ps, setPs] = useState(null);
   const [psBusy, setPsBusy] = useState(false);
+  const [apReconn, setApReconn] = useState(true);
+  const [apReconnBusy, setApReconnBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,9 +113,28 @@ export default function Wifi({ api, toast }) {
     const stop = api.subscribeState((s) => {
       const next = s && s.wifi && s.wifi.power_save;
       if (next) setPs(next);
+      if (s && s.wifi && typeof s.wifi.ap_auto_reconnect === "boolean") {
+        setApReconn(s.wifi.ap_auto_reconnect);
+      }
     });
     return stop;
   }, []);
+
+  async function onToggleApReconn(next) {
+    if (apReconnBusy) return;
+    setApReconnBusy(true);
+    const prev = apReconn;
+    setApReconn(next);
+    try {
+      await api.setWifiAutoReconnect(next);
+      toast && toast(t("wifi.apReconnSaved"), "ok");
+    } catch (e) {
+      setApReconn(prev);
+      toast && toast(t("wifi.psFail", { msg: e.message || e }), "err", 5000);
+    } finally {
+      setApReconnBusy(false);
+    }
+  }
 
   async function onChangePs(next) {
     if (psBusy || next === ps) return;
@@ -420,6 +441,23 @@ export default function Wifi({ api, toast }) {
         </div>
         <div class="page__subtitle" style="margin-top:6px">
           ${t("wifi.psNote1")} <strong>${t("wifi.ps.none")}</strong> ${t("wifi.psNote2")}
+        </div>
+      </div>
+
+      <div style="margin-top:var(--sp-4);padding-top:var(--sp-3);border-top:1px solid var(--line)">
+        <label style="display:flex;align-items:center;gap:var(--sp-3);cursor:pointer">
+          <span class="switch">
+            <input
+              type="checkbox"
+              checked=${apReconn}
+              disabled=${apReconnBusy}
+              onChange=${(e) => onToggleApReconn(e.target.checked)} />
+            <span class="switch__slider"></span>
+          </span>
+          <span>${t("wifi.apReconn")}</span>
+        </label>
+        <div class="page__subtitle" style="margin-top:6px">
+          ${t("wifi.apReconnHint")}
         </div>
       </div>
     </div>

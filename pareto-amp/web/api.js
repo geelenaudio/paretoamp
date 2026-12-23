@@ -263,6 +263,10 @@ export const api = {
     return await j("POST", "/api/wifi/power-save", { mode });
   },
 
+  async setWifiAutoReconnect(enabled) {
+    return await j("POST", "/api/wifi/auto-reconnect", { enabled: !!enabled });
+  },
+
   // Subscribe to push-based device state updates. The SSE source is shared
   // across every subscriber so opening five pages still uses one socket
   // (also cheaper for the firmware: it tops out at six concurrent SSE

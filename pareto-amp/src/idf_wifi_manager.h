@@ -52,6 +52,9 @@ class WifiManager {
   /** DHCP hostname on the STA netif. No-op if STA netif is not up yet. */
   void setStaHostname(const char* hostname);
 
+  /** Arm or cancel the 60 s AP-fallback STA retry timer after config toggle. */
+  void onApAutoReconnectSettingChanged();
+
   WifiProbeState probeState() const { return probe_state_; }
   const char* probeStateName() const;
   const char* probeIp() const { return probe_ip_; }
@@ -82,6 +85,7 @@ class WifiManager {
   void resolveApSsid_(char* out, size_t max_len) const;
   /** Schedule the next STA reconnect with exponential backoff (Phase 1). */
   void scheduleStaReconnect_();
+  void scheduleApFallbackRetry_();
   void cancelStaReconnectTimer_();
   static void reconnectTimerCb_(void* arg);
 

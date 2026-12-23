@@ -427,6 +427,11 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
   cJSON_AddStringToObject(vol, "active_protocol", volProtoName(volumeActiveProto()));
   cJSON_AddNumberToObject(vol, "enc_double_click_ms", cfg->getEncDoubleClickMs());
   cJSON_AddNumberToObject(vol, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON* tap_acts = cJSON_CreateObject();
+  cJSON_AddStringToObject(tap_acts, "double", mediaActionName(cfg->getEncTapAction(2)));
+  cJSON_AddStringToObject(tap_acts, "triple", mediaActionName(cfg->getEncTapAction(3)));
+  cJSON_AddStringToObject(tap_acts, "quad",   mediaActionName(cfg->getEncTapAction(4)));
+  cJSON_AddItemToObject(vol, "enc_tap_actions", tap_acts);
   cJSON_AddNumberToObject(vol, "enc_step_master", cfg->getEncStepMaster());
   cJSON* protos = cJSON_CreateObject();
   const auto add_p = [&](VolProto p) {
@@ -544,6 +549,7 @@ cJSON* buildStateJson(ConfigManager* cfg) {
     case WifiPsMode::MaxModem: ps_str = "max_modem";  break;
   }
   cJSON_AddStringToObject(wifi_cfg, "power_save", ps_str);
+  cJSON_AddBoolToObject(wifi_cfg, "ap_auto_reconnect", cfg->getWifiApAutoReconnect());
   cJSON_AddStringToObject(wifi_cfg, "state",
                           s_wifi_mgr ? s_wifi_mgr->probeStateName() : "idle");
   cJSON_AddItemToObject(root, "wifi", wifi_cfg);
@@ -945,6 +951,23 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
     const int v = hold_ms->valueint;
     cfg->setEncHoldMs(v < 150 ? 150u : (v > 3000 ? 3000u : (uint16_t)v));
   }
+  const cJSON* tap_actions = cJSON_GetObjectItemCaseSensitive(body, "enc_tap_actions");
+  if (cJSON_IsObject(tap_actions)) {
+    const struct { const char* key; uint8_t taps; } kTapRows[] = {
+      {"double", 2},
+      {"triple", 3},
+      {"quad",   4},
+    };
+    for (const auto& row : kTapRows) {
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(tap_actions, row.key);
+      if (it && cJSON_IsString(it)) {
+        MediaAction act = MediaAction::Off;
+        if (parseMediaActionStr(it->valuestring, &act)) {
+          cfg->setEncTapAction(row.taps, act);
+        }
+      }
+    }
+  }
   const cJSON* step_mst = cJSON_GetObjectItemCaseSensitive(body, "enc_step_master");
   if (step_mst && cJSON_IsNumber(step_mst)) {
     const int v = step_mst->valueint;
@@ -1001,6 +1024,11 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
   cJSON_AddNumberToObject(rj, "spotify_idle_s", (double)cfg->getSpotifyIdleSec());
   cJSON_AddNumberToObject(rj, "enc_double_click_ms", cfg->getEncDoubleClickMs());
   cJSON_AddNumberToObject(rj, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON* r_taps = cJSON_CreateObject();
+  cJSON_AddStringToObject(r_taps, "double", mediaActionName(cfg->getEncTapAction(2)));
+  cJSON_AddStringToObject(r_taps, "triple", mediaActionName(cfg->getEncTapAction(3)));
+  cJSON_AddStringToObject(r_taps, "quad",   mediaActionName(cfg->getEncTapAction(4)));
+  cJSON_AddItemToObject(rj, "enc_tap_actions", r_taps);
   cJSON_AddNumberToObject(rj, "enc_step_master", cfg->getEncStepMaster());
   cJSON* r_steps = cJSON_CreateObject();
   cJSON_AddNumberToObject(r_steps, "snapclient", cfg->getEncStepSnap());
@@ -1413,6 +1441,23 @@ static esp_err_t handle_post_wifi_power_save(httpd_req_t* req) {
   }
   cJSON_AddStringToObject(rj, "mode", out);
   cJSON_AddBoolToObject(rj, "applies_on_next_boot", true);
+  return send_json(req, rj);
+}
+
+static esp_err_t handle_post_wifi_auto_reconnect(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const bool enabled = jbool(body, "enabled", cfg->getWifiApAutoReconnect());
+  cJSON_Delete(body);
+  cfg->setWifiApAutoReconnect(enabled);
+  if (s_wifi_mgr) s_wifi_mgr->onApAutoReconnectSettingChanged();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getWifiApAutoReconnect());
   return send_json(req, rj);
 }
 
@@ -2666,6 +2711,7 @@ void registerApiHandlers(void* server_handle, ConfigManager* cfg) {
   reg("/api/wifi/validate",      HTTP_POST,   handle_post_wifi_validate);
   reg("/api/wifi/commit",        HTTP_POST,   handle_post_wifi_commit);
   reg("/api/wifi/power-save",    HTTP_POST,   handle_post_wifi_power_save);
+  reg("/api/wifi/auto-reconnect", HTTP_POST,  handle_post_wifi_auto_reconnect);
 }
 
 }  // namespace geelen_idf

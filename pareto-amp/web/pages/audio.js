@@ -33,7 +33,12 @@ function readVolume(s) {
       active_protocol: v.active_protocol || "snapclient",
       protocols: v.protocols || {},
       enc_double_click_ms: typeof v.enc_double_click_ms === "number" ? clamp(v.enc_double_click_ms, 100, 2000) : 400,
-      enc_hold_ms: typeof v.enc_hold_ms === "number" ? clamp(v.enc_hold_ms, 150, 3000) : 401,
+      enc_hold_ms: typeof v.enc_hold_ms === "number" ? clamp(v.enc_hold_ms, 150, 3000) : 200,
+      enc_tap_actions: {
+        double: (v.enc_tap_actions && v.enc_tap_actions.double) || "next",
+        triple: (v.enc_tap_actions && v.enc_tap_actions.triple) || "prev",
+        quad:   (v.enc_tap_actions && v.enc_tap_actions.quad)   || "pause",
+      },
       enc_step_master: typeof v.enc_step_master === "number" ? clamp(v.enc_step_master, 1, 50) : 3,
     };
   }
@@ -641,8 +646,9 @@ export default function Audio({ api, toast }) {
   const [graceDraft, setGraceDraft] = useState(null);
   const [dblMs, setDblMs] = useState(400);
   const [dblDraft, setDblDraft] = useState(null);
-  const [holdMs, setHoldMs] = useState(401);
+  const [holdMs, setHoldMs] = useState(200);
   const [holdDraft, setHoldDraft] = useState(null);
+  const [tapActs, setTapActs] = useState({ double: "next", triple: "prev", quad: "pause" });
   const [stepMaster, setStepMaster] = useState(3);
 
   const [master, setMaster] = useState(80);
@@ -662,6 +668,7 @@ export default function Audio({ api, toast }) {
   const draggingHold = useRef(false);
   const echoHoldUntil = useRef(0);
   const commitHoldT = useRef(null);
+  const echoTapUntil = useRef(0);
 
   useEffect(() => {
     const stop = api.subscribeState((s) => {
@@ -680,6 +687,9 @@ export default function Audio({ api, toast }) {
       }
       if (!draggingHold.current && Date.now() >= echoHoldUntil.current && typeof vol.enc_hold_ms === "number") {
         setHoldMs(vol.enc_hold_ms);
+      }
+      if (Date.now() >= echoTapUntil.current && vol.enc_tap_actions) {
+        setTapActs(vol.enc_tap_actions);
       }
       if (typeof vol.enc_step_master === "number") {
         setStepMaster(clamp(vol.enc_step_master, 1, 50));
@@ -750,6 +760,16 @@ export default function Audio({ api, toast }) {
         toast(String(e), "err");
       }
     }, 40);
+  }
+  async function commitTapAction(slot, action) {
+    const next = { ...tapActs, [slot]: action };
+    echoTapUntil.current = Date.now() + 500;
+    setTapActs(next);
+    try {
+      await api.setVolumeSettings({ enc_tap_actions: { [slot]: action } });
+    } catch (e) {
+      toast(String(e), "err");
+    }
   }
 
   function onMasterInput(v) {
@@ -1042,6 +1062,40 @@ export default function Audio({ api, toast }) {
             <span>ms</span>
           </label>
         </div>
+      </div>
+
+      <div class="field" style="margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line);">
+        <div class="field__label">${t("aud.tap.title")}</div>
+        <p style="color: var(--fg-1); margin: 2px 0 var(--sp-3) 0; font-size: var(--text-xs);">
+          ${t("aud.tap.desc")}
+        </p>
+        ${[
+          { slot: "double", labelKey: "aud.tap.double" },
+          { slot: "triple", labelKey: "aud.tap.triple" },
+          { slot: "quad",   labelKey: "aud.tap.quad" },
+        ].map((row) => html`
+          <div key=${row.slot} class="row" style="gap: var(--sp-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--sp-2);">
+            <span style="min-width: 118px; font-size: var(--text-sm); color: var(--fg-0);">${t(row.labelKey)}</span>
+            <div class="seg" role="group" aria-label=${t(row.labelKey)}>
+              ${[
+                { value: "off",   labelKey: "aud.tap.actOff" },
+                { value: "pause", labelKey: "aud.tap.actPause" },
+                { value: "next",  labelKey: "aud.tap.actNext" },
+                { value: "prev",  labelKey: "aud.tap.actPrev" },
+              ].map((opt) => {
+                const active = (tapActs[row.slot] || "off") === opt.value;
+                return html`
+                  <button
+                    key=${opt.value}
+                    type="button"
+                    class=${"btn btn--sm" + (active ? " btn--primary" : "")}
+                    aria-pressed=${active}
+                    onClick=${() => commitTapAction(row.slot, opt.value)}>${t(opt.labelKey)}</button>
+                `;
+              })}
+            </div>
+          </div>
+        `)}
       </div>
     </div>
 
