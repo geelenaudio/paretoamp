@@ -60,6 +60,9 @@ export const api = {
         device_name: "Pareto Amp",
         firmware: "dev",
         voice_feedback: true,
+        audio_stats_log: false,
+        uart_logs: true,
+        knob_logs: false,
         _legacy: true,
       };
     }
@@ -108,6 +111,18 @@ export const api = {
     }
   },
 
+  async setProtocolVolume(protocol, volume, muted) {
+    return await j("POST", "/api/volume/protocol", {
+      protocol,
+      volume: Math.round(volume),
+      muted: !!muted,
+    });
+  },
+
+  async setVolumeSettings(patch) {
+    return await j("POST", "/api/volume/settings", patch);
+  },
+
   async setMode(mode) {
     try {
       return await j("POST", "/api/mode", { mode });
@@ -134,8 +149,32 @@ export const api = {
     return await j("POST", "/api/dlna", patch);
   },
 
+  async setAutoSwitch(enabled) {
+    return await j("POST", "/api/autoswitch", { enabled: !!enabled });
+  },
+
+  async setUsbAutoSwitch(enabled) {
+    return await j("POST", "/api/autoswitch", { usb_auto_switch: !!enabled });
+  },
+
+  async setMixer(mixer) {
+    return await j("POST", "/api/autoswitch", { mixer });
+  },
+
   async setVoiceFeedback(enabled) {
     return await j("POST", "/api/voice-feedback", { enabled: !!enabled });
+  },
+
+  async setAudioStatsLog(enabled) {
+    return await j("POST", "/api/audio-stats-log", { enabled: !!enabled });
+  },
+
+  async setUartLogs(enabled) {
+    return await j("POST", "/api/uart-logs", { enabled: !!enabled });
+  },
+
+  async setKnobLogs(enabled) {
+    return await j("POST", "/api/knob-logs", { enabled: !!enabled });
   },
 
   async setDeviceName(name) {
@@ -201,8 +240,8 @@ export const api = {
     return await j("POST", "/api/wifi/validate", { ssid, pass });
   },
 
-  async commitWifi() {
-    return await j("POST", "/api/wifi/commit", {});
+  async commitWifi(opts) {
+    return await j("POST", "/api/wifi/commit", opts || {});
   },
 
   // Wi-Fi onboarding helpers used by the /wifi page and (in AP-only mode)
@@ -222,6 +261,10 @@ export const api = {
   // BT coex. Callers should surface "applies after reboot" in the UI.
   async setWifiPowerSave(mode) {
     return await j("POST", "/api/wifi/power-save", { mode });
+  },
+
+  async setWifiAutoReconnect(enabled) {
+    return await j("POST", "/api/wifi/auto-reconnect", { enabled: !!enabled });
   },
 
   // Subscribe to push-based device state updates. The SSE source is shared

@@ -25,10 +25,7 @@ end-to-end on `/dev/ttyUSB0`.
   avoid the power-on pop the amp otherwise emits (see
   `amp_enable_after_i2s_stable` in `src/idf_main.cpp` and
   `HAL_I2S_STABLE_MS` in `src/hal/boards/amped_wrover.h`).
-- There is **no rotary encoder** on this image (`HAL_HAS_ENCODER=0`). GPIO 13
-  cannot be the encoder switch. A front-panel encoder on Amped needs a
-  different switch GPIO before the feature can be enabled — see Louder-WROVER
-  (PDN on GPIO 33, encoder switch on GPIO 13).
+- There is **no rotary encoder** in vanilla upstream defaults, whereas our forked WROVER target ([oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb)) enables **`HAL_HAS_ENCODER = 1`** (`A=GPIO32`, `B=GPIO33`, `SW=GPIO14`, avoiding `GPIO13`). See [amped-wrover-4mb-wiring-flashing.md](amped-wrover-4mb-wiring-flashing.md).
 
 ## EQ backend
 

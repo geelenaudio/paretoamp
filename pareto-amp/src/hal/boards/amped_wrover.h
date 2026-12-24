@@ -43,6 +43,12 @@
 #define HAL_PIN_I2S_WS   GPIO_NUM_25
 #define HAL_PIN_I2S_DATA GPIO_NUM_22
 
+// ---- Encoder (optional front-panel rotary) ------------------------------------
+#define HAL_HAS_ENCODER 1
+#define HAL_PIN_ENC_A   GPIO_NUM_32
+#define HAL_PIN_ENC_B   GPIO_NUM_33
+#define HAL_PIN_ENC_SW  GPIO_NUM_14
+
 // ---- Amplifier enable ----------------------------------------------------
 #define HAL_HAS_AMP_EN    1
 #define HAL_PIN_AMP_EN    GPIO_NUM_13
@@ -70,7 +76,7 @@
 
 // Encoder is not on this board: GPIO 13 is TPA3128 amp-enable. A front-panel
 // encoder needs a different switch GPIO before HAL_HAS_ENCODER can be 1.
-#define HAL_HAS_ENCODER 0
+// #define HAL_HAS_ENCODER 0
 
 // ---- EQ cap ---------------------------------------------------------------
 // 10-band ganged software PEQ (see file header). Unlink is Louder TAS only.

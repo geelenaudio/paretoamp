@@ -24,41 +24,32 @@ invariants, and the voice-prompt state machine.
 
 ## Build / flash / monitor
 
-Four PlatformIO envs live in `pareto-amp/platformio.ini`. The env is
-**compile-time** (HAL + TAS driver). Flashing Amped onto a Louder board leaves
-EQ on the software cascade. Prefer named tasks from the **repo root**:
+Default target in [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8) is `amped-esp32s3-idf` (`ESP32-S3-N16R8`, 16 MB Quad Flash + 8 MB Octal PSRAM). Four PlatformIO envs live in `pareto-amp/platformio.ini`, with the 4 MB WROVER target maintained in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb). Prefer named tasks from the **repo root**:
 
 ```sh
+task fw:amped-s3    # Amped-ESP32-S3-N16R8 (default env)
+task fw:louder-s3   # Louder-S3 + TAS58xx
 task fw:amped       # Amped-WROVER
 task fw:louder      # Louder-WROVER + TAS58xx
-task fw:amped-s3
-task fw:louder-s3
 task fw:targets     # cheat sheet
 task fw:ports       # serial devices
 ```
 
-Generic `task fw:upload` defaults to Amped. Override with
-`task fw:upload PIO_ENV=louder-esp32-idf` (or `PIO_ENV=…` in the environment).
-Port defaults to `/dev/ttyUSB0`; pass `PIO_PORT=/dev/ttyACM0` for S3 CDC
-(USB-Serial-JTAG). In **USB audio** mode TinyUSB owns the PHY — flash via
-ROM download (hold BOOT, still `ttyACM`) or a UART adapter.
-
-Raw PlatformIO, from `pareto-amp/` (the directory that contains
-`platformio.ini`):
+For ESP-IDF targets in PlatformIO (`amped-esp32s3-idf`), always run `-t upload` and `-t uploadfs` as **two separate commands**:
 
 ```sh
-pio run -e louder-esp32-idf                     # build
-pio run -e louder-esp32-idf -t upload           # flash app
-pio run -e louder-esp32-idf -t uploadfs         # flash SPIFFS
-pio device monitor -e louder-esp32-idf          # 115200, exception decoder
+cd pareto-amp
+pio run -e amped-esp32s3-idf                     # build firmware + gzip SPA
+pio run -e amped-esp32s3-idf -t upload           # flash bootloader + partitions + app
+pio run -e amped-esp32s3-idf -t uploadfs         # flash 3 MB SPIFFS (Web UI + 8 voice MP3s)
+pio device monitor -e amped-esp32s3-idf          # 115200 baud
 ```
 
-Omit `-e` and PlatformIO uses `default_envs = amped-esp32-idf`. Typical
-full-flash after editing both firmware and SPA:
-
-```sh
-task fw:louder && task fw:monitor PIO_ENV=louder-esp32-idf
-```
+Windows build notes:
+- Keep `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (`-Os`) enabled in `sdkconfig.amped-esp32s3-idf` to avoid a Windows `xtensa-esp32s3-elf-gcc` ICE in `esp_lcd_panel_rgb.c` (retry with `-j 1` without cleaning if hit during parallel builds).
+- Pin PlatformIO Core **6.1.19** (not `6.2.0` due to SCons 4.11.1 conflict).
+- Keep all 8 `.mp3` clips in `pareto-amp/data/audio/`.
+- On S3, **CH343 UART (`GPIO 43/44`)** stays usable for flashing and logs even while TinyUSB owns the native USB OTG PHY (`GPIO 19/20`). If flashing directly over native USB while in USB mode, hold **BOOT**, tap **RESET**, release **BOOT**.
 
 Helpful flags:
 
@@ -121,40 +112,29 @@ if the dispatch does not run.
 
 ## Code layout
 
-- `src/idf_main.cpp` — entry, I2S init, GPIO 13, Wi-Fi, A2DP / Snapclient /
-  test-tone wiring, voice scheduling, source-specific task graph.
-- `src/audio_engine.{h,cpp}` and `include/audio_engine.h` — EQ, limiter,
-  ring buffer, I2S output.
-- `src/idf_a2dp_sink.{h,cpp}` — Bluetooth Classic A2DP sink.
-- `src/idf_snapclient.{h,cpp}` + `src/snapcast_protocol.{h,cpp}` —
-  Snapcast client.
-- `src/idf_dlna.{h,cpp}` — DLNA MediaRenderer (SSDP + SOAP +
-  AVTransport / RenderingControl / ConnectionManager).
-- `src/idf_mp3_streamer.{h,cpp}` — Helix-based MP3 decoder for HTTP +
-  SPIFFS clips.
-- `src/idf_led.{h,cpp}` — WS2812 boot/pairing/user animator (Core 0,
-  prio 3, PSRAM stack) plus a 2 s white volume bar overlay.
-- `src/idf_encoder.{h,cpp}` — Louder-WROVER rotary encoder (volume,
-  mute, long-press pairing). No-op when `HAL_HAS_ENCODER=0`.
-- `src/idf_identity.{h,cpp}` — device name, hostname slug, MAC
-  override helpers.
+- `src/idf_main.cpp` — entry, I2S init (`8x128` DMA for USB, `16x512` otherwise), `GPIO 7` amp enable, Wi-Fi, Snapclient / USB / AirPlay 1 / Spotify / DLNA / TestTone wiring, `AudioArbitrator` init.
+- `src/idf_audio_arbitrator.{h,cpp}` — live in-place preemption across `Usb` / `Snapclient` / `AirPlay` / `Spotify` / `DLNA` with 8 s `GraceWait`.
+- `src/idf_usb_audio.{h,cpp}` — TinyUSB UAC2 stereo speaker (`48 kHz -> 44.1 kHz` Q16.16 resampler, async feedback, custom identity descriptors).
+- `src/idf_airplay.{h,cpp}` + `components/raop/` — AirPlay 1 RAOP + ALAC receiver (`_raop._tcp:5000`).
+- `src/idf_spotify.{h,cpp}` + `components/spotify/` — decoupled `cspot` / `bell` / `nanopb` / `tremor` Spotify Connect client (`/spotify_info`, `_spotify-connect._tcp`).
+- `src/audio_engine.{h,cpp}` and `include/audio_engine.h` — O2 PEQ cascade, limiter, PSRAM SPSC ring (`750/150 ms` Snap defaults; `50/10 ms` USB), `dmaLatencyMs()`.
+- `src/idf_a2dp_sink.{h,cpp}` — Bluetooth Classic A2DP sink (disabled on S3: `supports_bt: false`).
+- `src/idf_snapclient.{h,cpp}` + `src/snapcast_protocol.{h,cpp}` — Snapcast client (`SNAPCAST_WIRE_CHUNK_TS_SIZE=12`, `SO_KEEPALIVE`, `SHUT_RDWR` clean close, 3 s cooldown).
+- `src/idf_dlna.{h,cpp}` — DLNA MediaRenderer (`"dlna-ssdp"` `8 KiB` internal stack, SSDP + SOAP).
+- `src/idf_mp3_streamer.{h,cpp}` — Helix-based MP3 decoder for HTTP + SPIFFS clips.
+- `src/idf_led.{h,cpp}` — WS2812 boot/pairing/user animator (Core 0, prio 3, PSRAM stack).
+- `src/idf_encoder.{h,cpp}` — EC11 rotary encoder (`GPIO_PULLUP_ENABLE`, internal DRAM stack: volume, mute).
+- `src/idf_identity.{h,cpp}` — device name, hostname slug, mDNS, USB UAC descriptor identity, MAC overrides.
 - `src/idf_mdns.{h,cpp}` — STA `_http._tcp` responder after got-IP.
-- `src/idf_voice_cache.{h,cpp}` — boot-time MP3 → PSRAM PCM cache;
-  prompt paths live in the `kClipManifest` table there.
-- `src/idf_voice_feedback.{h,cpp}` — voice-owner state machine + prompt
-  queue.
-- `src/idf_test_tone.{h,cpp}` — sine / square / pink-noise / log-sweep
-  generator.
-- `src/idf_wifi_manager.{h,cpp}` — STA + AP fallback + captive DNS +
-  runtime recovery timer.
-- `src/idf_http_server.{h,cpp}` + `src/idf_api.cpp` — HTTP server, JSON
-  API endpoints, captive-portal HTML, OpenAPI rendering.
-- `src/idf_config_manager.{h,cpp}` — NVS + SPIFFS config.
-- `src/idf_logs.{h,cpp}` — ring buffer of recent log lines for
-  `/api/logs`.
-- `src/idf_cpu_sampler.{h,cpp}` — periodic CPU sampling for
-  `/api/system/metrics`.
-- `partitions_idf.csv` — NVS, app, SPIFFS partition table (8 MB flash).
+- `src/idf_voice_cache.{h,cpp}` — boot-time 8-clip MP3 -> PSRAM PCM cache (`UsbMode.mp3` included).
+- `src/idf_voice_feedback.{h,cpp}` — voice-owner state machine + prompt queue.
+- `src/idf_test_tone.{h,cpp}` — sine / square / pink-noise / log-sweep generator.
+- `src/idf_wifi_manager.{h,cpp}` — STA + AP fallback + captive DNS (`A` vs `AAAA`/`HTTPS` NODATA) + DHCP Option 114 (`ESP_NETIF_CAPTIVEPORTAL_URI`) + runtime reconnect ladder.
+- `src/idf_http_server.{h,cpp}` + `src/idf_api.cpp` — HTTP server, JSON API (`/api/autoswitch`, `/api/wifi/validate`, `/api/wifi/commit`), `/setup` & `/redirect` captive routing, OpenAPI rendering.
+- `src/idf_config_manager.{h,cpp}` — NVS + SPIFFS config (fresh-flash default `AudioSource::Usb` on S3, `usb_auto_sw`, `auto_sw`).
+- `src/idf_logs.{h,cpp}` — ring buffer of recent log lines for `/api/logs`.
+- `src/idf_cpu_sampler.{h,cpp}` — O(1) Core 0 / Core 1 idle-counter CPU sampler (avoids `uxTaskGetSystemState()` scheduler stalls).
+- `partitions_s3_16mb.csv` — 16 MB flash partition table (`4 MiB` `ota_0`/`ota_1`, `3 MiB` `spiffs`).
 
 ## Web SPA
 
@@ -247,10 +227,8 @@ host build will fail before flash.
 
 ## Hardware
 
-See [hardware.md](hardware.md) for the MCU / DAC / amp pinout. The
-firmware targets the Amped-ESP32 board (non-plus, non-S):
+See [hardware/README.md](hardware/README.md) and [Amped-S3-N16R8 Wiring & Flashing](hardware/amped-s3-n16r8-wiring-flashing.md) for the MCU / DAC / EC11 pinout:
 
-- ESP32-WROVER-N8R8 (8 MB Flash, 8 MB PSRAM, BT 4.2 BR/EDR + BLE).
-- PCM5100A DAC on I2S0 (BCLK GPIO 26, WS GPIO 25, DOUT GPIO 22).
-- TPA3128D2 amp gated by GPIO 13 (driven HIGH only after I2S clock is
-  stable to avoid pops).
+- **ESP32-S3-N16R8** (16 MB Quad Flash, 8 MB Octal PSRAM; S3 native USB OTG on GPIO 19/20 + CH343 UART on GPIO 43/44).
+- **UDA1334A / PCM5100A I2S DAC** (`BCK=GPIO6`, `WS=GPIO4`, `DATA=GPIO5`, external amp `AMP_EN=GPIO7`).
+- **EC11 Rotary Encoder** (`A=GPIO12`, `B=GPIO13`, `SW=GPIO14`, internal pull-ups enabled).

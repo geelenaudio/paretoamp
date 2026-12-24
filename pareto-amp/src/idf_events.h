@@ -73,6 +73,15 @@ typedef enum {
   EV_USB_STREAMING,
   EV_USB_STOPPED,
 
+  // Unified Audio Arbitrator grace timer expiry (S3 Network mode).
+  EV_ARB_GRACE_EXPIRED,
+
+  // Per-protocol no-track idle disconnect timers (S3 Arbitrator mode).
+  EV_SPOTIFY_IDLE_TIMEOUT,
+
+  // Periodic mDNS service re-announcement for Android / router cache TTLs.
+  EV_MDNS_ANNOUNCE,
+
   // Sentinel — keep last so handlers can range-check for forward compat.
   EV_COUNT_,
 } geelen_event_id_t;

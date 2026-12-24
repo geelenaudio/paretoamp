@@ -2,64 +2,44 @@
 
 ## First-time setup
 
-1. Power the device. If no Wi-Fi is configured (or credentials were never
-   verified), it starts an AP **Geelen-Audio** (open, no password).
-2. Connect your phone/PC to **Geelen-Audio**.
-3. Open a browser; you may be redirected to the setup page, or go to
-   **http://192.168.4.1**.
-4. Pick a network, enter the password, and click **Validate & save**. The
-   device tries the credentials **without dropping the hotspot**. Wrong
-   passwords show `AUTH_FAIL` and stay on the portal. On success it saves
-   and reboots into STA.
+1. Power the device. Fresh ESP32-S3 boards default to **USB audio** mode and start an open setup AP **`Geelen-Audio`** if no Wi-Fi credentials are verified.
+2. Connect your phone/PC to **`Geelen-Audio`** (`http://192.168.4.1/` or OS captive portal).
+3. Enter your home Wi-Fi **SSID** / **Password**, set **Hostname** (`<hostname>.local/`), toggle **Slave friendly name to hostname** (or set a separate **Friendly name**), optionally set your **Snapserver** host/port, keep **Keep USB soundcard active by default** enabled, and tap **Validate & save**.
+4. The device probes the Wi-Fi credentials without dropping **`Geelen-Audio`**, saves all configuration on success, reboots onto your home Wi-Fi (`~5 s`), and redirects after **8 s** (`http://<hostname>.local/` on Windows, probed `http://<ip>/` on mobile/non-Windows, with a 1-tap **Copy address** button).
 
-## WiFi
+## Wi-Fi
 
-- **Station mode:** After a successful validate/commit the device joins
-  your network. Find its IP (serial log or DHCP list) and open
-  **http://\<device-ip\>/**.
-- **AP fallback:** Unverified or unreachable credentials start the
-  **Geelen-Audio** AP. The reconnect ladder does **not** run while the
-  portal is up, so the phone is not kicked off mid-setup.
+- **Station mode:** Reached via **`http://<hostname>.local/`** (default `http://geelen-audio.local/`) or router DHCP IP.
+- **AP fallback:** First-boot unconfigured devices broadcast **`Geelen-Audio`**. After onboarding, SoftAP fallback uses your configured **Friendly name**. The reconnect ladder never interrupts an active onboarding session.
 - Details: [wifi_onboarding.md](wifi_onboarding.md).
 
-## Bluetooth
+## USB audio (S3 default mode) & USB + Auto-Switch
 
-- Default source is **Bluetooth** (ESP32-WROVER builds). The device
-  advertises as **Pareto Amp** (or the name you set on Overview / About).
-  Pair from your phone; audio goes through the PEQ (software on Amped,
-  TAS58xx on-chip on Louder; Louder can unlink L/R). Volume is software on Amped and
-  the TAS fader on Louder; the phone rocker still matches 0–100%. Renaming
-  applies live; some phones keep the old GAP name until you re-pair.
+On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plugging the native USB OTG port (`GPIO 19/20`) into Windows, macOS, iOS, or Android enumerates a **48 kHz 16-bit stereo Adaptive UAC2 speaker** named after the device's **Friendly name** (microphone disabled, `~34.4 ms` end-to-end device latency).
 
-## USB audio (S3)
+- **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 2/1, Spotify Connect, and DLNA preempt/mute USB automatically and return via configurable `Encoder mute to disconnect` / per-protocol `Stop track to disconnect` timers.
+- **USB + Auto-Switch OFF:** standalone PC USB soundcard (network receivers stay idle).
 
-Amped-S3 and Louder-S3 can appear as a USB sound card. On Mode, pick
-**USB audio** (hidden on WROVER). The computer plays 48 kHz stereo into
-the on-device EQ. Switching to USB reboots; the USB-C port then leaves
-USB-Serial-JTAG so hold BOOT to flash, or use UART. See
-[audio_modes.md](audio_modes.md).
+*(Note: Classic Bluetooth A2DP is disabled on S3 in this build; WROVER boards maintain Classic Bluetooth A2DP in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).)*
 
-## Identity / mDNS
+## Direct Network Streaming (AirPlay 2/1, Spotify Connect, DLNA & Snapcast)
 
-- **Overview** has a device-name field. **About → Identity** also edits
-  hostname (`http://<hostname>.local/`) and optional STA/BT MAC overrides.
-  MAC changes reboot the device. Details: [identity.md](identity.md).
+- **Snapcast (`Network` mode):** Connects to your Snapserver (`port 1704`) with bidirectional `Client.SetVolume` sync, `10 s` `kTime` heartbeat, `60 s` server presence verify, and in-place Auto-Switch for AirPlay, Spotify Connect, and DLNA.
+- **Spotify Connect (`cspot`):** On-device Spotify Connect Zeroconf receiver (`_spotify-connect._tcp`, periodically refreshed every `90 s`) — no external `librespot` host required.
+- **AirPlay 2 / 1 (`_airplay._tcp` + `_raop._tcp:7000`):** PTP multi-room sync and RAOP fallback.
+- **DLNA / UPnP:** Advertises renderer on SSDP `1900` (`http://<ip>/dlna/desc.xml`).
 
-## Spotify / audio via WiFi (Network source)
+## Identity / mDNS & EC11 Encoder
 
-On-device Spotify Connect is not supported. Use Snapcast instead:
-
-1. On a Raspberry Pi or PC, install **snapserver** and a source such as
-   **librespot**.
-2. In the Web UI, set **Source** to **Network** and set **Snapcast host**
-   to your snapserver IP (port **1704** — the audio stream; 1705 is JSON-RPC).
+- **Overview**, **Wi-Fi onboarding**, and **About → Identity** edit **Friendly name** (`device_name`, reflected in browser title, sidebar brand, fallback AP SSID, USB descriptor, mDNS, Spotify, AirPlay, DLNA) and **Hostname** (`http://<hostname>.local/`).
+- **EC11 Rotary Encoder** (`GPIO 12/13/14` on S3, [encoder_steering.md](encoder_steering.md)): rotate adjusts the active target using per-target step sliders (`±3%` / `±2%` USB default), short press mutes, double click (`< 400 ms`) skips track on Spotify/USB, and hold (`>= 401 ms`) temporarily switches `Software <-> Hardware Master` while blinking the green TX LED.
 
 ## Web UI
 
-- **Dashboard:** Volume, source, meters. On Louder the knob and sliders
-  move the TAS fader; Amped uses software gain. Optional WS2812 colour and
-  brightness live on Overview (`POST /api/led`); pixel count is firmware
-  compile-time, not a slider.
+- **Language & Theme:** Instant **English / Polish** switcher (flag button in header) and light/dark theme toggle.
+- **Overview (`MASTER VOLUME` & Status LED):** Master volume readout, protocol/output summary, and WS2812 RGB Status LED steering (`GPIO 48`: Off, Solid, Protocol Mapped, Rainbow; Static/Breathing).
+- **Audio:** Independent Master ceiling × protocol soft volumes, `Software` / `Hardware` mode, configurable double-click & hold timers, `Encoder mute to disconnect`, per-protocol `Stop track to disconnect`, per-target knob step sliders, and per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) toggles.
+- **Logs:** Live SSE viewer with `[Audio] 1s log` and **`Serial TX logs (green LED)`** switches (muting UART0 green TX flashes while preserving SSE logs and encoder Hold blinks).
 - **EQ:** Parametric curve. Amped caps at 10 bands (software, always
   ganged — independent L/R is Louder-only; the Amped cascade is already at
   the Core 1 budget). Louder caps at 15 on-chip; default is one shared L/R

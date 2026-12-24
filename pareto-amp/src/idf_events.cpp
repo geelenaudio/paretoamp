@@ -36,16 +36,9 @@ esp_event_loop_handle_t eventLoop() {
   esp_event_loop_args_t args{};
   args.queue_size = 32;
   args.task_name = "geelen-ev";
-  // Stack is allocated from internal DRAM by `esp_event_loop_create`
-  // (no PSRAM caps option exposed by the IDF API), so it directly
-  // competes with Bluedroid's L2CAP/SDP CCB allocations during phone
-  // connect. 3 KiB is sized for: dispatched payload (≤256 B for the
-  // DLNA URI case), ESP_LOGI vsnprintf scratch (~256 B), small
-  // handler locals, FreeRTOS overhead. Empirically fine for the
-  // Phase 1/2/5 handlers (Wi-Fi log, A2DP voice enqueue, watchdog
-  // timer touch) — tighter than the IDF SSE-worker default but those
-  // call cJSON_Print on the stack which we never do here.
-  args.task_stack_size = 3072;
+  // Competes with Wi-Fi / lwIP / TLS allocations in internal DRAM, so keep it
+  // lean while leaving comfortable headroom above `log_vprintf_hook` (~400 B).
+  args.task_stack_size = 4096;
   // Below `httpd` (10) and `audio_task` (20) so neither is starved by a
   // long handler chain; above `voice` (3) and `cpu-sampler` (1) so
   // orchestration runs ahead of the workers it commands.

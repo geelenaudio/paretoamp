@@ -50,14 +50,26 @@ instead. The reconnect ladder could still poke STA while APSTA was up.
 ## Validate then commit
 
 - `POST /api/wifi/validate` `{ssid, pass}` does **not** persist. It calls
-  `WifiManager::probeCredentials` (timeout 12 s) while the AP stays up.
-- `POST /api/wifi/commit` persists the last successful probe, sets
-  `wifi_ever_connected_ok`, and reboots. 400 if nothing was validated.
+  `WifiManager::probeCredentials` (timeout 12 s) while the AP stays up and
+  records `probe_ip_` (`out->ip`) in `WifiManager`.
+- `POST /api/wifi/commit` accepts optional `{ hostname, device_name, snapcast_host, snapcast_port, usb_auto_switch }` (splitting optional `:port` on `snapcast_host`, setting `AudioSource::Usb` when `usb_auto_switch` is true), persists all fields + `wifi_ever_connected_ok` via `commitValidated()`, returns `{ ok, reboot, hostname, redirect_url, ip, ip_url }`, and calls `scheduleRestart(1200)`. 400 if nothing was validated.
 - Legacy `POST /api/wifi` (form-encoded) now probes first and only
   persists+reboots on success, returning `{ok:false, reason, detail}` on
   failure so the captive page can show `AUTH_FAIL`.
 
 Reason codes: `AUTH_FAIL`, `NO_AP_FOUND`, `ASSOC_FAIL`, `TIMEOUT`, `FAIL`.
+
+## Extended onboarding UI & OS-aware redirect
+
+Both the inline captive portal (`SETUP_HTML` in `idf_http_server.cpp`) and `#/wifi` (`web/pages/wifi.js` + `web/api.js`) expose:
+
+- **Hostname** (`[a-z0-9-]`, up to 31 chars) + **Slave friendly name to hostname** toggle/slider + **Friendly name**
+- **Snapserver** (`host` or `host:port`, default `1704`)
+- **Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 1, DLNA, or Spotify plays** (checked by default on AP onboarding when `supports_usb` is true)
+
+After `commit`, an **8-second** countdown runs (`900 ms` `AbortController` reachability probes starting at `n <= 4`) plus a 1-tap **Copy address** button (`execCommand('copy')` + Clipboard API fallback):
+- **Windows (`/Windows/i`):** redirects to `http://<hostname>.local/` (`redirect_url`), displaying `http://<ip>/` as alternate link.
+- **Non-Windows (Android, iOS, macOS, Linux):** targets the probed router IP `http://<ip>/` (`ip_url`, avoiding mobile `.local` mDNS issues), displaying `http://<hostname>.local/` as alternate link. *(Note: Android `CaptivePortalLogin` WebView is OS-sandboxed and closes once `Geelen-Audio` drops on reboot — open `http://192.168.4.1/` or `"Open in browser"` in Chrome before saving for seamless in-browser handoff, or use **Copy address** / hold-to-copy.)*
 
 ## Cold boot
 
@@ -78,14 +90,16 @@ must leave the current AP to try the candidate credentials. Onboarding
 through the captive AP is unaffected (the phone stays on Geelen-Audio).
 After a failed probe the previous STA config is restored automatically.
 
-## Full UI on the AP
+## Captive portal (Windows, Android, iOS & Linux) & full UI access
 
-While `Geelen-Audio` is up, `http://192.168.4.1/` serves the same SPA as
-on the LAN (volume, EQ, LED, identity, Bluetooth pair/PIN, mode, test
-tone, logs). OS captive probes still get the compact Wi-Fi setup HTML
-so phones pop a sheet; that page links to `/`.
+- **DNS responder (`WifiManager::dnsTask_`):** Answers `A` (`1`) / `IN` queries with `192.168.4.1` and returns clean `NOERROR` empty answers (`ANCOUNT=0`) for `AAAA` (`28`) and `HTTPS` (`65`) queries so Windows/Edge/Chrome resolvers do not stall on mismatched records.
+- **RFC 8910 DHCP Option 114:** SoftAP advertises `http://192.168.4.1/.well-known/captive-portal`, which serves RFC 8908 `application/captive+json` (`{"captive":true,"user-portal-url":"http://192.168.4.1/setup"}` in AP-only mode, `{"captive":false}` on STA).
+- **HTTP captive routing (`idf_http_server.cpp`):**
+  - `GET /redirect` & `/fwlink` return `302 Found` → `http://192.168.4.1/setup` in AP-only mode (`CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048`).
+  - OS probes (`/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt`, `/canonical.html`, `/success.txt`, `/check_network_status.txt`) serve `SETUP_HTML` in AP-only mode and canonical "no captive" responses in STA mode.
+  - External `Host:` requests in AP-only mode redirect to `http://192.168.4.1/setup`; `GET /` serves `SETUP_HTML` (`Open full controls` links to `/index.html#/overview`, serving the full SPIFFS SPA).
 
-The device has no route to the home LAN in this state:
+While `Geelen-Audio` is up, the device has no route to the home LAN:
 
 - Snapcast to a snapserver on home Wi-Fi
 - mDNS `*.local` (STA-only; use `192.168.4.1`)

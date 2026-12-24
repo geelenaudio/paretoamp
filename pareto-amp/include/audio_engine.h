@@ -46,8 +46,8 @@ constexpr size_t RING_BUF_BYTES = RING_BUF_SAMPLES * sizeof(int16_t) * 2;
 
 /** PCM buffered before first I2S chunk. 1 s made voice/boot clips wait too long
  *  for first sound; 500 ms is still ample for A2DP/DLNA jitter on this ring. */
-constexpr uint32_t AUDIO_PREFILL_MS = 500;
-constexpr uint32_t AUDIO_LOW_WATER_MS = 300;
+constexpr uint32_t AUDIO_PREFILL_MS = 750;
+constexpr uint32_t AUDIO_LOW_WATER_MS = 150;
 
 class AudioEngine {
  public:
@@ -75,10 +75,22 @@ class AudioEngine {
   void setVolume(uint8_t vol_percent);
   void setVolumeLR(uint8_t l_pct, uint8_t r_pct);
   void setMuted(bool muted);
+  void setSoftVolume(uint8_t vol_percent, bool muted);
   void setChannels(bool l_on, bool r_on, bool mono);
 
   void feedPCM(const uint8_t* data, size_t len_bytes);
+  /** Append stereo PCM only if `feedEpoch()` still equals `expected_epoch` under `producer_mutex_`. */
+  void feedPCMIfEpoch(const uint8_t* data, size_t len_bytes, uint32_t expected_epoch);
+  uint32_t feedEpoch() const { return feed_epoch_.load(std::memory_order_acquire); }
   bool process();
+  void flush();
+  void setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms);
+  uint32_t prefillMs() const { return prefill_ms_.load(std::memory_order_relaxed); }
+  uint32_t lowWaterMs() const { return low_water_ms_.load(std::memory_order_relaxed); }
+  void setDmaLatencyMs(uint32_t ms) { dma_latency_ms_.store(ms, std::memory_order_relaxed); }
+  uint32_t dmaLatencyMs() const { return dma_latency_ms_.load(std::memory_order_relaxed); }
+  void setStatsLogEnabled(bool enabled) { stats_log_enabled_.store(enabled, std::memory_order_relaxed); }
+  bool statsLogEnabled() const { return stats_log_enabled_.load(std::memory_order_relaxed); }
 
   bool isRunning() const { return running_; }
   /** True while `process()` is actively draining the ring to I2S — i.e. past
@@ -94,6 +106,7 @@ class AudioEngine {
 
  private:
   void updateOutputMeters(const int16_t* buf, size_t num_frames);
+  void appendPcmLocked(const uint8_t* data, size_t len_bytes);
   size_t ringFillSamples() const;
   /** Like `ringFillSamples()` but uses relaxed atomic loads (SPSC-safe). */
   size_t ringFillSamplesLocked() const;
@@ -128,6 +141,8 @@ class AudioEngine {
   float volume_l_;
   float volume_r_;
   bool muted_;
+  float soft_volume_{1.f};
+  bool soft_muted_{false};
   bool l_on_;
   bool r_on_;
   bool mono_;
@@ -139,16 +154,22 @@ class AudioEngine {
   bool running_;
   void* i2s_tx_handle_;
   /** Serializes multiple PCM producers (A2DP, Snapcast, MP3, voice) against
-   *  each other. The I2S consumer never takes this mutex — it uses the
-   *  lock-free SPSC head/tail atomics. */
+   *  each other and against `flush()` / `process()` ring pointer updates.
+   *  The I2S write path never holds this mutex. */
   void* producer_mutex_{nullptr};
   EqBackend eq_backend_{EqBackend::Software};
+
+  std::atomic<uint32_t> prefill_ms_{AUDIO_PREFILL_MS};
+  std::atomic<uint32_t> low_water_ms_{AUDIO_LOW_WATER_MS};
+  std::atomic<uint32_t> dma_latency_ms_{(16U * 512U * 1000U) / SAMPLE_RATE};
+  std::atomic<uint32_t> feed_epoch_{0};
 
   /** Atomic so producers (`AudioEngine::isOutputActive()` callers on other
    *  tasks) can observe the prefill→playing transition without taking
    *  `producer_mutex_`. Writers still hold the mutex; the atomic just removes
    *  the data race on the unlocked read path. */
   std::atomic<bool> playing_;
+  std::atomic<bool> stats_log_enabled_{false};
   uint32_t underruns_;
   uint32_t overflows_;
   /** Counts only real `i2s_channel_write` errors (`ESP_ERR_*`), not benign DMA backpressure. */

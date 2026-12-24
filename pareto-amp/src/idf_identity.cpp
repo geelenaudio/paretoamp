@@ -13,6 +13,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "idf_mdns.h"
+#include "idf_spotify.h"
 #include "idf_state_stream.h"
 #include "idf_wifi_manager.h"
 #if CONFIG_BT_ENABLED
@@ -202,6 +203,7 @@ void identityApplyLive() {
   s_cfg->getHostname(host, sizeof(host));
   if (s_wifi) s_wifi->setStaHostname(host);
   mdnsApplyIdentity();
+  spotifyApplyIdentity();
   char name[DEV_NAME_MAX];
   s_cfg->getDeviceName(name, sizeof(name));
 #if CONFIG_BT_ENABLED
@@ -250,9 +252,11 @@ void identityAddJson(cJSON* dest, ConfigManager* cfg, bool include_macs) {
   if (esp_read_mac(cur, ESP_MAC_WIFI_SOFTAP) == ESP_OK) {
     add_mac_obj_(mac, "ap", cur, s_factory_ap, cfg->hasStaMacOverride());
   }
+#if CONFIG_BT_ENABLED
   if (esp_read_mac(cur, ESP_MAC_BT) == ESP_OK) {
     add_mac_obj_(mac, "bt", cur, s_factory_bt, cfg->hasBtMacOverride());
   }
+#endif
   cJSON_AddItemToObject(dest, "mac", mac);
 }
 

@@ -1,73 +1,61 @@
 # Operating guide
 
-A practical guide for using the device once it is powered on. To put a
-release binary on the board, use the
-[browser installer](https://geelenaudio.github.io/flasher/)
-or [Using the firmware](using-firmware.md).
-For how the firmware works under the hood, see [Architecture](architecture.md).
+A practical guide for using the ESP32-S3-N16R8 Pareto Amp once powered on. To flash a prebuilt factory binary, see [Using the firmware](using-firmware.md) or [Amped-S3-N16R8 Wiring & Flashing](hardware/amped-s3-n16r8-wiring-flashing.md). For internal design, see [Architecture](architecture.md).
 
 ## What you should hear at boot
 
-Around 3–5 seconds after power-up, the device speaks two short clips
-back-to-back:
+Around 3–5 seconds after power-up, the device speaks two short clips back-to-back:
 
-1. **Either "Wi-Fi connected" or "Wi-Fi not connected"** — depending on
-   whether the saved Wi-Fi credentials worked.
-2. **The mode clip for the currently selected source** — one of
-   "Bluetooth mode", "Snapcast mode", "DLNA mode", or the USB-mode ident
-   clip on Amped-S3 / Louder-S3. Test-tone mode is silent (no spoken
-   mode clip).
+1. **Either "Wi-Fi connected" or "Wi-Fi not connected"** — depending on whether saved Wi-Fi credentials succeeded.
+2. **The mode clip for the currently selected source** — `"USB mode"` *(fresh-flash default on S3)*, `"Snapcast mode"`, `"DLNA mode"`, or silent on Test-tone mode.
 
-If you turn voice feedback off in the Web UI, the device starts silent.
+If you turn voice feedback off in **Settings** (`About`), the device boots silent.
 
 ## First-time setup
 
-1. **Power on.** No Wi-Fi credentials are saved on a fresh device, so it
-   immediately starts the captive hotspot:
+1. **Power on.** Fresh S3 boards boot in **USB audio** mode (`current source=USB`) and, without Wi-Fi credentials, start the open setup hotspot:
    - SSID: `Geelen-Audio` (open, no password)
-2. You should hear "Wi-Fi not connected" + the mode clip a few seconds
-   in.
-3. **Connect your phone or laptop** to `Geelen-Audio`. Most operating
-   systems pop a captive-portal browser within ~10 s and land you on the
-   Wi-Fi setup sheet. That page links into the full app. If yours does
-   not pop a sheet, open
-   [http://192.168.4.1/](http://192.168.4.1/) for Overview, Mode, Audio,
-   EQ, Test, Wi-Fi, Reset, Logs, and About — the same SPA as on the LAN.
-   Snapcast to a home-LAN server, mDNS `*.local`, and DLNA from a phone
-   that is still on home Wi-Fi do not work until this device joins STA.
-4. **Pick your home network** from the SSID list (or type one in) and
-   enter the Wi-Fi password. Click Save.
-5. The device restarts (~500 ms). On the next boot you should hear
-   "Wi-Fi connected" + the mode clip, and the device is reachable on
-   your home network at the IP address your router assigned. mDNS
-   hostname defaults to `geelen-audio.local` (the factory friendly name
-   **Pareto Amp** is not slugged). Open `http://geelen-audio.local/` if your client
-   supports multicast DNS, or use the DHCP IP. Rename hostname on
-   **About → Identity** — see [identity.md](identity.md).
+2. You hear `"Wi-Fi not connected"` + `"USB mode"`. Even before Wi-Fi is configured, plugging the native USB-C OTG port into a computer immediately enumerates the `48 kHz` **Pareto Amp** USB speaker.
+3. **Connect your phone or laptop** to `Geelen-Audio`.
+   - Windows detects the captive portal (`http://192.168.4.1/.well-known/captive-portal` via DHCP Option 114, or `msftconnecttest.com/redirect` → `302 http://192.168.4.1/setup`). *(Note: if your PC also has an active Ethernet internet cable plugged in, its lower route metric routes `msftconnecttest.com` over Ethernet — open `http://192.168.4.1/` directly or unplug Ethernet during onboarding.)*
+   - Android/iOS pop their captive sheet, or you can browse directly to [http://192.168.4.1/](http://192.168.4.1/). (`Open full controls` opens `/index.html#/overview`.)
+4. **Configure everything in one step** on the onboarding sheet:
+   - Pick your home 2.4 GHz **SSID** and **Password**.
+   - Set **Hostname** (`.local/` address) and toggle **Slave friendly name to hostname** (or customize **Friendly name** independently).
+   - Optionally enter **Snapserver** (`host` or `host:port`, default `1704`).
+   - Keep **Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 1, DLNA, or Spotify plays** checked (`usb_auto_switch`, pre-enabled by default).
+   - Tap **Validate & save**. Credentials are verified without dropping the hotspot.
+5. On validation success, the device reboots (~1.2 s delay) onto your Wi-Fi and redirects after **8 s** (with a 1-tap **Copy address** button on mobile):
+   - **Windows:** opens `http://<hostname>.local/` (mDNS).
+   - **Non-Windows (Android / iOS / macOS / Linux):** targets the probed router IP `http://<ip>/` directly (showing `.local/` as an alternate link).
 
-If the new credentials are wrong, the device will fall back to the AP
-again on the next boot and you can retry.
+If credentials fail validation (`AUTH_FAIL` / `NO_AP_FOUND`), the board stays on `Geelen-Audio` so you can retry immediately.
 
-## Switching modes
+## Switching modes & Auto-Switch
 
-The device has five audio sources (USB is S3-only; hidden on WROVER):
+On **ESP32-S3-N16R8**, the default fresh-flash workflow is **USB + Auto-Switch** (or switch to **Snapcast + Auto-Switch**, standalone **AirPlay 1**, **Spotify Connect**, **DLNA**, or **Test tone** on the **Mode** page; Classic Bluetooth is disabled on S3).
 
 | Mode | Who plays | When to use |
 |---|---|---|
-| Bluetooth | Your phone over BT Classic A2DP | One-tap audio from a phone |
-| Snapcast | A Snapcast server on your LAN | Multi-room sync, librespot/Spotify, custom pipes |
-| DLNA | Any UPnP control point (BubbleUPnP, Hi-Fi Cast, VLC, foobar2000, Linn Kazoo, …) | Casting from apps that speak DLNA/UPnP |
-| USB audio | A computer over USB Audio Class (S3 native USB PHY) | This device as a sound card. Not on WROVER. |
-| Test tone | On-device generator | Diagnostic / speaker check |
+| **USB audio** *(fresh-flash default)* | Desktop / Mobile over Adaptive UAC2 (`48 kHz` → `44.1 kHz`, `~34.4 ms` on Windows/macOS/iOS/Android) | Low-latency soundcard; with **USB Auto-Switch** on, Snapcast/AirPlay 2/Spotify/DLNA preempt USB and return automatically |
+| **Snapcast (`Network`)** | A Snapserver on your LAN (`:1704`) | Multi-room sync; with **Auto-Switch** on, AirPlay 2, Spotify Connect, and DLNA hijack in-place with configurable `MuteWait` & stop-track return |
+| **AirPlay 2 / 1** | Apple AirPlay 2 & RAOP (`_airplay._tcp` / `_raop._tcp:7000`) | Standalone AirPlay receiver |
+| **Spotify Connect** | Spotify app (`_spotify-connect._tcp` / `cspot`) | Standalone Spotify Connect speaker |
+| **DLNA** | Any UPnP controller (`SSDP:1900`) | Standalone DLNA renderer |
+| **Test tone** | On-device generator | Diagnostic / speaker check (sine / square / pink / log sweep) |
 
-Switch modes from the Web UI ("Mode" page). The device persists the new
-mode and **reboots** to rebuild its task graph cleanly. This takes ~1 s
-plus the boot voice prompts.
-
-On Amped-S3 / Louder-S3, USB mode takes over the USB-C PHY (TinyUSB UAC
-speaker). Serial/flash that port with USB-Serial-JTAG in other modes;
-in USB mode hold BOOT for ROM download, or use a UART adapter. WROVER
-USB jacks are UART bridges and cannot become a sound card.
+- Switching `AudioSource` in Web UI **Mode** persists NVS and **reboots** (`~4.5 s` onto Wi-Fi).
+- Toggling **Auto-Switch** in **Network** mode applies live without rebooting; toggling **USB Auto-Switch** in **USB** mode reboots cleanly to adjust DMA latency (`6×128` vs `16×512`) and start/stop background network receivers.
+- **EC11 Rotary Encoder ([encoder_steering.md](encoder_steering.md)):**
+  - Rotate steers Active App (`Software` mode, default `±3%` network / `±2%` USB) or Master (`Hardware` mode, default `±3%`); every target's step size is configurable in **Audio** (`1%–50%` Master/protocols, even `2%–20%` USB Host).
+  - Short click toggles mute (triggers **Encoder mute to disconnect**, `1 s – 20 m`, default `4 s`).
+  - Double click (`< 400 ms` default, `100–2000 ms` configurable) skips to the next track on Spotify or USB Audio.
+  - Hold (`>= 401 ms` default, `150–3000 ms` configurable) temporarily steers the opposite target (`Software <-> Hardware Master`) while blinking the onboard Green TX LED (`U0TXD`).
+- **Logs Page (`[Audio] 1s log`, `Serial TX logs (green LED)` & Board LEDs):**
+  - `[Audio] 1s log` (`POST /api/audio-stats-log`, default `OFF`) toggles 1 Hz `[Audio]` buffer/DMA diagnostics.
+  - **`Serial TX logs (green LED)`** (`POST /api/uart-logs`, default `ON`) turns normal UART0 serial TX logging off to stop `cspot`/Snapclient/knob logs from flashing the onboard green TX LED while keeping Web UI SSE logs and the `encoder: Hold override` green TX indicator active at all times.
+  - Onboard **WS2812B RGB LED (`GPIO 48`)** is configurable on **Overview → Status LED** (`Off`, `Solid`, `Protocol Mapped`, `Rainbow Cycle`; `Static` / `Breathing`).
+- **Bilingual Web UI:** Switch live between **English** and **Polish** via the flag toggle in the top header.
 
 See [audio_modes.md](audio_modes.md) for the full breakdown.
 

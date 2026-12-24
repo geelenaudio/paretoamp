@@ -110,6 +110,10 @@ class StreamerImpl : public Streamer {
   uint32_t positionMsImpl() const { return position_ms_.load(); }
   uint32_t durationMsImpl() const { return duration_ms_.load(); }
   void setDurationMsImpl(uint32_t ms) { duration_ms_.store(ms); }
+  void setArbitratorHooksImpl(bool (*can_feed_cb)(), void (*on_ended_cb)()) {
+    can_feed_cb_ = can_feed_cb;
+    on_ended_cb_ = on_ended_cb;
+  }
 
  private:
   static void taskTrampoline(void* arg) {
@@ -372,7 +376,7 @@ class StreamerImpl : public Streamer {
 
     // Fast path: 44.1 kHz stereo — just hand the buffer through.
     if (src_sr == dst_sr && src_ch == 2) {
-      if (engine_) {
+      if (engine_ && (!can_feed_cb_ || can_feed_cb_())) {
         engine_->feedPCM(reinterpret_cast<const uint8_t*>(src),
                          frames * 4);
       }
@@ -415,7 +419,7 @@ class StreamerImpl : public Streamer {
         tmp[2 * i + 1] = (int16_t)r;
         pos += step;
       }
-      if (engine_) {
+      if (engine_ && (!can_feed_cb_ || can_feed_cb_())) {
         engine_->feedPCM(reinterpret_cast<const uint8_t*>(tmp), n * 4);
       }
       remaining -= n;
@@ -443,11 +447,15 @@ class StreamerImpl : public Streamer {
         case Command::Kind::Play: {
           closeStream();
           strlcpy(current_url_, c.url, sizeof(current_url_));
+          bool opened = false;
           if (strncmp(c.url, "http://", 7) == 0) {
-            if (!openUrl(current_url_, 0)) break;
+            opened = openUrl(current_url_, 0);
           } else if (c.url[0] == '/') {
-            if (!openFile(current_url_)) break;
-          } else {
+            opened = openFile(current_url_);
+          }
+          if (!opened) {
+            playing_.store(false);
+            if (on_ended_cb_) on_ended_cb_();
             break;
           }
           decoder_ = MP3InitDecoder();
@@ -455,11 +463,15 @@ class StreamerImpl : public Streamer {
         }
         case Command::Kind::Resume: {
           if (!decoder_ && current_url_[0]) {
+            bool opened = false;
             if (strncmp(current_url_, "http://", 7) == 0) {
-              if (!openUrl(current_url_, byte_offset_)) break;
+              opened = openUrl(current_url_, byte_offset_);
             } else if (current_url_[0] == '/') {
-              if (!openFile(current_url_)) break;
-            } else {
+              opened = openFile(current_url_);
+            }
+            if (!opened) {
+              playing_.store(false);
+              if (on_ended_cb_) on_ended_cb_();
               break;
             }
             decoder_ = MP3InitDecoder();
@@ -484,6 +496,7 @@ class StreamerImpl : public Streamer {
           closeStream();
           playing_.store(false);
           position_ms_.store(0);
+          if (on_ended_cb_) on_ended_cb_();
         }
       } else {
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -512,6 +525,8 @@ class StreamerImpl : public Streamer {
   bool eof_{false};
 
   geelen::AudioEngine* engine_{nullptr};
+  bool (*can_feed_cb_)(){nullptr};
+  void (*on_ended_cb_)(){nullptr};
 };
 
 StreamerImpl& instance() {
@@ -538,6 +553,9 @@ bool Streamer::isPlaying() const           { return static_cast<const StreamerIm
 uint32_t Streamer::positionMs() const      { return static_cast<const StreamerImpl*>(this)->positionMsImpl(); }
 uint32_t Streamer::durationMs() const      { return static_cast<const StreamerImpl*>(this)->durationMsImpl(); }
 void Streamer::setDurationMs(uint32_t ms)  { static_cast<StreamerImpl*>(this)->setDurationMsImpl(ms); }
+void Streamer::setArbitratorHooks(bool (*can_feed_cb)(), void (*on_ended_cb)()) {
+  static_cast<StreamerImpl*>(this)->setArbitratorHooksImpl(can_feed_cb, on_ended_cb);
+}
 
 Streamer* streamer() {
   return &instance();

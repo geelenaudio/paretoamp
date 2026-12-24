@@ -22,10 +22,12 @@
 #include "idf_dlna.h"
 #include "dlna_ssdp.h"
 
+#include "idf_audio_arbitrator.h"
 #include "idf_config_manager.h"
 #include "idf_identity.h"
 #include "idf_mp3_streamer.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
 #include "audio_engine.h"
 
 #include "freertos/FreeRTOS.h"
@@ -65,6 +67,7 @@ TaskHandle_t s_ssdp_task = nullptr;
 bool s_running = false;
 bool s_uris_registered = false;
 int s_ssdp_sock = -1;
+std::atomic<bool> s_dlna_explicit_vol{false};
 
 // ============================ [UUID] ================================
 
@@ -285,6 +288,12 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     // streamer abort the prompt and start music. Gate on the boot pair (15 s
     // hard cap so the SOAP request never hangs forever).
     voiceFeedbackWaitForBootDone(pdMS_TO_TICKS(15000));
+    if (arbitrator().isActive() && !arbitrator().requestOwnership(ArbOwner::DLNA)) {
+      ESP_LOGW(TAG, "DLNA Play rejected (auto-switch disabled)");
+      return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "auto-switch disabled");
+    }
+    const bool apply_init = !s_dlna_explicit_vol.load(std::memory_order_acquire);
+    volumeOnProtocolSessionStart(VolProto::DLNA, apply_init);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (s_current_uri[0]) {
       s_state = TransportState::Playing;
@@ -307,6 +316,10 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = TransportState::Stopped;
     mp3::streamer()->stop();
     xSemaphoreGive(s_mutex);
+    s_dlna_explicit_vol.store(false, std::memory_order_release);
+    if (arbitrator().isActive()) {
+      arbitrator().releaseOwnership(ArbOwner::DLNA);
+    }
     return send_soap_response(req, AVT_URN, "Stop", "");
   }
 
@@ -397,7 +410,10 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
   char tmp[256];
 
   if (strcmp(action, "GetVolume") == 0) {
-    uint8_t vol = s_cfg ? s_cfg->getVolume() : 100;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    uint8_t vol = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                      ? volumeGetProtoPct(VolProto::DLNA)
+                      : volumeResolveInitialPct(VolProto::DLNA);
     snprintf(tmp, sizeof(tmp),
              "<CurrentVolume>%u</CurrentVolume>", (unsigned)vol);
     return send_soap_response(req, RC_URN, "GetVolume", tmp);
@@ -409,15 +425,19 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     int vv = atoi(v);
     if (vv < 0) vv = 0;
     if (vv > 100) vv = 100;
-    if (s_cfg) {
-      s_cfg->setVolume((uint8_t)vv);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    const bool keep_muted = volumeGetProtoMuted(VolProto::DLNA) &&
+                            !(vv > 0 && volumeIsZeroAutoMuted(VolProto::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, (uint8_t)vv, keep_muted, active);
     return send_soap_response(req, RC_URN, "SetVolume", "");
   }
 
   if (strcmp(action, "GetMute") == 0) {
-    bool m = s_cfg ? s_cfg->isMuted() : false;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    bool m = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                 ? volumeGetProtoMuted(VolProto::DLNA)
+                 : false;
     snprintf(tmp, sizeof(tmp),
              "<CurrentMute>%u</CurrentMute>", m ? 1u : 0u);
     return send_soap_response(req, RC_URN, "GetMute", tmp);
@@ -427,10 +447,9 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     char v[8] = {0};
     extract_arg(body, blen, "DesiredMute", v, sizeof(v));
     bool m = (v[0] == '1' || v[0] == 't' || v[0] == 'T');
-    if (s_cfg) {
-      s_cfg->setMuted(m);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, volumeGetProtoPct(VolProto::DLNA), m, active);
     return send_soap_response(req, RC_URN, "SetMute", "");
   }
 
@@ -1010,6 +1029,24 @@ bool registerHttpHandlers(httpd_handle_t server) {
   return true;
 }
 
+static bool dlna_can_feed() {
+  return !arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA);
+}
+
+static void dlna_on_stream_ended() {
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state == TransportState::Playing) {
+      s_state = TransportState::Stopped;
+    }
+    xSemaphoreGive(s_mutex);
+  }
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
+  if (arbitrator().isActive()) {
+    arbitrator().releaseOwnership(ArbOwner::DLNA);
+  }
+}
+
 bool start(httpd_handle_t server, ConfigManager* cfg) {
   if (s_running) return true;
   s_http = server;
@@ -1018,14 +1055,26 @@ bool start(httpd_handle_t server, ConfigManager* cfg) {
   init_uuid_from_mac();
   populate_host_ip();
 
+  mp3::streamer()->setArbitratorHooks(&dlna_can_feed, &dlna_on_stream_ended);
+
   // The main server is on 80 — we don't get to pick here, so use it.
   s_http_port = 80;
 
   if (!registerHttpHandlers(server)) return false;
 
   s_running = true;
-  xTaskCreatePinnedToCore(ssdp_task, "dlna-ssdp", 4096, nullptr, 4, &s_ssdp_task, 0);
+  xTaskCreatePinnedToCore(ssdp_task, "dlna-ssdp", 8192, nullptr, 4, &s_ssdp_task, 0);
   return true;
+}
+
+void stopPlayback() {
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_state = TransportState::Stopped;
+    xSemaphoreGive(s_mutex);
+  }
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
+  mp3::streamer()->stop();
 }
 
 void stop() {

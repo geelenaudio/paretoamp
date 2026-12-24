@@ -67,6 +67,9 @@ constexpr const char* kEventNames[] = {
     "EV_USB_MOUNTED",
     "EV_USB_STREAMING",
     "EV_USB_STOPPED",
+    "EV_ARB_GRACE_EXPIRED",
+    "EV_SPOTIFY_IDLE_TIMEOUT",
+    "EV_MDNS_ANNOUNCE",
 };
 
 static_assert(sizeof(kEventNames) / sizeof(kEventNames[0]) == (size_t)EV_COUNT_,
@@ -77,6 +80,7 @@ static_assert(sizeof(kEventNames) / sizeof(kEventNames[0]) == (size_t)EV_COUNT_,
 // shows control-plane activity end-to-end. Cheap enough to leave on; the
 // voice / mode handlers below run in parallel for their specific ids.
 void on_any_event(void* /*arg*/, esp_event_base_t /*base*/, int32_t id, void* /*data*/) {
+  if (id == EV_MDNS_ANNOUNCE) return;  // periodic background refresh; don't log or mask watchdog
   s_last_event_us.store(esp_timer_get_time(), std::memory_order_relaxed);
   const char* name =
       (id >= 0 && id < (int32_t)EV_COUNT_) ? kEventNames[id] : "?";

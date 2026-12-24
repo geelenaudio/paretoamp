@@ -3,6 +3,7 @@
 #include "idf_events.h"
 #include "idf_wifi_manager.h"
 #include "idf_config_manager.h"
+#include "idf_identity.h"
 
 #include "esp_event.h"
 #include "esp_log.h"
@@ -16,6 +17,7 @@
 
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 
@@ -82,6 +84,9 @@ static constexpr size_t kReconnectLadderLen =
 // After this many consecutive failed attempts (~50 s of cumulative
 // backoff), trigger the AP fallback so the user can reconfigure.
 static constexpr uint8_t kMaxReconnectAttempts = 6;
+// While in AP fallback (with stored, previously verified creds and zero
+// clients attached to the soft AP), retry STA gently every 60 s.
+static constexpr int64_t kApFallbackRetryUs = 60'000'000;
 
 static uint32_t ipToU32_(const esp_ip4_addr_t& ip) {
   return ip.addr;
@@ -203,11 +208,28 @@ bool WifiManager::waitForStaIp_(uint32_t timeout_ms) {
   return (bits & WIFI_GOT_IP_BIT) != 0;
 }
 
+void WifiManager::resolveApSsid_(char* out, size_t max_len) const {
+  if (!out || max_len == 0) return;
+  char dev_name[DEV_NAME_MAX] = {0};
+  if (cfg_ && cfg_->getDeviceName(dev_name, sizeof(dev_name)) &&
+      dev_name[0] != '\0' &&
+      (cfg_->getWifiEverConnectedOk() ||
+       std::strcmp(dev_name, kDefaultDeviceName) != 0)) {
+    std::strncpy(out, dev_name, max_len - 1);
+    out[max_len - 1] = '\0';
+    return;
+  }
+  std::strncpy(out, AP_SSID, max_len - 1);
+  out[max_len - 1] = '\0';
+}
+
 void WifiManager::enableSoftApPhy_() {
+  char ap_ssid[33] = {0};
+  resolveApSsid_(ap_ssid, sizeof(ap_ssid));
   wifi_config_t ap_config{};
-  std::strncpy((char*)ap_config.ap.ssid, AP_SSID, sizeof(ap_config.ap.ssid) - 1);
+  std::strncpy((char*)ap_config.ap.ssid, ap_ssid, sizeof(ap_config.ap.ssid));
   std::strncpy((char*)ap_config.ap.password, AP_PASS, sizeof(ap_config.ap.password) - 1);
-  ap_config.ap.ssid_len = std::strlen(AP_SSID);
+  ap_config.ap.ssid_len = (uint8_t)std::min(std::strlen(ap_ssid), sizeof(ap_config.ap.ssid));
   ap_config.ap.channel = 1;
   ap_config.ap.max_connection = 4;
   ap_config.ap.authmode = WIFI_AUTH_WPA_WPA2_PSK;
@@ -223,6 +245,22 @@ void WifiManager::enableSoftApPhy_() {
     // Often ESP_ERR_WIFI_CONN / ESP_ERR_INVALID_STATE when the driver is
     // already running and we only changed mode — safe to continue.
     ESP_LOGD(TAG, "esp_wifi_start after soft-AP config: %s", esp_err_to_name(st));
+  }
+
+  // RFC 8910 DHCP Option 114: advertise the CAPPORT JSON URI so Windows 11,
+  // iOS 14+, macOS, and Android 11+ open the setup portal directly without
+  // fighting public-domain captive probes. Pointer must outlive DHCPS.
+  if (ap_netif_) {
+    static const char kCapportUri[] = "http://192.168.4.1/.well-known/captive-portal";
+    auto* netif = static_cast<esp_netif_t*>(ap_netif_);
+    (void)esp_netif_dhcps_stop(netif);
+    esp_err_t opt_err = esp_netif_dhcps_option(
+        netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI,
+        const_cast<char*>(kCapportUri), sizeof(kCapportUri) - 1);
+    if (opt_err != ESP_OK) {
+      ESP_LOGW(TAG, "dhcps option 114 failed: %s", esp_err_to_name(opt_err));
+    }
+    (void)esp_netif_dhcps_start(netif);
   }
 }
 
@@ -247,16 +285,71 @@ void WifiManager::scheduleStaReconnect_() {
   }
 }
 
+void WifiManager::scheduleApFallbackRetry_() {
+  if (!reconnect_timer_ || !cfg_) return;
+  if (!status_.ap_running || status_.sta_connected) return;
+  if (!cfg_->getWifiApAutoReconnect() || !cfg_->getWifiEverConnectedOk()) {
+    esp_timer_stop((esp_timer_handle_t)reconnect_timer_);
+    return;
+  }
+  char ssid[WIFI_SSID_MAX]{};
+  cfg_->getWifiSsid(ssid, sizeof(ssid));
+  if (ssid[0] == '\0') return;
+  esp_timer_stop((esp_timer_handle_t)reconnect_timer_);
+  esp_err_t e = esp_timer_start_once((esp_timer_handle_t)reconnect_timer_, kApFallbackRetryUs);
+  if (e != ESP_OK) {
+    ESP_LOGW(TAG, "AP fallback retry timer start: %s", esp_err_to_name(e));
+  } else {
+    ESP_LOGD(TAG, "AP fallback STA retry scheduled in %lld s",
+             (long long)(kApFallbackRetryUs / 1'000'000));
+  }
+}
+
+void WifiManager::onApAutoReconnectSettingChanged() {
+  if (!cfg_) return;
+  if (cfg_->getWifiApAutoReconnect()) {
+    if (status_.ap_running && !status_.sta_connected) {
+      scheduleApFallbackRetry_();
+    }
+  } else if (status_.ap_running) {
+    cancelStaReconnectTimer_();
+  }
+}
+
 void WifiManager::reconnectTimerCb_(void* arg) {
   auto* self = static_cast<WifiManager*>(arg);
   if (!self || !self->cfg_) return;
   if (self->status_.sta_connected) return;
-  if (self->status_.ap_running) return;
-  if (self->probing_) return;
+  if (self->probing_) {
+    if (self->status_.ap_running) self->scheduleApFallbackRetry_();
+    return;
+  }
 
   char ssid[WIFI_SSID_MAX]{};
   self->cfg_->getWifiSsid(ssid, sizeof(ssid));
   if (ssid[0] == '\0') return;  // never configured — nothing to reconnect to
+
+  if (self->status_.ap_running) {
+    if (!self->cfg_->getWifiApAutoReconnect() || !self->cfg_->getWifiEverConnectedOk()) {
+      return;
+    }
+    wifi_sta_list_t ap_clients{};
+    const esp_err_t list_err = esp_wifi_ap_get_sta_list(&ap_clients);
+    if (list_err == ESP_OK && ap_clients.num > 0) {
+      ESP_LOGD(TAG, "AP fallback retry skipped (%d client(s) connected to soft AP)",
+               (int)ap_clients.num);
+      self->scheduleApFallbackRetry_();
+      return;
+    }
+    ESP_LOGI(TAG, "AP fallback retry: connecting STA to %s", ssid);
+    esp_err_t r = esp_wifi_connect();
+    if (r != ESP_OK) {
+      ESP_LOGD(TAG, "AP fallback esp_wifi_connect() returned %s", esp_err_to_name(r));
+    }
+    // Always re-arm so we keep trying every 60 s until GOT_IP cancels it.
+    self->scheduleApFallbackRetry_();
+    return;
+  }
 
   ++self->reconnect_attempts_;
 
@@ -291,7 +384,9 @@ void WifiManager::startApFallback_() {
   status_.sta_connected = false;
   status_.sta_ip = 0;
 
-  ESP_LOGI(TAG, "AP started: %s (open, IP is usually 192.168.4.1)", AP_SSID);
+  char ap_ssid[33] = {0};
+  resolveApSsid_(ap_ssid, sizeof(ap_ssid));
+  ESP_LOGI(TAG, "AP started: %s (open, IP is usually 192.168.4.1)", ap_ssid);
 
   // Phase 1: notify the supervisor (and any future Mode Manager / DLNA
   // SSDP gating) that we are now AP-only. Posted from both the cold-boot
@@ -301,6 +396,9 @@ void WifiManager::startApFallback_() {
 
   // Start captive DNS responder task
   xTaskCreatePinnedToCore(&WifiManager::dnsTask_, "dns", 4096, this, 3, nullptr, 0);
+
+  // Schedule gentle 60 s background STA recovery if enabled & previously verified.
+  scheduleApFallbackRetry_();
 }
 
 void WifiManager::stopAp_() {
@@ -310,6 +408,13 @@ void WifiManager::stopAp_() {
   if (dns_sock_ >= 0) {
     close(dns_sock_);
     dns_sock_ = -1;
+  }
+
+  if (status_.sta_connected) {
+    esp_err_t e = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (e != ESP_OK) {
+      ESP_LOGW(TAG, "esp_wifi_set_mode(STA) after fallback recovery: %s", esp_err_to_name(e));
+    }
   }
 
   ESP_LOGI(TAG, "AP stopped");
@@ -349,15 +454,17 @@ void WifiManager::wifiEventHandler_(void* arg, esp_event_base_t event_base, int3
       ev_wifi_down_t payload{reason};
       eventPost(EV_WIFI_DOWN, &payload, sizeof(payload));
 
-      // Phase 1 reconnect ladder. Skip the ladder entirely once the soft
-      // AP is up: at that point the user is reconfiguring, and we don't
-      // want a stale STA reconnect to flip the radio out from under the
-      // captive portal.
-      if (self->cfg_ && !self->status_.ap_running) {
+      // Phase 1 reconnect ladder (before AP fallback), or gentle 60 s retry
+      // while AP fallback is active with verified creds and zero AP clients.
+      if (self->cfg_) {
         char ssid[WIFI_SSID_MAX]{};
         self->cfg_->getWifiSsid(ssid, sizeof(ssid));
         if (ssid[0] != '\0') {
-          self->scheduleStaReconnect_();
+          if (self->status_.ap_running) {
+            self->scheduleApFallbackRetry_();
+          } else {
+            self->scheduleStaReconnect_();
+          }
         }
       }
     }
@@ -410,8 +517,14 @@ void WifiManager::dnsTask_(void* arg) {
     vTaskDelete(nullptr);
   }
 
-  // AP default is 192.168.4.1
-  const uint32_t ap_ip = inet_addr("192.168.4.1");
+  uint32_t ap_ip = inet_addr("192.168.4.1");
+  if (self->ap_netif_) {
+    esp_netif_ip_info_t ip_info{};
+    if (esp_netif_get_ip_info(static_cast<esp_netif_t*>(self->ap_netif_), &ip_info) == ESP_OK &&
+        ip_info.ip.addr != 0) {
+      ap_ip = ip_info.ip.addr;
+    }
+  }
 
   while (self->status_.ap_running) {
     uint8_t buf[512];
@@ -420,33 +533,57 @@ void WifiManager::dnsTask_(void* arg) {
     int n = recvfrom(sock, buf, sizeof(buf), 0, (sockaddr*)&from, &fromlen);
     if (n < 12) continue;
 
-    // DNS header: set QR=1, RA=1, copy ID, QDCOUNT=1, ANCOUNT=1
-    buf[2] |= 0x80;  // QR=1
-    buf[3] |= 0x80;  // RA=1
-    buf[6] = 0x00; buf[7] = 0x01;  // ANCOUNT = 1
+    // Only answer standard queries (QR=0, OPCODE=0) with QDCOUNT=1.
+    if ((buf[2] & 0xF8) != 0) continue;
+    if (buf[4] != 0 || buf[5] != 1) continue;
+
+    // Walk QNAME labels strictly by length byte so malformed names or
+    // compression pointers cannot walk out of bounds.
+    int i = 12;
+    bool qname_ok = false;
+    while (i < n) {
+      uint8_t llen = buf[i];
+      if (llen == 0) {
+        i += 1;
+        qname_ok = true;
+        break;
+      }
+      if ((llen & 0xC0) != 0) break;  // pointer in question — reject
+      i += 1 + llen;
+    }
+    if (!qname_ok || i + 4 > n) continue;
+
+    const uint16_t qtype = (uint16_t(buf[i]) << 8) | uint16_t(buf[i + 1]);
+    const uint16_t qclass = (uint16_t(buf[i + 2]) << 8) | uint16_t(buf[i + 3]);
+    const int q_end = i + 4;
+
+    // Header: QR=1, AA=1, preserve RD, RA=1, RCODE=0 (NOERROR); strip EDNS AR.
+    buf[2] = (buf[2] & 0x01) | 0x84;
+    buf[3] = 0x80;
+    buf[4] = 0x00; buf[5] = 0x01;  // QDCOUNT = 1
     buf[8] = 0x00; buf[9] = 0x00;  // NSCOUNT = 0
     buf[10] = 0x00; buf[11] = 0x00; // ARCOUNT = 0
 
-    // Find end of question section (QNAME ends with 0 byte)
-    int i = 12;
-    while (i < n && buf[i] != 0) i++;
-    i += 1;  // zero
-    if (i + 4 > n) continue;  // QTYPE+QCLASS
-    int q_end = i + 4;
+    // Answer only A/IN queries with ap_ip; for AAAA (28), HTTPS (65), SVCB (64),
+    // etc., reply NOERROR with ANCOUNT=0 so modern Windows/Edge/Chrome resolvers
+    // immediately use the IPv4 A record instead of rejecting mismatched RR types.
+    if (qtype == 1 && qclass == 1) {
+      buf[6] = 0x00; buf[7] = 0x01;  // ANCOUNT = 1
+      uint8_t ans[16];
+      ans[0] = 0xC0; ans[1] = 0x0C;
+      ans[2] = 0x00; ans[3] = 0x01; // A
+      ans[4] = 0x00; ans[5] = 0x01; // IN
+      ans[6] = 0x00; ans[7] = 0x00; ans[8] = 0x00; ans[9] = 0x1E; // TTL 30s
+      ans[10] = 0x00; ans[11] = 0x04; // RDLEN 4
+      std::memcpy(&ans[12], &ap_ip, 4);
 
-    // Append answer: name as pointer to 0x0c, type A, class IN, TTL 30, RDLEN 4, RDATA ap_ip
-    uint8_t ans[16];
-    ans[0] = 0xC0; ans[1] = 0x0C;
-    ans[2] = 0x00; ans[3] = 0x01; // A
-    ans[4] = 0x00; ans[5] = 0x01; // IN
-    ans[6] = 0x00; ans[7] = 0x00; ans[8] = 0x00; ans[9] = 0x1E; // TTL 30
-    ans[10] = 0x00; ans[11] = 0x04; // RDLEN
-    std::memcpy(&ans[12], &ap_ip, 4);
-
-    // Send response
-    if (q_end + (int)sizeof(ans) <= (int)sizeof(buf)) {
-      std::memcpy(buf + q_end, ans, sizeof(ans));
-      sendto(sock, buf, q_end + sizeof(ans), 0, (sockaddr*)&from, fromlen);
+      if (q_end + (int)sizeof(ans) <= (int)sizeof(buf)) {
+        std::memcpy(buf + q_end, ans, sizeof(ans));
+        sendto(sock, buf, q_end + sizeof(ans), 0, (sockaddr*)&from, fromlen);
+      }
+    } else {
+      buf[6] = 0x00; buf[7] = 0x00;  // ANCOUNT = 0 (NODATA)
+      sendto(sock, buf, q_end, 0, (sockaddr*)&from, fromlen);
     }
   }
 
@@ -499,6 +636,8 @@ bool WifiManager::probeCredentials(const char* ssid, const char* pass, uint32_t 
   wifi_config_t trial{};
   std::strncpy((char*)trial.sta.ssid, ssid, sizeof(trial.sta.ssid) - 1);
   std::strncpy((char*)trial.sta.password, pass ? pass : "", sizeof(trial.sta.password) - 1);
+  trial.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+  trial.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
   trial.sta.threshold.authmode = WIFI_AUTH_OPEN;
   trial.sta.pmf_cfg.capable = true;
   trial.sta.pmf_cfg.required = false;
@@ -506,29 +645,63 @@ bool WifiManager::probeCredentials(const char* ssid, const char* pass, uint32_t 
   probing_ = true;
   probe_state_ = WifiProbeState::Probing;
   probe_ok_ = false;
+  probe_ip_[0] = '\0';
   probe_disc_reason_ = 0;
-  xEventGroupClearBits((EventGroupHandle_t)event_group_,
-                       WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
 
   eventPost(EV_WIFI_PROBE_START, nullptr, 0);
   ESP_LOGI(TAG, "probe start ssid='%s'", ssid);
 
-  (void)esp_wifi_set_config(WIFI_IF_STA, &trial);
+  // Stop any scan / pending STA activity BEFORE installing trial config so the
+  // old STA disconnect settles before we arm WIFI_FAIL_BIT.
+  (void)esp_wifi_scan_stop();
   (void)esp_wifi_disconnect();
-  vTaskDelay(pdMS_TO_TICKS(50));
-  esp_err_t cr = esp_wifi_connect();
-  if (cr != ESP_OK) {
-    ESP_LOGW(TAG, "probe esp_wifi_connect: %s", esp_err_to_name(cr));
+  vTaskDelay(pdMS_TO_TICKS(150));
+  (void)esp_wifi_set_config(WIFI_IF_STA, &trial);
+
+  bool ok = false;
+  EventBits_t bits = 0;
+  const uint32_t max_attempts = 2;
+  const uint32_t per_try_ms = std::max<uint32_t>(4000, timeout_ms / max_attempts);
+
+  for (uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
+    probe_disc_reason_ = 0;
+    xEventGroupClearBits((EventGroupHandle_t)event_group_,
+                         WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
+
+    esp_err_t cr = esp_wifi_connect();
+    if (cr == ESP_ERR_WIFI_STATE) {
+      // Previous disconnect still finishing in the Wi-Fi task; give it a moment.
+      vTaskDelay(pdMS_TO_TICKS(250));
+      xEventGroupClearBits((EventGroupHandle_t)event_group_,
+                           WIFI_CONNECTED_BIT | WIFI_GOT_IP_BIT | WIFI_FAIL_BIT);
+      cr = esp_wifi_connect();
+    }
+    if (cr != ESP_OK) {
+      ESP_LOGW(TAG, "probe esp_wifi_connect (try %u): %s",
+               (unsigned)(attempt + 1), esp_err_to_name(cr));
+    }
+
+    bits = xEventGroupWaitBits(
+        (EventGroupHandle_t)event_group_,
+        WIFI_GOT_IP_BIT | WIFI_FAIL_BIT,
+        pdTRUE,   // clear on exit
+        pdFALSE,  // either bit
+        pdMS_TO_TICKS(per_try_ms));
+
+    ok = (bits & WIFI_GOT_IP_BIT) != 0;
+    if (ok) break;
+
+    // Retry once on transient scan/handshake/timeout errors; abort immediately on bad PSK?
+    // Even WPA2 bad-PSK can occasionally race on first association, so one quiet
+    // internal retry after 300ms covers transient AP rejections cleanly.
+    if (attempt + 1 < max_attempts) {
+      ESP_LOGW(TAG, "probe try %u ended (bits=0x%lx reason=%u) — retrying",
+               (unsigned)(attempt + 1), (unsigned long)bits,
+               (unsigned)probe_disc_reason_);
+      (void)esp_wifi_disconnect();
+      vTaskDelay(pdMS_TO_TICKS(300));
+    }
   }
-
-  EventBits_t bits = xEventGroupWaitBits(
-      (EventGroupHandle_t)event_group_,
-      WIFI_GOT_IP_BIT | WIFI_FAIL_BIT,
-      pdTRUE,   // clear on exit
-      pdFALSE,  // either bit
-      pdMS_TO_TICKS(timeout_ms));
-
-  bool ok = (bits & WIFI_GOT_IP_BIT) != 0;
   if (ok) {
     std::strncpy(out->reason, "OK", sizeof(out->reason) - 1);
     std::strncpy(out->detail, "got IP", sizeof(out->detail) - 1);
@@ -538,6 +711,7 @@ bool WifiManager::probeCredentials(const char* ssid, const char* pass, uint32_t 
                   (unsigned)((ip >> 16) & 0xff), (unsigned)((ip >> 24) & 0xff));
     std::strncpy(probe_ssid_, ssid, sizeof(probe_ssid_) - 1);
     std::strncpy(probe_pass_, pass ? pass : "", sizeof(probe_pass_) - 1);
+    std::strncpy(probe_ip_, out->ip, sizeof(probe_ip_) - 1);
     probe_ok_ = true;
     probe_state_ = WifiProbeState::Ok;
   } else if ((bits & WIFI_FAIL_BIT) != 0) {

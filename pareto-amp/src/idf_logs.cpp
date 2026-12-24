@@ -41,6 +41,8 @@ std::atomic<bool> g_subscriber_active{false};
 // browser tab keeping a dead socket open can't block a fresh reload
 // from re-subscribing.
 std::atomic<uint32_t> g_subscriber_epoch{0};
+std::atomic<bool> g_uart_logs_enabled{false};
+std::atomic<bool> g_knob_logs_enabled{false};
 
 // Hook invoked by ESP_LOGx. Runs in whatever task emitted the log.
 int log_vprintf_hook(const char* fmt, va_list ap) {
@@ -48,37 +50,44 @@ int log_vprintf_hook(const char* fmt, va_list ap) {
   va_list ap_copy;
   va_copy(ap_copy, ap);
 
+  const bool uart_on = g_uart_logs_enabled.load(std::memory_order_relaxed);
   int uart_ret = 0;
-  if (g_prev_vprintf) {
-    uart_ret = g_prev_vprintf(fmt, ap);
-  } else {
-    uart_ret = vprintf(fmt, ap);
+  if (uart_on) {
+    uart_ret = g_prev_vprintf ? g_prev_vprintf(fmt, ap) : vprintf(fmt, ap);
   }
 
-  if (g_ring) {
-    char line[kMaxLine];
-    int n = vsnprintf(line, sizeof(line), fmt, ap_copy);
-    if (n > 0) {
-      size_t len = (n >= (int)sizeof(line)) ? sizeof(line) - 1 : (size_t)n;
-      // Strip trailing newline; the SSE framing adds its own.
-      while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-        --len;
-      }
-      if (len > 0) {
-        // Non-blocking send; if full, drop oldest until we fit. The ring
-        // does not auto-evict, so we loop a small number of receives.
-        for (int attempt = 0; attempt < 8; ++attempt) {
-          if (xRingbufferSend(g_ring, line, len, 0) == pdTRUE) break;
-          size_t victim_size = 0;
-          void* victim = xRingbufferReceive(g_ring, &victim_size, 0);
-          if (!victim) break;
-          vRingbufferReturnItem(g_ring, victim);
-        }
+  char line[kMaxLine];
+  const int n = vsnprintf(line, sizeof(line), fmt, ap_copy);
+  va_end(ap_copy);
+
+  if (!uart_on && n > 0) {
+    // Keep the onboard green TX LED active for encoder hold override at all times.
+    if (std::strstr(line, "encoder: Hold override ") != nullptr) {
+      uart_ret = g_prev_vprintf ? g_prev_vprintf(fmt, ap) : vprintf(fmt, ap);
+    } else {
+      uart_ret = n;
+    }
+  }
+
+  if (g_ring && n > 0) {
+    size_t len = (n >= (int)sizeof(line)) ? sizeof(line) - 1 : (size_t)n;
+    // Strip trailing newline; the SSE framing adds its own.
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+      --len;
+    }
+    if (len > 0) {
+      // Non-blocking send; if full, drop oldest until we fit. The ring
+      // does not auto-evict, so we loop a small number of receives.
+      for (int attempt = 0; attempt < 8; ++attempt) {
+        if (xRingbufferSend(g_ring, line, len, 0) == pdTRUE) break;
+        size_t victim_size = 0;
+        void* victim = xRingbufferReceive(g_ring, &victim_size, 0);
+        if (!victim) break;
+        vRingbufferReturnItem(g_ring, victim);
       }
     }
   }
 
-  va_end(ap_copy);
   return uart_ret;
 }
 
@@ -262,6 +271,22 @@ void logsInit() {
   }
   if (!g_ring) return;
   g_prev_vprintf = esp_log_set_vprintf(&log_vprintf_hook);
+}
+
+void logsSetUartEnabled(bool enabled) {
+  g_uart_logs_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool logsGetUartEnabled() {
+  return g_uart_logs_enabled.load(std::memory_order_relaxed);
+}
+
+void logsSetKnobEnabled(bool enabled) {
+  g_knob_logs_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool logsGetKnobEnabled() {
+  return g_knob_logs_enabled.load(std::memory_order_relaxed);
 }
 
 void logsRegisterStream(httpd_handle_t server) {

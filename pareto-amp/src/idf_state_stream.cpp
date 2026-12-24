@@ -366,7 +366,7 @@ void ensure_broadcaster_started_locked() {
   // access doesn't affect snapshot throughput. Safe: broadcaster does
   // no FPU work and runs from task context only.
   BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-      broadcaster_task, "state-bc", /*stack*/ 4096, nullptr, /*prio*/ 4,
+      broadcaster_task, "state-bc", /*stack*/ 4096, nullptr, /*prio*/ 6,
       nullptr, /*core*/ 1, MALLOC_CAP_SPIRAM);
   if (ok != pdPASS) {
     ESP_LOGE(TAG, "broadcaster task create failed");

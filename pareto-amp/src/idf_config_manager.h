@@ -4,7 +4,7 @@
 // ESP-IDF ConfigManager (NVS + esp_littlefs).
 //
 // Post-refactor state:
-//   - AudioSource: Bluetooth / Network / Dlna / TestTone / Usb (S3 UAC)
+//   - AudioSource: Bluetooth / Network / Dlna / TestTone / Usb / AirPlay
 //   - Per-channel volume (vol_l / vol_r) + muted.
 //   - StereoMode + channel enables.
 //   - **Single-layer** parametric EQ, up to `geelen::EQ_MAX_BANDS` (=15)
@@ -37,7 +37,7 @@ constexpr int8_t EQ_GAIN_MAX = 12;
 
 constexpr uint8_t VOLUME_MIN = 0;
 constexpr uint8_t VOLUME_MAX = 100;
-constexpr uint8_t VOLUME_DEFAULT = 80;
+constexpr uint8_t VOLUME_DEFAULT = 100;
 
 // Parametric-EQ storage capacity. Matches `geelen::EQ_MAX_BANDS`; this
 // symbol is kept as a namespaced alias so callers in this translation unit
@@ -75,10 +75,13 @@ enum class AudioSource : uint8_t {
   Dlna = 2,      // Phase 9: native DLNA renderer
   TestTone = 3,  // Built-in sine / test signal (reboot to enter/exit)
   Usb = 4,       // S3 UAC playback gadget (HAL_HAS_USB_AUDIO); WROVER migrates away
+  AirPlay = 5,   // S3 native AirPlay 1 (RAOP) receiver (HAL_HAS_AIRPLAY)
+  Spotify = 6,   // Native Spotify Connect (cspot) receiver (HAL_HAS_SPOTIFY)
 };
 
 enum class HeadroomMode : uint8_t { Auto = 0, Manual = 1 };
 enum class StereoMode : uint8_t { Stereo = 0, Mono = 1 };
+enum class VolumeMode : uint8_t { Software = 0, Hardware = 1 };
 /** Louder TAS only. Amped is always Ganged (one software cascade; Core 1
  *  budget — do not add a second curve, see docs/eq.md). */
 enum class EqChannelMode : uint8_t { Ganged = 0, Split = 1 };
@@ -90,8 +93,47 @@ enum class EqChannelMode : uint8_t { Ganged = 0, Split = 1 };
 // inbound packets — fine for the SPA but undesirable for Snapcast / DLNA.
 enum class WifiPsMode : uint8_t { None = 0, MinModem = 1, MaxModem = 2 };
 
+enum class LedColorMode : uint8_t {
+  Off = 0,
+  Solid = 1,
+  Protocol = 2,
+  Rainbow = 3,
+};
+
+enum class LedPattern : uint8_t {
+  Static = 0,
+  Breathing = 1,
+};
+
+enum class LedProtoSlot : uint8_t {
+  Spotify = 0,
+  AirPlay = 1,
+  Dlna = 2,
+  Snapclient = 3,
+  Usb = 4,
+  Muted = 5,
+  kCount = 6,
+};
+
+struct LedRgb {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+};
+
 /** Wire format matches `geelen::EqBand` (16 bytes). */
 using ParametricBand = geelen::EqBand;
+
+enum class MediaAction : uint8_t {
+  Off = 0,
+  Pause = 1,
+  Next = 2,
+  Prev = 3,
+  Stop = 4,
+};
+
+const char* mediaActionName(MediaAction a);
+bool parseMediaActionStr(const char* s, MediaAction* out);
 
 struct Config {
   // Legacy scalars — kept as compatibility for older callers (Snap
@@ -106,18 +148,41 @@ struct Config {
   uint8_t vol_l;
   uint8_t vol_r;
   bool muted;
+  VolumeMode volume_mode;
+  int8_t init_vol_snap;      // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_airplay;   // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_spotify;   // -1 = inherit master, 0..100 = fixed initial %
+  int8_t init_vol_dlna;      // -1 = inherit master, 0..100 = fixed initial %
+  uint32_t arb_grace_ms;     // 1000..1200000 ms mute-to-disconnect wait (default 4000)
+  uint16_t snap_idle_sec;    // 0 = never, 1..600 = no-audio release s (default 1)
+  uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = stop-track disconnect s
+  uint16_t spotify_idle_sec; // 0 = never, 1..600 = stop-track disconnect s (default 1)
+  uint16_t enc_double_click_ms; // 100..2000 ms multi-tap window (default 400)
+  uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 200)
+  MediaAction enc_tap2_action;  // double-tap action (default Next)
+  MediaAction enc_tap3_action;  // triple-tap action (default Prev)
+  MediaAction enc_tap4_action;  // quadruple-tap action (default Pause)
+  uint8_t enc_step_master;      // 1..50 % per encoder detent on Master (default 3)
+  uint8_t enc_step_snap;        // 1..50 % per encoder detent on Snapclient (default 3)
+  uint8_t enc_step_airplay;     // 1..50 % per encoder detent on AirPlay (default 3)
+  uint8_t enc_step_spotify;     // 1..50 % per encoder detent on Spotify (default 3)
+  uint8_t enc_step_dlna;        // 1..50 % per encoder detent on DLNA (default 3)
+  uint8_t enc_step_usb;         // 2..20 even % per encoder detent on USB Host (default 2)
+  uint8_t zero_mute_mask;       // bit (1<<idx) per VolProto: 0% treats protocol as muted (default bit 2 = Spotify)
   StereoMode stereo_mode;
   bool ch_l_on;
   bool ch_r_on;
 
-  // WS2812 user colour. Brightness 0 = off. `led_user` is false until the
-  // first POST /api/led so boot status animations can finish, then the LED
-  // stays dark unless the user picked a colour.
+  // WS2812 user colour & LED steering. Brightness 0 = off. `led_user` stays
+  // false until the first POST /api/led so boot animations finish cleanly.
   uint8_t led_r;
   uint8_t led_g;
   uint8_t led_b;
   uint8_t led_bri;
   bool led_user;
+  LedColorMode led_color_mode;
+  LedPattern led_pattern;
+  LedRgb led_proto_colors[static_cast<size_t>(LedProtoSlot::kCount)];
 
   // Single-layer PEQ. Storage is `PARAMETRIC_BANDS` (=15); the runtime cap
   // (`HAL_EQ_MAX_BANDS_ACTIVE`) is 10 on Amped and 15 on Louder. `eq_active_bands`
@@ -135,8 +200,18 @@ struct Config {
 
   char dev_name[DEV_NAME_MAX];
   bool dlna_on;
+  bool auto_switch_enabled;  // unified Snapcast <-> AirPlay/DLNA/Spotify auto-switch (S3)
+  bool usb_auto_switch;      // USB soundcard as main source + Snap/AirPlay/DLNA/Spotify auto-switch (S3)
+  bool arb_mix_airplay;      // AudioArbitrator mixer allows AirPlay 2
+  bool arb_mix_dlna;         // AudioArbitrator mixer allows DLNA
+  bool arb_mix_spotify;      // AudioArbitrator mixer allows Spotify Connect
+  bool arb_mix_snap;         // AudioArbitrator mixer allows Snapclient (when USB default)
   bool voice_feedback;  // spoken SPIFFS prompts (mode / Wi‑Fi / BT)
+  bool audio_stats_log; // periodic 1 s [Audio] buf/underrun/dma_wait telemetry log
+  bool uart_logs;       // forward logs to UART0 (green TX LED); false still preserves hold blink + Web UI logs
+  bool knob_logs;       // emit per-step encoder/UAC/protocol volume & mute logs (default false to prevent USB stutter)
   WifiPsMode wifi_ps;   // Phase 5: Wi-Fi power-save selector
+  bool wifi_ap_auto_reconnect;  // Retry stored STA every 60 s while in AP fallback with 0 AP clients
 };
 
 class ConfigManager {
@@ -155,6 +230,46 @@ class ConfigManager {
   void setVolume(uint8_t v);
   void setVolumeLR(uint8_t l, uint8_t r);
   void setMuted(bool muted);
+  VolumeMode getVolumeMode() const { return config_.volume_mode; }
+  void setVolumeMode(VolumeMode m);
+  int8_t getInitVolSnap() const { return config_.init_vol_snap; }
+  void setInitVolSnap(int8_t v);
+  int8_t getInitVolAirPlay() const { return config_.init_vol_airplay; }
+  void setInitVolAirPlay(int8_t v);
+  int8_t getInitVolSpotify() const { return config_.init_vol_spotify; }
+  void setInitVolSpotify(int8_t v);
+  int8_t getInitVolDlna() const { return config_.init_vol_dlna; }
+  void setInitVolDlna(int8_t v);
+  uint32_t getArbGraceMs() const { return config_.arb_grace_ms; }
+  void setArbGraceMs(uint32_t ms);
+  uint16_t getSnapIdleSec() const { return config_.snap_idle_sec; }
+  void setSnapIdleSec(uint16_t s);
+  uint16_t getAirplayIdleSec() const { return config_.airplay_idle_sec; }
+  void setAirplayIdleSec(uint16_t s);
+  uint16_t getSpotifyIdleSec() const { return config_.spotify_idle_sec; }
+  void setSpotifyIdleSec(uint16_t s);
+  uint16_t getEncDoubleClickMs() const { return config_.enc_double_click_ms; }
+  void setEncDoubleClickMs(uint16_t ms);
+  uint16_t getEncHoldMs() const { return config_.enc_hold_ms; }
+  void setEncHoldMs(uint16_t ms);
+  MediaAction getEncTapAction(uint8_t taps) const;
+  void setEncTapAction(uint8_t taps, MediaAction act);
+  uint8_t getEncStepMaster() const { return config_.enc_step_master; }
+  void setEncStepMaster(uint8_t pct);
+  uint8_t getEncStepSnap() const { return config_.enc_step_snap; }
+  void setEncStepSnap(uint8_t pct);
+  uint8_t getEncStepAirPlay() const { return config_.enc_step_airplay; }
+  void setEncStepAirPlay(uint8_t pct);
+  uint8_t getEncStepSpotify() const { return config_.enc_step_spotify; }
+  void setEncStepSpotify(uint8_t pct);
+  uint8_t getEncStepDlna() const { return config_.enc_step_dlna; }
+  void setEncStepDlna(uint8_t pct);
+  uint8_t getEncStepUsb() const { return config_.enc_step_usb; }
+  void setEncStepUsb(uint8_t pct);
+  bool getZeroIsMuteProto(uint8_t idx) const {
+    return idx < 5 && ((config_.zero_mute_mask & (1u << idx)) != 0);
+  }
+  void setZeroIsMuteProto(uint8_t idx, bool en);
 
   // ---- Channels ---------------------------------------------------------
   StereoMode getStereoMode() const { return config_.stereo_mode; }
@@ -168,7 +283,15 @@ class ConfigManager {
   uint8_t getLedB() const { return config_.led_b; }
   uint8_t getLedBrightness() const { return config_.led_bri; }
   bool getLedUser() const { return config_.led_user; }
+  LedColorMode getLedColorMode() const { return config_.led_color_mode; }
+  LedPattern getLedPattern() const { return config_.led_pattern; }
+  LedRgb getLedProtoColor(LedProtoSlot slot) const;
+  static LedRgb defaultLedProtoColor(LedProtoSlot slot);
   void setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
+  void setLedSteering(LedColorMode mode, LedPattern pattern,
+                      uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
+  void setLedProtoColor(LedProtoSlot slot, LedRgb rgb);
+  void resetLedProtoColors();
 
   // ---- Preset (legacy) --------------------------------------------------
   uint8_t getPresetId() const { return config_.preset_id; }
@@ -241,8 +364,32 @@ class ConfigManager {
   bool getDlnaEnabled() const { return config_.dlna_on; }
   void setDlnaEnabled(bool on);
 
+  bool getAutoSwitchEnabled() const { return config_.auto_switch_enabled; }
+  void setAutoSwitchEnabled(bool on);
+
+  bool getUsbAutoSwitchEnabled() const { return config_.usb_auto_switch; }
+  void setUsbAutoSwitchEnabled(bool on);
+
+  bool getArbMixAirPlay() const { return config_.arb_mix_airplay; }
+  void setArbMixAirPlay(bool on);
+  bool getArbMixDlna() const { return config_.arb_mix_dlna; }
+  void setArbMixDlna(bool on);
+  bool getArbMixSpotify() const { return config_.arb_mix_spotify; }
+  void setArbMixSpotify(bool on);
+  bool getArbMixSnap() const { return config_.arb_mix_snap; }
+  void setArbMixSnap(bool on);
+
   bool getVoiceFeedbackEnabled() const { return config_.voice_feedback; }
   void setVoiceFeedbackEnabled(bool on);
+
+  bool getAudioStatsLogEnabled() const { return config_.audio_stats_log; }
+  void setAudioStatsLogEnabled(bool on);
+
+  bool getUartLogsEnabled() const { return config_.uart_logs; }
+  void setUartLogsEnabled(bool on);
+
+  bool getKnobLogsEnabled() const { return config_.knob_logs; }
+  void setKnobLogsEnabled(bool on);
 
   // Classic PIN for legacy PIN_REQ (SSP phones often never ask). Four digits.
   bool getBtPin(char* out, size_t max_len) const;
@@ -256,6 +403,8 @@ class ConfigManager {
   // BT coex.
   WifiPsMode getWifiPsMode() const { return config_.wifi_ps; }
   void setWifiPsMode(WifiPsMode mode);
+  bool getWifiApAutoReconnect() const { return config_.wifi_ap_auto_reconnect; }
+  void setWifiApAutoReconnect(bool enabled);
 
   // ---- Test tone (NVS when in TestTone mode; live via /api/test-tone) ----
   float getTestToneFreqHz() const { return tt_freq_hz_; }

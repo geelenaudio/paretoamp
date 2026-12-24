@@ -32,6 +32,15 @@ extern "C" {
 
 #include "sdkconfig.h"
 #include "uac_config.h"
+
+// HID Consumer Control class (defined before uac_descriptors.h for ITF_NUM_HID)
+#ifndef CFG_TUD_HID
+#define CFG_TUD_HID               1
+#endif
+#ifndef CFG_TUD_HID_EP_BUFSIZE
+#define CFG_TUD_HID_EP_BUFSIZE    16
+#endif
+
 #include "uac_descriptors.h"
 #include "tusb_config_uac.h"
 

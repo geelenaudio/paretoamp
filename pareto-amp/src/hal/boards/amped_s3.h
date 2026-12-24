@@ -29,9 +29,9 @@
 // ---- I2S (audio output) ---------------------------------------------------
 // Placeholders (S3-DevKitC-1 defaults). Confirm on the Amped-S3 schematic once
 // hardware exists.
-#define HAL_PIN_I2S_BCK  GPIO_NUM_5
+#define HAL_PIN_I2S_BCK  GPIO_NUM_6
 #define HAL_PIN_I2S_WS   GPIO_NUM_4
-#define HAL_PIN_I2S_DATA GPIO_NUM_6
+#define HAL_PIN_I2S_DATA GPIO_NUM_5
 
 // ---- Amplifier enable ----------------------------------------------------
 #define HAL_HAS_AMP_EN    1
@@ -45,9 +45,9 @@
 // Native USB PHY (GPIO 19/20). UAC gadget is Amped-S3 / Louder-S3 only.
 #define HAL_HAS_USB_AUDIO 1
 
-// ---- WS2812B (optional RGB, Sonocotta ESP32-S3 "RGB OUT") ----------------
+// ---- WS2812B (onboard ESP32-S3-N16R8 RGB LED on GPIO 48) -----------------
 #define HAL_HAS_WS2812  1
-#define HAL_PIN_WS2812  GPIO_NUM_9
+#define HAL_PIN_WS2812  GPIO_NUM_48
 #ifndef HAL_WS2812_COUNT
 #define HAL_WS2812_COUNT 1
 #endif
@@ -59,4 +59,14 @@
 // Same 10-band ganged software PEQ as Amped-WROVER. No Unlink (docs/eq.md).
 #define HAL_EQ_MAX_BANDS_ACTIVE 10
 
-#define HAL_HAS_ENCODER 0
+#define HAL_HAS_ENCODER 1
+#define HAL_PIN_ENC_A   GPIO_NUM_12
+#define HAL_PIN_ENC_B   GPIO_NUM_13
+#define HAL_PIN_ENC_SW  GPIO_NUM_14
+
+// Optional mechanical media switches (active-LOW to GND, internal pull-ups).
+// Leave unconnected if not populated.
+#define HAL_HAS_MEDIA_BTNS 1
+#define HAL_PIN_BTN_PREV   GPIO_NUM_16
+#define HAL_PIN_BTN_PAUSE  GPIO_NUM_17
+#define HAL_PIN_BTN_NEXT   GPIO_NUM_18

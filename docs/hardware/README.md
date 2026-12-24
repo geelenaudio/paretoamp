@@ -4,12 +4,12 @@ This firmware targets four boards. Every build uses the same code tree; the
 [`src/hal/`](../../pareto-amp/src/hal/) layer selects pinouts, DAC
 drivers, and EQ backend at compile time.
 
-| Board                                             | SoC                    | DAC / amp              | Volume     | EQ backend | Bands | RGB GPIO | PIO env               |
-| ------------------------------------------------- | ---------------------- | ---------------------- | ---------- | ---------- | ----- | -------- | --------------------- |
-| [Amped-ESP32 (WROVER)](amped-wrover.md)           | ESP32-WROVER-N8R8      | PCM5100A + TPA311x     | Software   | Software   | 10    | 12       | `amped-esp32-idf`     |
-| [Amped-ESP32-S3](amped-s3.md)                     | ESP32-S3-WROOM-N8R8    | PCM5100A + TPA311x     | Software   | Software   | 10    | 9        | `amped-esp32s3-idf`   |
-| [Louder-ESP32-Plus (WROVER)](louder-wrover.md)    | ESP32-WROVER-N8R8      | TAS5805M or TAS5825M   | TAS `0x4C` | Hardware   | 15    | 12       | `louder-esp32-idf`    |
-| [Louder-ESP32-S3](louder-s3.md)                   | ESP32-S3-WROOM-N8R8    | TAS5825M               | TAS `0x4C` | Hardware   | 15    | 21       | `louder-esp32s3-idf`  |
+| Board                                                                                      | SoC                       | DAC / amp            | Volume     | EQ backend | Bands | RGB GPIO | PIO env               |
+| ------------------------------------------------------------------------------------------ | ------------------------- | -------------------- | ---------- | ---------- | ----- | -------- | --------------------- |
+| [Amped-ESP32 (WROVER)](amped-wrover.md) · [Wiring & Flashing](amped-wrover-4mb-wiring-flashing.md) | ESP32-WROVER (4 MB / 8 MB) | UDA1334A / PCM5100A  | Software   | Software   | 10    | 12       | `amped-esp32-idf`     |
+| [Amped-ESP32-S3-N16R8](amped-s3.md) · [Wiring & Flashing](amped-s3-n16r8-wiring-flashing.md)      | ESP32-S3-N16R8 (16 MB / 8 MB Octal) | UDA1334A / PCM5100A | Software | Software | 10    | 9        | `amped-esp32s3-idf`   |
+| [Louder-ESP32-Plus (WROVER)](louder-wrover.md)                                             | ESP32-WROVER-N8R8         | TAS5805M or TAS5825M | TAS `0x4C` | Hardware   | 15    | 12       | `louder-esp32-idf`    |
+| [Louder-ESP32-S3](louder-s3.md)                                                            | ESP32-S3-WROOM-N8R8       | TAS5825M             | TAS `0x4C` | Hardware   | 15    | 21       | `louder-esp32s3-idf`  |
 
 RGB is optional WS2812B on Sonocotta `RGB OUT`. Pixel count and peak
 brightness are compile-time per board: Amped-WROVER is **12 / 10**;
@@ -29,7 +29,6 @@ biquads (Q1.31), not TAS coefficient format.
 
 ## Validation status
 
-Only the **Amped-WROVER** target is validated on-device by the refactor
-authors (`/dev/ttyUSB0`). The other three variants are built by
-`pio run -e <env>` but not run on hardware; on-device bring-up is captured
-under "Board / HAL follow-ups" in [`docs/roadmap.md`](../roadmap.md).
+- **Amped-ESP32-S3-N16R8** (`amped-esp32s3-idf`): hardware-validated on UDA1334A I2S DAC + EC11 rotary encoder (`COM5`, `COM6`, `COM8`) in [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8).
+- **Amped-ESP32-WROVER 4 MB** (`amped-esp32-idf`): hardware-validated on UDA1334A + EC11 (`COM4`) in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).
+- **Louder-WROVER & Louder-S3:** build-validated (`pio run -e <env>`), see [`docs/roadmap.md`](../roadmap.md).

@@ -13,6 +13,8 @@
 // keeps both the SPIFFS footprint small and the transport wire-efficient.
 
 #include "idf_http_server.h"
+#include "idf_airplay.h"
+#include "idf_spotify.h"
 #include "idf_api.h"
 #include "idf_config_manager.h"
 #include "idf_dlna.h"
@@ -28,6 +30,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <strings.h>
 #include <cstdio>
 #include <cstdlib>
 #include <sys/stat.h>
@@ -96,10 +99,18 @@ button[disabled]{opacity:.55;cursor:default}
 .spinner{width:28px;height:28px;border:3px solid #32383e;border-top-color:#8aa890;border-radius:50%;animation:spin 1s linear infinite;margin:0 auto 10px}
 @keyframes spin{to{transform:rotate(360deg)}}
 .lock{color:#DEDCD4;margin-left:6px}
+.swrow{display:flex;align-items:center;gap:10px;margin:14px 0 4px;cursor:pointer;font-size:13px;color:#FFFCF2}
+.sw{position:relative;display:inline-block;width:40px;height:22px;flex:0 0 auto}
+.sw input{opacity:0;width:0;height:0;position:absolute}
+.sw i{position:absolute;inset:0;background:#32383e;border-radius:999px;transition:.15s}
+.sw i:before{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#FFFCF2;transition:.15s}
+.sw input:checked+i{background:#8aa890}
+.sw input:checked+i:before{transform:translateX(18px)}
+input[readonly]{opacity:.7}
 </style></head><body>
 <main>
-  <h1>Wi-Fi setup</h1>
-  <p class="sub">Pick your network so the amplifier can reach the internet and Snapcast/DLNA hosts.</p>
+  <h1>Wi-Fi &amp; Device Setup</h1>
+  <p class="sub">Connect to Wi-Fi, set the amplifier name / <code>.local</code> address, and configure Snapserver &amp; USB Auto-Switch.</p>
   <form id="f" class="card" autocomplete="off">
     <label for="ssid">Network <span id="status" class="muted"></span></label>
     <div class="row">
@@ -110,17 +121,34 @@ button[disabled]{opacity:.55;cursor:default}
     <input id="ssid_text" name="ssid_text" placeholder="Network name" style="display:none;margin-top:8px" />
     <label for="pass">Password</label>
     <input id="pass" name="pass" type="password" autocomplete="new-password" />
+    <label for="host">Hostname <span class="muted" id="hosthint"></span></label>
+    <input id="host" name="host" maxlength="31" placeholder="e.g. living-room" />
+    <label class="swrow">
+      <span class="sw"><input type="checkbox" id="slave" checked /><i></i></span>
+      <span>Slave friendly name to hostname</span>
+    </label>
+    <label for="dname">Friendly name</label>
+    <input id="dname" name="dname" maxlength="31" placeholder="Pareto Amp" readonly />
+    <label for="snap">Snapserver <span class="muted">(optional, host or host:port)</span></label>
+    <input id="snap" name="snap" maxlength="63" placeholder="192.168.0.152" />
+    <label class="swrow" id="usb_asw_row">
+      <span class="sw"><input type="checkbox" id="usb_asw" checked /><i></i></span>
+      <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays</span>
+    </label>
     <div id="err" class="err"></div>
-    <button id="save" type="submit">Validate & save</button>
+    <button id="save" type="submit">Validate &amp; save</button>
   </form>
   <div id="busy" class="card busy">
     <div class="spinner"></div>
     <div id="busymsg">Checking credentials…</div>
-    <p class="muted">Reconnect your phone/laptop to its normal Wi-Fi. The amplifier will join <span id="targetssid">your network</span> in <span id="cd">15</span> s.</p>
+    <p class="muted">Reconnecting to <span id="targetssid">your network</span> — opening <a id="redir" href="/" style="color:#8aa890;word-break:break-all;font-weight:600">device</a> in <span id="cd">8</span> s.</p>
+    <p id="altwrap" class="muted" style="display:none;margin-top:6px">Also at: <a id="redir_alt" href="/" style="color:#8aa890;word-break:break-all"></a></p>
+    <button type="button" id="copybtn" style="margin-top:12px;background:#24282c;border:1px solid #434a52">Copy address</button>
+    <p id="cna_hint" class="muted" style="display:none;margin-top:10px;font-size:12px">On Android/iOS, hold-to-copy or tap <strong>Copy address</strong>, then open it in Chrome/Safari if this Wi-Fi popup closes.</p>
   </div>
-  <p class="muted" style="margin-top:16px">
-    <a href="/" style="color:#8aa890">Open full controls</a>
-    — volume, EQ, Bluetooth pairing, and the rest of the amp UI at 192.168.4.1.
+  <p id="foot" class="muted" style="margin-top:16px">
+    <a href="/index.html#/overview" style="color:#8aa890">Open full controls</a>
+    — volume, EQ, audio routing, and the rest of the amp UI at 192.168.4.1.
   </p>
 </main>
 <script>
@@ -131,7 +159,48 @@ button[disabled]{opacity:.55;cursor:default}
       busy=document.getElementById('busy'),save=document.getElementById('save'),
       cd=document.getElementById('cd'),tg=document.getElementById('targetssid'),
       rescan=document.getElementById('rescan'),manual=document.getElementById('manual'),
+      host=document.getElementById('host'),hosthint=document.getElementById('hosthint'),
+      slave=document.getElementById('slave'),dname=document.getElementById('dname'),
+      snap=document.getElementById('snap'),usbAsw=document.getElementById('usb_asw'),
+      usbRow=document.getElementById('usb_asw_row'),redir=document.getElementById('redir'),
       manualOn=false;
+  function normHost(v){return (v||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,31)}
+  function validHost(v){return /^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$/.test(v)}
+  function syncSlave(){
+    if(slave.checked){
+      dname.readOnly=true;
+      dname.value=host.value||'geelen-audio';
+    }else{
+      dname.readOnly=false;
+    }
+    var h=host.value||'geelen-audio';
+    hosthint.textContent=h?'('+h+'.local/)':'';
+  }
+  host.oninput=function(){
+    var c=normHost(host.value);
+    if(host.value!==c)host.value=c;
+    syncSlave();
+  };
+  slave.onchange=syncSlave;
+  fetch('/api/wifi/state').then(function(r){return r.json()}).then(function(j){
+    if(!j)return;
+    var hn=normHost(j.hostname||'geelen-audio')||'geelen-audio';
+    host.value=hn;
+    var dn=(j.device_name||'').trim();
+    if(j.hostname_custom && dn && dn.toLowerCase()!==hn){
+      slave.checked=false;
+      dname.value=dn;
+    }else{
+      slave.checked=true;
+    }
+    if(j.snapcast_host){
+      snap.value=j.snapcast_host+(j.snapcast_port&&j.snapcast_port!==1704?':'+j.snapcast_port:'');
+    }
+    if(j.supports_usb===false){usbRow.style.display='none';usbAsw.checked=false}
+    else{usbAsw.checked=(j.usb_auto_switch!==undefined && !j.ap_only)?!!j.usb_auto_switch:true}
+    syncSlave();
+  }).catch(function(){syncSlave()});
+  syncSlave();
   function setManual(on){
     manualOn=on;
     sel.style.display=on?'none':'';
@@ -139,7 +208,6 @@ button[disabled]{opacity:.55;cursor:default}
     if(on)text.focus();
   }
   manual.onclick=function(){setManual(!manualOn)};
-  function pct(rssi){var v=Math.max(0,Math.min(100,Math.round((rssi+90)/60*100)));return v}
   function lockIcon(auth){return auth>0?' \u{1F512}':''}
   function refresh(){
     st.textContent='Scanning…';
@@ -152,7 +220,7 @@ button[disabled]{opacity:.55;cursor:default}
           (n.ssid||'').replace(/</g,'&lt;')+' ('+n.rssi+' dBm'+lockIcon(n.auth)+')</option>'
       }).join('');
       st.textContent=nets.length+' nearby';
-    }).catch(function(e){
+    }).catch(function(){
       sel.innerHTML='<option value="">Scan failed</option>';
       st.textContent='';
       setManual(true);
@@ -164,6 +232,9 @@ button[disabled]{opacity:.55;cursor:default}
     e.preventDefault();
     var ssid=manualOn?text.value.trim():sel.value;
     if(!ssid){err.textContent='Pick or type a network name.';return}
+    var hVal=normHost(host.value);
+    if(!validHost(hVal)){err.textContent='Hostname must be 1-31 chars [a-z0-9-], no leading/trailing hyphen.';return}
+    var nVal=slave.checked?hVal:(dname.value.trim()||hVal);
     err.textContent='';
     save.disabled=true;
     var busymsg=document.getElementById('busymsg');
@@ -179,11 +250,66 @@ button[disabled]{opacity:.55;cursor:default}
           return;
         }
         busymsg.textContent='Wi-Fi credentials validated. Saving and rebooting…';
+        var isWin=/Windows/i.test(navigator.userAgent||'');
+        var mdnsUrl='http://'+hVal+'.local/';
+        var ipUrl=(x.j&&x.j.ip)?('http://'+x.j.ip+'/'):'';
+        var url=(!isWin&&ipUrl)?ipUrl:mdnsUrl;
+        var altUrl=(!isWin&&ipUrl)?mdnsUrl:ipUrl;
+        var altWrap=document.getElementById('altwrap'),redirAlt=document.getElementById('redir_alt'),
+            foot=document.getElementById('foot'),cnaHint=document.getElementById('cna_hint'),
+            copyBtn=document.getElementById('copybtn');
+        function setUrls(u,a){
+          redir.href=u;redir.textContent=u;
+          if(a&&a!==u){redirAlt.href=a;redirAlt.textContent=a;altWrap.style.display=''}
+        }
+        function copyText(txt){
+          if(navigator.clipboard&&navigator.clipboard.writeText){
+            navigator.clipboard.writeText(txt).catch(function(){});
+          }
+          var ta=document.createElement('textarea');
+          ta.value=txt;ta.setAttribute('readonly','');
+          ta.style.position='fixed';ta.style.opacity='0';
+          document.body.appendChild(ta);ta.select();
+          try{document.execCommand('copy')}catch(_e){}
+          document.body.removeChild(ta);
+        }
+        if(copyBtn){
+          copyBtn.onclick=function(){
+            copyText(url);
+            copyBtn.textContent='Copied: '+url;
+            setTimeout(function(){copyBtn.textContent='Copy address'},2000);
+          };
+        }
+        setUrls(url,altUrl);
+        if(!isWin&&cnaHint)cnaHint.style.display='';
+        if(foot)foot.style.display='none';
         f.style.display='none';busy.classList.add('show');tg.textContent=ssid;
-        return fetch('/api/wifi/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-          .then(function(){
-            var n=15;cd.textContent=n;
-            var t=setInterval(function(){n--;cd.textContent=n;if(n<=0)clearInterval(t)},1000);
+        var payload={hostname:hVal,device_name:nVal,snapcast_host:snap.value.trim()};
+        if(usbRow.style.display!=='none')payload.usb_auto_switch=!!usbAsw.checked;
+        return fetch('/api/wifi/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+          .then(function(r2){return r2.json().catch(function(){return {}})})
+          .then(function(c){
+            if(c){
+              if(c.redirect_url)mdnsUrl=c.redirect_url;
+              if(c.ip_url)ipUrl=c.ip_url;
+              url=(!isWin&&ipUrl)?ipUrl:mdnsUrl;
+              altUrl=(!isWin&&ipUrl)?mdnsUrl:ipUrl;
+              setUrls(url,altUrl);
+            }
+            var n=8,done=false;cd.textContent=n;
+            function go(){if(done)return;done=true;window.location.href=url}
+            function probeOne(u){
+              var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+              var to=ctrl?setTimeout(function(){ctrl.abort()},900):null;
+              return fetch(u+'api/status',{mode:'no-cors',cache:'no-store',signal:ctrl?ctrl.signal:undefined})
+                .then(function(){if(to)clearTimeout(to);clearInterval(t);url=u;go()})
+                .catch(function(){if(to)clearTimeout(to)});
+            }
+            var t=setInterval(function(){
+              n--;cd.textContent=Math.max(0,n);
+              if(n<=4&&n>0)probeOne(url);
+              if(n<=0){clearInterval(t);go()}
+            },1000);
           });
       })
       .catch(function(e2){err.textContent='Validate failed: '+e2;save.disabled=false});
@@ -487,21 +613,81 @@ static esp_err_t send_setup_page(httpd_req_t* req) {
   return httpd_resp_send(req, SETUP_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
-static esp_err_t handle_captive_probe(httpd_req_t* req) {
-  // In AP-only mode, return the setup page so phones surface their
-  // captive-portal sheet automatically. In STA mode the probe still works
-  // (e.g. Android explicitly hitting our IP from the same LAN) — pretend
-  // to be the upstream "no captive" responder so we don't trigger a
-  // false-positive captive popup on the user's normal network.
-  const bool ap_only = s_wifi && s_wifi->isApOnly();
-  if (ap_only) return send_setup_page(req);
+static esp_err_t send_redirect(httpd_req_t* req, const char* location,
+                               const char* html_body = nullptr) {
+  httpd_resp_set_status(req, "302 Found");
+  httpd_resp_set_hdr(req, "Location", location);
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  if (html_body) return httpd_resp_send(req, html_body, HTTPD_RESP_USE_STRLEN);
+  return httpd_resp_send(req, nullptr, 0);
+}
 
-  const char* uri = req->uri;
-  if (strstr(uri, "/generate_204") || strstr(uri, "/gen_204")) {
+static esp_err_t send_capport_json(httpd_req_t* req, bool ap_only) {
+  httpd_resp_set_type(req, "application/captive+json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  if (ap_only) {
+    return httpd_resp_send(
+        req, "{\"captive\":true,\"user-portal-url\":\"http://192.168.4.1/setup\"}",
+        HTTPD_RESP_USE_STRLEN);
+  }
+  return httpd_resp_send(req, "{\"captive\":false}", HTTPD_RESP_USE_STRLEN);
+}
+
+static bool host_is_device(httpd_req_t* req) {
+  char host[96] = {0};
+  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK || !host[0]) {
+    return true;
+  }
+  char* colon = strchr(host, ':');
+  if (colon) *colon = '\0';
+  if (strcmp(host, "192.168.4.1") == 0 || strcasecmp(host, "localhost") == 0 ||
+      strcmp(host, "127.0.0.1") == 0) {
+    return true;
+  }
+  size_t len = strlen(host);
+  return len > 6 && strcasecmp(host + len - 6, ".local") == 0;
+}
+
+static esp_err_t handle_captive_probe(httpd_req_t* req, const char* path) {
+  // In AP-only mode, surface the onboarding setup page or redirect Windows'
+  // `/redirect` landing URL straight onto `http://192.168.4.1/setup` so the
+  // browser leaves external domains (which may carry HSTS / HTTPS-First / DoH
+  // baggage). In STA mode return canonical "no captive" responses.
+  const bool ap_only = s_wifi && s_wifi->isApOnly();
+  if (strcmp(path, "/.well-known/captive-portal") == 0 ||
+      strncmp(path, "/.well-known/captive-portal/", 28) == 0) {
+    return send_capport_json(req, ap_only);
+  }
+
+  if (ap_only) {
+    if (strcmp(path, "/redirect") == 0 || strcmp(path, "/fwlink") == 0 ||
+        strcmp(path, "/fwlink/") == 0) {
+      static const char kRedirectHtml[] =
+          "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=http://192.168.4.1/setup\">"
+          "<a href=\"http://192.168.4.1/setup\">Open Wi-Fi Setup</a>";
+      return send_redirect(req, "http://192.168.4.1/setup", kRedirectHtml);
+    }
+    return send_setup_page(req);
+  }
+
+  if (strcmp(path, "/generate_204") == 0 || strcmp(path, "/gen_204") == 0) {
     httpd_resp_set_status(req, "204 No Content");
     return httpd_resp_send(req, nullptr, 0);
   }
-  // iOS / Windows / Firefox style: return the canonical "success" body.
+  if (strcmp(path, "/connecttest.txt") == 0) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, "Microsoft Connect Test", HTTPD_RESP_USE_STRLEN);
+  }
+  if (strcmp(path, "/ncsi.txt") == 0) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, "Microsoft NCSI", HTTPD_RESP_USE_STRLEN);
+  }
+  if (strcmp(path, "/success.txt") == 0) {
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, "success\n", HTTPD_RESP_USE_STRLEN);
+  }
+  // iOS / macOS / Firefox `/canonical.html` success body.
   static const char kIosSuccess[] =
       "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
   httpd_resp_set_type(req, "text/html");
@@ -514,10 +700,13 @@ static bool path_is_captive_probe(const char* path) {
       "/library/test/success.html",
       "/generate_204",             // Android / ChromeOS
       "/gen_204",
-      "/connecttest.txt",          // Windows
+      "/connecttest.txt",          // Windows NCSI
       "/ncsi.txt",
-      "/redirect",
+      "/redirect",                 // Windows "Open browser and connect"
+      "/fwlink",                   // Legacy Windows NCSI
+      "/fwlink/",
       "/canonical.html",           // Firefox
+      "/success.txt",              // Firefox detectportal
       "/check_network_status.txt", // GNOME / nmcheck.gnome.org (many Linux desktops)
       // RFC 8908 CAPPORT + common variants (systemd, NetworkManager builds, phones).
       "/.well-known/captive-portal",
@@ -545,10 +734,29 @@ static esp_err_t handle_static(httpd_req_t* req) {
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "nope");
   }
 
-  // Captive OS probes share this catch-all so we do not spend 11 URI slots
-  // that previously overflowed the table and dropped `/*` (SPA pages 404).
+  const bool ap_only = s_wifi && s_wifi->isApOnly();
+
+  // Captive OS probes share this catch-all so we do not spend extra URI slots.
   if (path_is_captive_probe(path)) {
-    return handle_captive_probe(req);
+    return handle_captive_probe(req, path);
+  }
+
+  if (strcmp(path, "/setup") == 0) {
+    if (ap_only) return send_setup_page(req);
+    return send_redirect(req, "/#/wifi");
+  }
+
+  // While onboarding in AP-only mode, bounce any external domain request
+  // (e.g. Windows opening an arbitrary HTTP site or favicon on another host)
+  // to the dedicated plain-IP setup portal, and serve SETUP_HTML at `/`.
+  if (ap_only && !host_is_device(req)) {
+    static const char kPortalBounce[] =
+        "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=http://192.168.4.1/setup\">"
+        "<a href=\"http://192.168.4.1/setup\">Open Wi-Fi Setup</a>";
+    return send_redirect(req, "http://192.168.4.1/setup", kPortalBounce);
+  }
+  if (ap_only && (path[0] == '\0' || strcmp(path, "/") == 0)) {
+    return send_setup_page(req);
   }
 
   // Route rewrites for non-file URLs that should still map to static assets:
@@ -633,8 +841,20 @@ static esp_err_t handle_source(httpd_req_t* req) {
     }
   }
   if (s < 0) s = 0;
-  if (s > 4) s = 4;
-  if (s == (int)AudioSource::Usb && !HAL_HAS_USB_AUDIO) s = 0;
+  if (s > 6) s = 6;
+#if HAL_HAS_USB_AUDIO
+  constexpr int kFallbackSrc = (int)AudioSource::Usb;
+#elif CONFIG_BT_ENABLED
+  constexpr int kFallbackSrc = (int)AudioSource::Bluetooth;
+#else
+  constexpr int kFallbackSrc = (int)AudioSource::Network;
+#endif
+#if !CONFIG_BT_ENABLED
+  if (s == (int)AudioSource::Bluetooth) s = kFallbackSrc;
+#endif
+  if (s == (int)AudioSource::Usb && !HAL_HAS_USB_AUDIO) s = kFallbackSrc;
+  if (s == (int)AudioSource::AirPlay && !HAL_HAS_AIRPLAY) s = kFallbackSrc;
+  if (s == (int)AudioSource::Spotify && !HAL_HAS_SPOTIFY) s = kFallbackSrc;
   cfg->setAudioSource((AudioSource)s);
   cfg->save();
 
@@ -812,6 +1032,10 @@ bool HttpServer::begin(ConfigManager* cfg, WifiManager* wifi) {
   // catch-all. esp_http_server uses first-match; `/*` would 404 the
   // descriptor and control points would never list the renderer.
   geelen_idf::dlna::registerHttpHandlers(h);
+
+  // Spotify Connect Zeroconf endpoint (GET/POST /spotify_info), must also
+  // precede the /* static catch-all.
+  geelen_idf::spotifyRegisterHttpHandlers(h);
 
   // Catch-all static handler, registered last so the /api/* URIs win by
   // prefix-specificity above it. Captive probes are handled inside

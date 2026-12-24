@@ -8,11 +8,17 @@
 
 #ifdef ESP_PLATFORM
 
+#include "idf_config_manager.h"
+
 namespace geelen_idf {
 
 class ConfigManager;
 
 void encoderBegin(ConfigManager* cfg);
+/** Execute a transport/media action (Pause/Play, Next, Prev) on the active
+ *  supported source (Spotify Connect or USB HID). Shared by multi-tap encoder
+ *  and future physical buttons. */
+bool encoderRunMediaAction(MediaAction action);
 
 }  // namespace geelen_idf
 

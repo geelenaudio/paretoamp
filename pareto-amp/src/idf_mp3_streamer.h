@@ -73,6 +73,7 @@ class Streamer {
   uint32_t positionMs() const;
   uint32_t durationMs() const;
   void setDurationMs(uint32_t ms);
+  void setArbitratorHooks(bool (*can_feed_cb)(), void (*on_ended_cb)());
 };
 
 // Lazy-initialised process-wide singleton. Safe to call before WiFi.

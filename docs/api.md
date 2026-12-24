@@ -81,13 +81,33 @@ Small metrics blob for the overview card.
 
 `uxTaskGetSystemState` dump (name, prio, stack HWM, runtime).
 
+### GET / POST /api/volume, /api/volume/protocol & /api/volume/settings
+
+- `GET /api/volume`: legacy/current master volume & mute (`{ l, r, muted, volume }`).
+- `POST /api/volume`: set master L/R (`0–100`) and/or `muted` (`boolean`).
+- `POST /api/volume/protocol`: set live soft volume (`v: 0..100`) and/or `muted` for a protocol (`protocol: "snapclient" | "airplay" | "spotify" | "dlna"`).
+- `POST /api/volume/settings`: updates NVS-backed audio/encoder behavior settings and returns the saved object:
+  - `mode`: `"software"` | `"hardware"` (`Software` active app vs `Hardware` master ceiling)
+  - `initial`: `{ snapclient, airplay, spotify, dlna }` (`-1` = inherit master, `0..100` = fixed initial `%`)
+  - `arb_grace_ms`: `1000..1200000` ms (**Encoder mute to disconnect**, default `4000`)
+  - `snap_idle_s`: `0` (`off`) or `1..600` s (default `1`)
+  - `airplay_idle_s`: `0` (`off`) or `30..3600` s (default `0`)
+  - `spotify_idle_s`: `0` (`off`) or `1..600` s (default `1`)
+  - `enc_double_click_ms`: `100..2000` ms (default `400`)
+  - `enc_hold_ms`: `150..3000` ms (default `401`)
+  - `enc_step_master`: `1..50` `%` per detent on Master (default `3`)
+  - `enc_step`: `{ snapclient, airplay, spotify, dlna, usb }` (`1..50` `%` for network protocols default `3`; even `2..20` `%` for `usb` default `2`)
+  - `zero_is_mute`: `{ snapclient, airplay, spotify, dlna, usb }` (`true` = treating `0%` volume from remote client, Web UI slider, or encoder as muted; `false` = keeping `0%` unmuted; default `true` for `spotify`, `false` for all other protocols)
+
+Full live volume snapshot (`volume` + `arb_grace_ms`) is included on `GET /api/state` and `/api/state/stream`.
+
 ### POST /api/led
 
-WS2812 colour and brightness. Takes over from the boot/pairing animation.
+WS2812 RGB status LED steering (`GPIO 48` on S3-N16R8). Takes over from boot animation (`led_user=true`).
 
-**Body:** `{ "color": "#rrggbb", "brightness": 0-100 }` (omitted fields keep the current value).
+**Body:** `{ "mode": "off"|"solid"|"protocol"|"rainbow", "pattern": "static"|"breathing", "color": "#rrggbb", "brightness": 0-100, "proto_colors": { "spotify": "#2BFF00", ... } }` (omitted fields keep the current value).
 
-**Response:** `{ present, count, phase, color, brightness }`. `count` is compile-time `HAL_WS2812_COUNT` (not writable). 404 if this image has no WS2812.
+**Response:** `{ present, count, phase, mode, pattern, color, brightness, proto_colors }`. `count` is compile-time `HAL_WS2812_COUNT` (not writable). 404 if this image has no WS2812.
 
 Also exposed on `GET /api/state` as `led`.
 
@@ -120,6 +140,20 @@ not drop bonds.
 
 Friendly name only (`{ "name": "Kitchen" }`). Applied live to Bluetooth
 GAP, DLNA, and mDNS instance.
+
+### POST /api/audio-stats-log
+
+Enable or disable the periodic 1-second `[Audio] buf=... underruns=... overflows=... i2s_err=... dma_wait=...` diagnostic heartbeat from `AudioEngine::process()`. Persisted in NVS (`audio_log`, default `false`) and reflected on `/api/state` as `audio_stats_log`.
+
+**Body:** `{ "enabled": true|false }`
+**Response:** `{ "enabled": true|false }`
+
+### POST /api/uart-logs
+
+Master switch controlling forwarding of normal `ESP_LOGx` lines to UART0 (which blinks the onboard green TX LED). Persisted in NVS (`uart_log`, default `true`) and reflected on `/api/state` as `uart_logs`. When `false`, normal UART serial output stops so the green TX LED remains dark while the Web UI `/api/logs/stream` SSE ring and `encoder: Hold override` TX blinks remain active.
+
+**Body:** `{ "enabled": true|false }`
+**Response:** `{ "enabled": true|false }`
 
 ### POST /api/reset
 

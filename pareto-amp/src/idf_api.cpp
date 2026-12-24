@@ -16,7 +16,14 @@
 #include "idf_mode_manager.h"
 #include "idf_identity.h"
 #include "idf_a2dp_sink.h"
+#include "idf_airplay.h"
+#include "idf_spotify.h"
+#include "idf_audio_arbitrator.h"
+#include "idf_snapclient.h"
+#include "idf_state_stream.h"
+#include "idf_dlna.h"
 #include "idf_usb_audio.h"
+#include "idf_volume.h"
 
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -69,6 +76,9 @@ extern void scheduleRestart(unsigned delay_ms);
 extern "C" void on_volume_changed()   __attribute__((weak));
 extern "C" void on_channels_changed() __attribute__((weak));
 extern "C" void on_led_changed()      __attribute__((weak));
+extern "C" void on_audio_stats_log_changed() __attribute__((weak));
+extern "C" void on_uart_logs_changed() __attribute__((weak));
+extern "C" void on_knob_logs_changed() __attribute__((weak));
 // Reports the peak gain (dB) of the currently-enabled EQ cascade(s),
 // computed by sweeping the engine's biquad responses. Returns 0 if the
 // hook is absent so the UI still has a usable number.
@@ -209,10 +219,24 @@ static void add_led_json(cJSON* parent, ConfigManager* cfg) {
   cJSON_AddBoolToObject(led, "present", geelen_hal::ledPresent());
   cJSON_AddNumberToObject(led, "count", (double)geelen_hal::ledPixelCount());
   cJSON_AddStringToObject(led, "phase", ledPhaseName());
+  cJSON_AddStringToObject(led, "color_mode", ledColorModeName(cfg->getLedColorMode()));
+  cJSON_AddStringToObject(led, "pattern", ledPatternName(cfg->getLedPattern()));
   char col[8];
   format_hex_color(col, cfg->getLedR(), cfg->getLedG(), cfg->getLedB());
   cJSON_AddStringToObject(led, "color", col);
   cJSON_AddNumberToObject(led, "brightness", cfg->getLedBrightness());
+  cJSON_AddStringToObject(led, "active_state", ledProtoSlotName(ledActiveProtoSlot(cfg)));
+  const LedRgb active_rgb = ledResolveActiveColor(cfg);
+  format_hex_color(col, active_rgb.r, active_rgb.g, active_rgb.b);
+  cJSON_AddStringToObject(led, "active_color", col);
+  cJSON* pmap = cJSON_CreateObject();
+  for (uint8_t i = 0; i < static_cast<uint8_t>(LedProtoSlot::kCount); ++i) {
+    const LedProtoSlot slot = static_cast<LedProtoSlot>(i);
+    const LedRgb c = cfg->getLedProtoColor(slot);
+    format_hex_color(col, c.r, c.g, c.b);
+    cJSON_AddStringToObject(pmap, ledProtoSlotName(slot), col);
+  }
+  cJSON_AddItemToObject(led, "protocol_colors", pmap);
   cJSON_AddItemToObject(parent, "led", led);
 }
 
@@ -245,6 +269,8 @@ static const char* modeName(AudioSource s) {
     case AudioSource::Dlna:      return "dlna";
     case AudioSource::TestTone:  return "test_tone";
     case AudioSource::Usb:       return "usb";
+    case AudioSource::AirPlay:   return "airplay";
+    case AudioSource::Spotify:   return "spotify";
   }
   return "bluetooth";
 }
@@ -262,6 +288,14 @@ static bool parseModeName(const char* s, AudioSource* out) {
   }
   if (!strcmp(s, "usb") || !strcmp(s, "uac")) {
     *out = AudioSource::Usb;
+    return true;
+  }
+  if (!strcmp(s, "airplay") || !strcmp(s, "raop")) {
+    *out = AudioSource::AirPlay;
+    return true;
+  }
+  if (!strcmp(s, "spotify") || !strcmp(s, "cspot")) {
+    *out = AudioSource::Spotify;
     return true;
   }
   return false;
@@ -388,6 +422,48 @@ static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scala
   cJSON_AddNumberToObject(vol, "l", l);
   cJSON_AddNumberToObject(vol, "r", r);
   cJSON_AddBoolToObject(vol, "muted", cfg->isMuted());
+  const bool eff_hw = (cfg->getVolumeMode() == VolumeMode::Hardware) != volumeIsHoldAltActive();
+  cJSON_AddStringToObject(vol, "mode", eff_hw ? "hardware" : "software");
+  cJSON_AddStringToObject(vol, "active_protocol", volProtoName(volumeActiveProto()));
+  cJSON_AddNumberToObject(vol, "enc_double_click_ms", cfg->getEncDoubleClickMs());
+  cJSON_AddNumberToObject(vol, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON* tap_acts = cJSON_CreateObject();
+  cJSON_AddStringToObject(tap_acts, "double", mediaActionName(cfg->getEncTapAction(2)));
+  cJSON_AddStringToObject(tap_acts, "triple", mediaActionName(cfg->getEncTapAction(3)));
+  cJSON_AddStringToObject(tap_acts, "quad",   mediaActionName(cfg->getEncTapAction(4)));
+  cJSON_AddItemToObject(vol, "enc_tap_actions", tap_acts);
+  cJSON_AddNumberToObject(vol, "enc_step_master", cfg->getEncStepMaster());
+  cJSON* protos = cJSON_CreateObject();
+  const auto add_p = [&](VolProto p) {
+    cJSON* po = cJSON_CreateObject();
+    cJSON_AddNumberToObject(po, "v", volumeGetProtoPct(p));
+    cJSON_AddBoolToObject(po, "muted", volumeGetProtoMuted(p));
+    cJSON_AddNumberToObject(po, "init", volumeGetProtoInit(p));
+    uint8_t step = 3;
+    if (p == VolProto::Snapclient) {
+      step = cfg->getEncStepSnap();
+      cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getSnapIdleSec());
+    } else if (p == VolProto::AirPlay) {
+      step = cfg->getEncStepAirPlay();
+      cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getAirplayIdleSec());
+    } else if (p == VolProto::Spotify) {
+      step = cfg->getEncStepSpotify();
+      cJSON_AddNumberToObject(po, "idle_disconnect_s", (double)cfg->getSpotifyIdleSec());
+    } else if (p == VolProto::DLNA) {
+      step = cfg->getEncStepDlna();
+    } else if (p == VolProto::Usb) {
+      step = cfg->getEncStepUsb();
+    }
+    cJSON_AddNumberToObject(po, "enc_step", step);
+    cJSON_AddBoolToObject(po, "zero_is_mute", cfg->getZeroIsMuteProto(static_cast<uint8_t>(p)));
+    cJSON_AddItemToObject(protos, volProtoName(p), po);
+  };
+  add_p(VolProto::Snapclient);
+  add_p(VolProto::AirPlay);
+  add_p(VolProto::Spotify);
+  add_p(VolProto::DLNA);
+  add_p(VolProto::Usb);
+  cJSON_AddItemToObject(vol, "protocols", protos);
   if (legacy_scalar) {
     cJSON_AddNumberToObject(vol, "volume", l > r ? l : r);
   }
@@ -408,8 +484,29 @@ cJSON* buildStateJson(ConfigManager* cfg) {
   cJSON_AddStringToObject(root, "firmware", desc ? desc->version : "dev");
 
   cJSON_AddStringToObject(root, "mode", modeName(cfg->getAudioSource()));
+#if CONFIG_BT_ENABLED
+  cJSON_AddBoolToObject(root, "supports_bt", true);
+#else
+  cJSON_AddBoolToObject(root, "supports_bt", false);
+#endif
   cJSON_AddBoolToObject(root, "supports_usb", HAL_HAS_USB_AUDIO ? true : false);
+  cJSON_AddBoolToObject(root, "supports_airplay", HAL_HAS_AIRPLAY ? true : false);
+  cJSON_AddBoolToObject(root, "supports_spotify", HAL_HAS_SPOTIFY ? true : false);
+  cJSON_AddBoolToObject(root, "auto_switch", cfg->getAutoSwitchEnabled());
+  cJSON_AddBoolToObject(root, "usb_auto_switch", cfg->getUsbAutoSwitchEnabled());
+  cJSON* mixer = cJSON_CreateObject();
+  cJSON_AddBoolToObject(mixer, "airplay", cfg->getArbMixAirPlay());
+  cJSON_AddBoolToObject(mixer, "dlna", cfg->getArbMixDlna());
+  cJSON_AddBoolToObject(mixer, "spotify", cfg->getArbMixSpotify());
+  cJSON_AddBoolToObject(mixer, "snapclient", cfg->getArbMixSnap());
+  cJSON_AddItemToObject(root, "mixer", mixer);
+  cJSON_AddStringToObject(root, "active_owner",
+                          arbitrator().isActive() ? arbitrator().stateName() : modeName(cfg->getAudioSource()));
+  cJSON_AddNumberToObject(root, "arb_grace_ms", (double)cfg->getArbGraceMs());
   cJSON_AddBoolToObject(root, "voice_feedback", cfg->getVoiceFeedbackEnabled());
+  cJSON_AddBoolToObject(root, "audio_stats_log", cfg->getAudioStatsLogEnabled());
+  cJSON_AddBoolToObject(root, "uart_logs", cfg->getUartLogsEnabled());
+  cJSON_AddBoolToObject(root, "knob_logs", cfg->getKnobLogsEnabled());
 
   // Monotonic version, useful as an ETag analogue and so SPA clients can
   // detect dropped frames in the SSE stream.
@@ -433,6 +530,7 @@ cJSON* buildStateJson(ConfigManager* cfg) {
   cfg->getSnapcastHost(host, sizeof(host));
   cJSON_AddStringToObject(snap, "host", host);
   cJSON_AddNumberToObject(snap, "port", cfg->getSnapcastPort());
+  cJSON_AddBoolToObject(snap, "connected", snapclientIsConnected());
   cJSON_AddItemToObject(root, "snapcast", snap);
 
   cJSON* dlna = cJSON_CreateObject();
@@ -451,6 +549,7 @@ cJSON* buildStateJson(ConfigManager* cfg) {
     case WifiPsMode::MaxModem: ps_str = "max_modem";  break;
   }
   cJSON_AddStringToObject(wifi_cfg, "power_save", ps_str);
+  cJSON_AddBoolToObject(wifi_cfg, "ap_auto_reconnect", cfg->getWifiApAutoReconnect());
   cJSON_AddStringToObject(wifi_cfg, "state",
                           s_wifi_mgr ? s_wifi_mgr->probeStateName() : "idle");
   cJSON_AddItemToObject(root, "wifi", wifi_cfg);
@@ -471,11 +570,13 @@ cJSON* buildStateJson(ConfigManager* cfg) {
   cJSON_AddNumberToObject(tt, "dual_f2_hz", cfg->getTestToneDualF2Hz());
   cJSON_AddItemToObject(root, "test_tone", tt);
 
+#if CONFIG_BT_ENABLED
   cJSON* bt = cJSON_CreateObject();
   cJSON_AddBoolToObject(bt, "connected", a2dpIsConnected());
   cJSON_AddBoolToObject(bt, "discoverable", a2dpIsDiscoverable());
   cJSON_AddNumberToObject(bt, "window_ms_left", (double)a2dpPairingWindowMsLeft());
   cJSON_AddItemToObject(root, "bluetooth", bt);
+#endif
 
 #if HAL_HAS_USB_AUDIO
   cJSON* usb = cJSON_CreateObject();
@@ -609,10 +710,12 @@ static void appendSystemIdentity(cJSON* root, ConfigManager* cfg) {
     identityFormatMac(mac, mac_buf);
     cJSON_AddStringToObject(net, "ap_mac", mac_buf);
   }
+#if CONFIG_BT_ENABLED
   if (esp_read_mac(mac, ESP_MAC_BT) == ESP_OK) {
     identityFormatMac(mac, mac_buf);
     cJSON_AddStringToObject(net, "bt_mac", mac_buf);
   }
+#endif
   esp_netif_t* nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
   if (nif) {
     const char* host = nullptr;
@@ -748,6 +851,201 @@ static esp_err_t handle_post_volume(httpd_req_t* req) {
   return send_json(req, rj);
 }
 
+static esp_err_t handle_post_volume_protocol(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const char* pname = jstr(body, "protocol", "");
+  VolProto proto = VolProto::Snapclient;
+  if (!volProtoFromName(pname, &proto)) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST, "unknown protocol");
+  }
+  int v = jint(body, "volume", volumeGetProtoPct(proto));
+  if (v < 0) v = 0;
+  if (v > 100) v = 100;
+  bool muted = jbool(body, "muted", volumeGetProtoMuted(proto));
+  cJSON_Delete(body);
+
+  volumeSetProtocolFromUi(proto, (uint8_t)v, muted);
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddStringToObject(rj, "protocol", volProtoName(proto));
+  cJSON_AddNumberToObject(rj, "v", volumeGetProtoPct(proto));
+  cJSON_AddBoolToObject(rj, "muted", volumeGetProtoMuted(proto));
+  return send_json(req, rj);
+}
+
+static int parse_init_item(cJSON* obj, const char* key, int cur) {
+  cJSON* it = cJSON_GetObjectItemCaseSensitive(obj, key);
+  if (!it) return cur;
+  if (cJSON_IsNull(it)) return -1;
+  if (cJSON_IsNumber(it)) {
+    int v = it->valueint;
+    if (v < 0) return -1;
+    if (v > 100) return 100;
+    return v;
+  }
+  return cur;
+}
+
+static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const char* mode_str = jstr(body, "mode", nullptr);
+  if (mode_str) {
+    if (strcmp(mode_str, "hardware") == 0 || strcmp(mode_str, "hard") == 0) {
+      cfg->setVolumeMode(VolumeMode::Hardware);
+    } else if (strcmp(mode_str, "software") == 0 || strcmp(mode_str, "soft") == 0) {
+      cfg->setVolumeMode(VolumeMode::Software);
+    } else {
+      cJSON_Delete(body);
+      return send_err_json(req, HTTPD_400_BAD_REQUEST, "invalid mode");
+    }
+  }
+
+  cJSON* init = cJSON_GetObjectItemCaseSensitive(body, "initial");
+  if (init && cJSON_IsObject(init)) {
+    cfg->setInitVolSnap((int8_t)parse_init_item(init, "snapclient", cfg->getInitVolSnap()));
+    cfg->setInitVolAirPlay((int8_t)parse_init_item(init, "airplay", cfg->getInitVolAirPlay()));
+    cfg->setInitVolSpotify((int8_t)parse_init_item(init, "spotify", cfg->getInitVolSpotify()));
+    cfg->setInitVolDlna((int8_t)parse_init_item(init, "dlna", cfg->getInitVolDlna()));
+  }
+  const cJSON* grace_ms = cJSON_GetObjectItemCaseSensitive(body, "arb_grace_ms");
+  if (grace_ms && cJSON_IsNumber(grace_ms)) {
+    const double d = grace_ms->valuedouble;
+    const uint32_t v = d < 1000.0 ? 1000u : (d > 1200000.0 ? 1200000u : (uint32_t)(d + 0.5));
+    cfg->setArbGraceMs(v);
+  }
+  const auto parse_idle = [&](const char* key, void (ConfigManager::*setter)(uint16_t)) {
+    const cJSON* it = cJSON_GetObjectItemCaseSensitive(body, key);
+    if (!it) return false;
+    if (cJSON_IsNull(it)) {
+      (cfg->*setter)(0);
+      return true;
+    }
+    if (cJSON_IsNumber(it)) {
+      const int v = it->valueint;
+      (cfg->*setter)(v <= 0 ? 0 : (uint16_t)v);
+      return true;
+    }
+    return false;
+  };
+  parse_idle("snap_idle_s", &ConfigManager::setSnapIdleSec);
+  parse_idle("airplay_idle_s", &ConfigManager::setAirplayIdleSec);
+  const bool spot_idle_changed = parse_idle("spotify_idle_s", &ConfigManager::setSpotifyIdleSec);
+  const cJSON* dbl_ms = cJSON_GetObjectItemCaseSensitive(body, "enc_double_click_ms");
+  if (dbl_ms && cJSON_IsNumber(dbl_ms)) {
+    const int v = dbl_ms->valueint;
+    cfg->setEncDoubleClickMs(v < 100 ? 100u : (v > 2000 ? 2000u : (uint16_t)v));
+  }
+  const cJSON* hold_ms = cJSON_GetObjectItemCaseSensitive(body, "enc_hold_ms");
+  if (hold_ms && cJSON_IsNumber(hold_ms)) {
+    const int v = hold_ms->valueint;
+    cfg->setEncHoldMs(v < 150 ? 150u : (v > 3000 ? 3000u : (uint16_t)v));
+  }
+  const cJSON* tap_actions = cJSON_GetObjectItemCaseSensitive(body, "enc_tap_actions");
+  if (cJSON_IsObject(tap_actions)) {
+    const struct { const char* key; uint8_t taps; } kTapRows[] = {
+      {"double", 2},
+      {"triple", 3},
+      {"quad",   4},
+    };
+    for (const auto& row : kTapRows) {
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(tap_actions, row.key);
+      if (it && cJSON_IsString(it)) {
+        MediaAction act = MediaAction::Off;
+        if (parseMediaActionStr(it->valuestring, &act)) {
+          cfg->setEncTapAction(row.taps, act);
+        }
+      }
+    }
+  }
+  const cJSON* step_mst = cJSON_GetObjectItemCaseSensitive(body, "enc_step_master");
+  if (step_mst && cJSON_IsNumber(step_mst)) {
+    const int v = step_mst->valueint;
+    cfg->setEncStepMaster(v < 1 ? 1u : (v > 50 ? 50u : (uint8_t)v));
+  }
+  const cJSON* steps = cJSON_GetObjectItemCaseSensitive(body, "enc_step");
+  if (cJSON_IsObject(steps)) {
+    struct StepRow {
+      const char* name;
+      void (ConfigManager::*setter)(uint8_t);
+    };
+    const StepRow kStepRows[] = {
+      {"snapclient", &ConfigManager::setEncStepSnap},
+      {"airplay",    &ConfigManager::setEncStepAirPlay},
+      {"spotify",    &ConfigManager::setEncStepSpotify},
+      {"dlna",       &ConfigManager::setEncStepDlna},
+      {"usb",        &ConfigManager::setEncStepUsb},
+    };
+    for (const auto& row : kStepRows) {
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(steps, row.name);
+      if (it && cJSON_IsNumber(it)) {
+        const int v = it->valueint;
+        (cfg->*row.setter)(v < 1 ? 1u : (v > 50 ? 50u : (uint8_t)v));
+      }
+    }
+  }
+  const cJSON* zero_mute = cJSON_GetObjectItemCaseSensitive(body, "zero_is_mute");
+  if (cJSON_IsObject(zero_mute)) {
+    for (uint8_t i = 0; i < static_cast<uint8_t>(VolProto::kCount); ++i) {
+      const VolProto p = static_cast<VolProto>(i);
+      const cJSON* it = cJSON_GetObjectItemCaseSensitive(zero_mute, volProtoName(p));
+      if (it && cJSON_IsBool(it)) {
+        cfg->setZeroIsMuteProto(i, cJSON_IsTrue(it));
+      }
+    }
+  }
+  cJSON_Delete(body);
+
+  if (spot_idle_changed) spotifyOnIdleSettingChanged();
+  volumeOnSettingsChanged();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddStringToObject(rj, "mode",
+                          cfg->getVolumeMode() == VolumeMode::Hardware ? "hardware" : "software");
+  cJSON* ini = cJSON_CreateObject();
+  cJSON_AddNumberToObject(ini, "snapclient", cfg->getInitVolSnap());
+  cJSON_AddNumberToObject(ini, "airplay", cfg->getInitVolAirPlay());
+  cJSON_AddNumberToObject(ini, "spotify", cfg->getInitVolSpotify());
+  cJSON_AddNumberToObject(ini, "dlna", cfg->getInitVolDlna());
+  cJSON_AddItemToObject(rj, "initial", ini);
+  cJSON_AddNumberToObject(rj, "arb_grace_ms", (double)cfg->getArbGraceMs());
+  cJSON_AddNumberToObject(rj, "snap_idle_s", (double)cfg->getSnapIdleSec());
+  cJSON_AddNumberToObject(rj, "airplay_idle_s", (double)cfg->getAirplayIdleSec());
+  cJSON_AddNumberToObject(rj, "spotify_idle_s", (double)cfg->getSpotifyIdleSec());
+  cJSON_AddNumberToObject(rj, "enc_double_click_ms", cfg->getEncDoubleClickMs());
+  cJSON_AddNumberToObject(rj, "enc_hold_ms", cfg->getEncHoldMs());
+  cJSON* r_taps = cJSON_CreateObject();
+  cJSON_AddStringToObject(r_taps, "double", mediaActionName(cfg->getEncTapAction(2)));
+  cJSON_AddStringToObject(r_taps, "triple", mediaActionName(cfg->getEncTapAction(3)));
+  cJSON_AddStringToObject(r_taps, "quad",   mediaActionName(cfg->getEncTapAction(4)));
+  cJSON_AddItemToObject(rj, "enc_tap_actions", r_taps);
+  cJSON_AddNumberToObject(rj, "enc_step_master", cfg->getEncStepMaster());
+  cJSON* r_steps = cJSON_CreateObject();
+  cJSON_AddNumberToObject(r_steps, "snapclient", cfg->getEncStepSnap());
+  cJSON_AddNumberToObject(r_steps, "airplay", cfg->getEncStepAirPlay());
+  cJSON_AddNumberToObject(r_steps, "spotify", cfg->getEncStepSpotify());
+  cJSON_AddNumberToObject(r_steps, "dlna", cfg->getEncStepDlna());
+  cJSON_AddNumberToObject(r_steps, "usb", cfg->getEncStepUsb());
+  cJSON_AddItemToObject(rj, "enc_step", r_steps);
+  cJSON* r_zm = cJSON_CreateObject();
+  for (uint8_t i = 0; i < static_cast<uint8_t>(VolProto::kCount); ++i) {
+    const VolProto p = static_cast<VolProto>(i);
+    cJSON_AddBoolToObject(r_zm, volProtoName(p), cfg->getZeroIsMuteProto(i));
+  }
+  cJSON_AddItemToObject(rj, "zero_is_mute", r_zm);
+  return send_json(req, rj);
+}
+
 // ---- /api/channels --------------------------------------------------------
 
 static esp_err_t handle_post_channels(httpd_req_t* req) {
@@ -790,6 +1088,20 @@ static esp_err_t handle_post_led(httpd_req_t* req) {
   cJSON* body = parse_body(req);
   if (!body) return ESP_FAIL;
 
+  LedColorMode mode = cfg->getLedColorMode();
+  const char* mode_str = jstr(body, "color_mode", nullptr);
+  if (mode_str && !ledColorModeFromName(mode_str, &mode)) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST, "color_mode must be off|solid|protocol|rainbow");
+  }
+
+  LedPattern pat = cfg->getLedPattern();
+  const char* pat_str = jstr(body, "pattern", nullptr);
+  if (pat_str && !ledPatternFromName(pat_str, &pat)) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST, "pattern must be static|breathing");
+  }
+
   uint8_t r = cfg->getLedR();
   uint8_t g = cfg->getLedG();
   uint8_t b = cfg->getLedB();
@@ -798,13 +1110,52 @@ static esp_err_t handle_post_led(httpd_req_t* req) {
     cJSON_Delete(body);
     return send_err_json(req, HTTPD_400_BAD_REQUEST, "color must be #rrggbb");
   }
+
+  constexpr size_t kSlots = static_cast<size_t>(LedProtoSlot::kCount);
+  bool pmap_set[kSlots] = {};
+  LedRgb pmap_vals[kSlots] = {};
+  const cJSON* pmap = cJSON_GetObjectItemCaseSensitive(body, "protocol_colors");
+  if (pmap) {
+    if (!cJSON_IsObject(pmap)) {
+      cJSON_Delete(body);
+      return send_err_json(req, HTTPD_400_BAD_REQUEST, "protocol_colors must be object");
+    }
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, pmap) {
+      LedProtoSlot slot{};
+      if (!item->string || !ledProtoSlotFromName(item->string, &slot) ||
+          !cJSON_IsString(item) || !item->valuestring) {
+        cJSON_Delete(body);
+        return send_err_json(req, HTTPD_400_BAD_REQUEST, "invalid protocol_colors entry");
+      }
+      LedRgb parsed{};
+      if (!parse_hex_color(item->valuestring, &parsed.r, &parsed.g, &parsed.b)) {
+        cJSON_Delete(body);
+        return send_err_json(req, HTTPD_400_BAD_REQUEST, "protocol color must be #rrggbb");
+      }
+      const size_t idx = static_cast<size_t>(slot);
+      pmap_vals[idx] = parsed;
+      pmap_set[idx] = true;
+    }
+  }
+
+  const bool reset_proto = jbool(body, "reset_protocol_colors", false);
   int bri = jint(body, "brightness", cfg->getLedBrightness());
   if (bri < 0) bri = 0;
   if (bri > 100) bri = 100;
   cJSON_Delete(body);
 
-  cfg->setLed(r, g, b, (uint8_t)bri);
+  if (reset_proto) {
+    cfg->resetLedProtoColors();
+  }
+  for (size_t i = 0; i < kSlots; ++i) {
+    if (pmap_set[i]) {
+      cfg->setLedProtoColor(static_cast<LedProtoSlot>(i), pmap_vals[i]);
+    }
+  }
+  cfg->setLedSteering(mode, pat, r, g, b, (uint8_t)bri);
   if (&on_led_changed) on_led_changed();
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   add_led_json(rj, cfg);
@@ -828,12 +1179,34 @@ static esp_err_t handle_post_mode(httpd_req_t* req) {
   if (!mode || !parseModeName(mode, &next)) {
     cJSON_Delete(body);
     return send_err_json(req, HTTPD_400_BAD_REQUEST,
-                         "mode must be one of bluetooth|snapclient|dlna|test_tone|usb");
+#if CONFIG_BT_ENABLED
+                         "mode must be one of bluetooth|snapclient|dlna|test_tone|usb|airplay|spotify"
+#else
+                         "mode must be one of snapclient|dlna|test_tone|usb|airplay|spotify"
+#endif
+    );
   }
+#if !CONFIG_BT_ENABLED
+  if (next == AudioSource::Bluetooth) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST,
+                         "bluetooth mode is disabled on this build");
+  }
+#endif
   if (next == AudioSource::Usb && !HAL_HAS_USB_AUDIO) {
     cJSON_Delete(body);
     return send_err_json(req, HTTPD_400_BAD_REQUEST,
                          "usb mode requires native USB (Amped-S3 / Louder-S3)");
+  }
+  if (next == AudioSource::AirPlay && !HAL_HAS_AIRPLAY) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST,
+                         "airplay mode requires ESP32-S3");
+  }
+  if (next == AudioSource::Spotify && !HAL_HAS_SPOTIFY) {
+    cJSON_Delete(body);
+    return send_err_json(req, HTTPD_400_BAD_REQUEST,
+                         "spotify mode is not supported on this board");
   }
   AudioSource prev = cfg->getAudioSource();
   cfg->setAudioSource(next);
@@ -899,13 +1272,18 @@ static esp_err_t handle_post_snapcast(httpd_req_t* req) {
   cfg->setSnapcastPort((uint16_t)port);
   cJSON_Delete(body);
 
+  char host_buf[SNAPCAST_HOST_MAX] = {0};
+  cfg->getSnapcastHost(host_buf, sizeof(host_buf));
+  cfg->save();
   if (&on_snapcast_config_changed) on_snapcast_config_changed();
+  stateStreamMarkDirty();
 
-  ESP_LOGI(TAG, "Snapcast host=%s port=%d saved via JSON API", host, port);
+  ESP_LOGI(TAG, "Snapcast host=%s port=%d saved via JSON API", host_buf, port);
 
   cJSON* rj = cJSON_CreateObject();
-  cJSON_AddStringToObject(rj, "host", host);
+  cJSON_AddStringToObject(rj, "host", host_buf);
   cJSON_AddNumberToObject(rj, "port", port);
+  cJSON_AddBoolToObject(rj, "connected", snapclientIsConnected());
   return send_json(req, rj);
 }
 
@@ -931,6 +1309,89 @@ static esp_err_t handle_post_dlna(httpd_req_t* req) {
   char dn[DEV_NAME_MAX]; cfg->getDeviceName(dn, sizeof(dn));
   cJSON_AddStringToObject(rj, "name", dn);
   return send_json(req, rj);
+}
+
+// ---- /api/autoswitch ------------------------------------------------------
+
+static esp_err_t handle_post_autoswitch(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const cJSON* usb_sw_j = cJSON_GetObjectItemCaseSensitive(body, "usb_auto_switch");
+  const bool has_usb = cJSON_IsBool(usb_sw_j);
+  const bool usb_en = has_usb ? cJSON_IsTrue(usb_sw_j) : cfg->getUsbAutoSwitchEnabled();
+
+  const cJSON* snap_en_j = cJSON_GetObjectItemCaseSensitive(body, "enabled");
+  const bool has_snap = cJSON_IsBool(snap_en_j);
+  const bool enabled = has_snap ? cJSON_IsTrue(snap_en_j) : cfg->getAutoSwitchEnabled();
+
+  const cJSON* mix_j = cJSON_GetObjectItemCaseSensitive(body, "mixer");
+  bool has_mixer = cJSON_IsObject(mix_j);
+  bool mix_ap = cfg->getArbMixAirPlay();
+  bool mix_dlna = cfg->getArbMixDlna();
+  bool mix_spot = cfg->getArbMixSpotify();
+  bool mix_snap = cfg->getArbMixSnap();
+  if (has_mixer) {
+    const cJSON* j_ap = cJSON_GetObjectItemCaseSensitive(mix_j, "airplay");
+    const cJSON* j_dlna = cJSON_GetObjectItemCaseSensitive(mix_j, "dlna");
+    const cJSON* j_spot = cJSON_GetObjectItemCaseSensitive(mix_j, "spotify");
+    const cJSON* j_snap = cJSON_GetObjectItemCaseSensitive(mix_j, "snapclient");
+    if (cJSON_IsBool(j_ap)) mix_ap = cJSON_IsTrue(j_ap);
+    if (cJSON_IsBool(j_dlna)) mix_dlna = cJSON_IsTrue(j_dlna);
+    if (cJSON_IsBool(j_spot)) mix_spot = cJSON_IsTrue(j_spot);
+    if (cJSON_IsBool(j_snap)) mix_snap = cJSON_IsTrue(j_snap);
+  }
+  cJSON_Delete(body);
+
+  bool reboot = false;
+  if (has_usb) {
+    const bool prev_usb = cfg->getUsbAutoSwitchEnabled();
+    cfg->setUsbAutoSwitchEnabled(usb_en);
+    if (cfg->getAudioSource() == AudioSource::Usb && prev_usb != usb_en) {
+      reboot = true;
+    }
+  }
+  if (has_snap) {
+    cfg->setAutoSwitchEnabled(enabled);
+    if (cfg->getAudioSource() == AudioSource::Network) {
+      arbitrator().setEnabled(enabled);
+    }
+  }
+  if (has_mixer) {
+    cfg->setArbMixAirPlay(mix_ap);
+    cfg->setArbMixDlna(mix_dlna);
+    cfg->setArbMixSpotify(mix_spot);
+    cfg->setArbMixSnap(mix_snap);
+    if (arbitrator().isActive()) {
+      arbitrator().applyMixer(mix_ap, mix_dlna, mix_spot, mix_snap);
+    }
+  }
+  cfg->save();
+  stateStreamMarkDirty();
+
+  ESP_LOGI(TAG, "Auto-switch: net=%d usb=%d mix=(ap=%d dlna=%d spot=%d snap=%d) reboot=%d (active_owner=%s)",
+           (int)cfg->getAutoSwitchEnabled(), (int)cfg->getUsbAutoSwitchEnabled(),
+           (int)mix_ap, (int)mix_dlna, (int)mix_spot, (int)mix_snap,
+           (int)reboot, arbitrator().stateName());
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getAutoSwitchEnabled());
+  cJSON_AddBoolToObject(rj, "usb_auto_switch", cfg->getUsbAutoSwitchEnabled());
+  cJSON* rmix = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rmix, "airplay", mix_ap);
+  cJSON_AddBoolToObject(rmix, "dlna", mix_dlna);
+  cJSON_AddBoolToObject(rmix, "spotify", mix_spot);
+  cJSON_AddBoolToObject(rmix, "snapclient", mix_snap);
+  cJSON_AddItemToObject(rj, "mixer", rmix);
+  cJSON_AddBoolToObject(rj, "reboot", reboot);
+  cJSON_AddStringToObject(rj, "active_owner",
+                          arbitrator().isActive() ? arbitrator().stateName() : modeName(cfg->getAudioSource()));
+  esp_err_t ok = send_json(req, rj);
+  if (reboot) scheduleRestart(800);
+  return ok;
 }
 
 // ---- /api/wifi/power-save (Phase 5) ---------------------------------------
@@ -983,6 +1444,23 @@ static esp_err_t handle_post_wifi_power_save(httpd_req_t* req) {
   return send_json(req, rj);
 }
 
+static esp_err_t handle_post_wifi_auto_reconnect(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const bool enabled = jbool(body, "enabled", cfg->getWifiApAutoReconnect());
+  cJSON_Delete(body);
+  cfg->setWifiApAutoReconnect(enabled);
+  if (s_wifi_mgr) s_wifi_mgr->onApAutoReconnectSettingChanged();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getWifiApAutoReconnect());
+  return send_json(req, rj);
+}
+
 // ---- /api/voice-feedback -------------------------------------------------
 
 static esp_err_t handle_post_voice_feedback(httpd_req_t* req) {
@@ -998,6 +1476,63 @@ static esp_err_t handle_post_voice_feedback(httpd_req_t* req) {
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddBoolToObject(rj, "enabled", cfg->getVoiceFeedbackEnabled());
+  return send_json(req, rj);
+}
+
+// ---- /api/audio-stats-log ------------------------------------------------
+
+static esp_err_t handle_post_audio_stats_log(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  bool enabled = jbool(body, "enabled", cfg->getAudioStatsLogEnabled());
+  cfg->setAudioStatsLogEnabled(enabled);
+  cJSON_Delete(body);
+  if (&on_audio_stats_log_changed) on_audio_stats_log_changed();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getAudioStatsLogEnabled());
+  return send_json(req, rj);
+}
+
+// ---- /api/uart-logs ------------------------------------------------------
+
+static esp_err_t handle_post_uart_logs(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  bool enabled = jbool(body, "enabled", cfg->getUartLogsEnabled());
+  cfg->setUartLogsEnabled(enabled);
+  cJSON_Delete(body);
+  if (&on_uart_logs_changed) on_uart_logs_changed();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getUartLogsEnabled());
+  return send_json(req, rj);
+}
+
+// ---- /api/knob-logs ------------------------------------------------------
+
+static esp_err_t handle_post_knob_logs(httpd_req_t* req) {
+  auto* cfg = (ConfigManager*)req->user_ctx;
+  if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
+
+  cJSON* body = parse_body(req);
+  if (!body) return ESP_FAIL;
+
+  const bool enabled = jbool(body, "enabled", cfg->getKnobLogsEnabled());
+  cfg->setKnobLogsEnabled(enabled);
+  cJSON_Delete(body);
+  if (&on_knob_logs_changed) on_knob_logs_changed();
+
+  cJSON* rj = cJSON_CreateObject();
+  cJSON_AddBoolToObject(rj, "enabled", cfg->getKnobLogsEnabled());
   return send_json(req, rj);
 }
 
@@ -1128,8 +1663,22 @@ static esp_err_t handle_post_identity(httpd_req_t* req) {
     return send_err_json(req, HTTPD_400_BAD_REQUEST, "STA and BT MACs must differ");
   }
 
+  char prev_name[DEV_NAME_MAX] = {0};
+  char prev_host[HOSTNAME_MAX] = {0};
+  cfg->getDeviceName(prev_name, sizeof(prev_name));
+  cfg->getHostname(prev_host, sizeof(prev_host));
+
   if (name_j) cfg->setDeviceName(name_j->valuestring);
   if (host_j) cfg->setHostname(host_clear ? "" : host_norm);
+
+  char next_name[DEV_NAME_MAX] = {0};
+  char next_host[HOSTNAME_MAX] = {0};
+  cfg->getDeviceName(next_name, sizeof(next_name));
+  cfg->getHostname(next_host, sizeof(next_host));
+  const bool usb_ident_changed =
+      HAL_HAS_USB_AUDIO && (cfg->getAudioSource() == AudioSource::Usb) &&
+      (strcmp(prev_name, next_name) != 0 || strcmp(prev_host, next_host) != 0);
+
   if (sta_present) {
     if (sta_clear) cfg->clearStaMacOverride();
     else cfg->setStaMacOverride(sta_mac);
@@ -1140,7 +1689,7 @@ static esp_err_t handle_post_identity(httpd_req_t* req) {
   }
   cJSON_Delete(body);
 
-  const bool reboot = sta_present || bt_present;
+  const bool reboot = sta_present || bt_present || usb_ident_changed;
   cfg->save();
   if (!reboot) identityApplyLive();
 
@@ -1152,6 +1701,7 @@ static esp_err_t handle_post_identity(httpd_req_t* req) {
   return ok;
 }
 
+#if CONFIG_BT_ENABLED
 // ---- /api/bluetooth -------------------------------------------------------
 
 static cJSON* bluetooth_json(ConfigManager* cfg, bool include_pin) {
@@ -1208,6 +1758,7 @@ static esp_err_t handle_post_bluetooth(httpd_req_t* req) {
   cJSON_Delete(body);
   return send_json(req, bluetooth_json(cfg, /*include_pin=*/true));
 }
+#endif  // CONFIG_BT_ENABLED
 
 // ---- /api/eq --------------------------------------------------------------
 
@@ -1859,6 +2410,7 @@ static esp_err_t handle_get_wifi_state(httpd_req_t* req) {
     }
   }
 
+  auto* cfg = (ConfigManager*)req->user_ctx;
   cJSON* root = cJSON_CreateObject();
   cJSON_AddBoolToObject(root, "ap_only", ap_running && !sta_connected);
   cJSON_AddBoolToObject(root, "ap_running", ap_running);
@@ -1871,18 +2423,52 @@ static esp_err_t handle_get_wifi_state(httpd_req_t* req) {
   cJSON_AddStringToObject(root, "ap_ip", ap_ip_buf);
   cJSON_AddStringToObject(root, "state",
                           s_wifi_mgr ? s_wifi_mgr->probeStateName() : "idle");
+  cJSON_AddBoolToObject(root, "supports_usb", HAL_HAS_USB_AUDIO ? true : false);
+  if (cfg) {
+    char dn[DEV_NAME_MAX] = {0};
+    char hn[HOSTNAME_MAX] = {0};
+    char sh[SNAPCAST_HOST_MAX] = {0};
+    cfg->getDeviceName(dn, sizeof(dn));
+    cfg->getHostname(hn, sizeof(hn));
+    cfg->getSnapcastHost(sh, sizeof(sh));
+    cJSON_AddStringToObject(root, "device_name", dn);
+    cJSON_AddStringToObject(root, "hostname", hn);
+    cJSON_AddBoolToObject(root, "hostname_custom", cfg->hostnameIsCustom());
+    cJSON_AddStringToObject(root, "snapcast_host", sh);
+    cJSON_AddNumberToObject(root, "snapcast_port", cfg->getSnapcastPort());
+    cJSON_AddBoolToObject(root, "usb_auto_switch", cfg->getUsbAutoSwitchEnabled());
+  }
   return send_json(req, root);
 }
 
 static esp_err_t handle_post_wifi_validate(httpd_req_t* req) {
   if (!s_wifi_mgr) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no wifi mgr");
+  auto* cfg = (ConfigManager*)req->user_ctx;
   cJSON* body = parse_body(req);
   if (!body) return ESP_FAIL;
-  const char* ssid = jstr(body, "ssid", "");
-  const char* pass = jstr(body, "pass", "");
-  WifiProbeResult r{};
-  bool ok = s_wifi_mgr->probeCredentials(ssid, pass, 12000, &r);
+  char ssid_buf[WIFI_SSID_MAX] = {0};
+  char pass_buf[WIFI_PASS_MAX] = {0};
+  const char* ssid_in = jstr(body, "ssid", "");
+  const char* pass_in = jstr(body, "pass", "");
+  strncpy(ssid_buf, ssid_in ? ssid_in : "", sizeof(ssid_buf) - 1);
+  strncpy(pass_buf, pass_in ? pass_in : "", sizeof(pass_buf) - 1);
   cJSON_Delete(body);
+
+  // Honour "(leave blank to keep current)" in the /wifi SPA when already on STA.
+  if (pass_buf[0] == '\0' && cfg) {
+    char saved_ssid[WIFI_SSID_MAX] = {0};
+    char saved_pass[WIFI_PASS_MAX] = {0};
+    if (cfg->getWifiSsid(saved_ssid, sizeof(saved_ssid)) &&
+        saved_ssid[0] != '\0' &&
+        strcmp(saved_ssid, ssid_buf) == 0 &&
+        cfg->getWifiPass(saved_pass, sizeof(saved_pass)) &&
+        saved_pass[0] != '\0') {
+      strncpy(pass_buf, saved_pass, sizeof(pass_buf) - 1);
+    }
+  }
+
+  WifiProbeResult r{};
+  bool ok = s_wifi_mgr->probeCredentials(ssid_buf, pass_buf, 18000, &r);
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", ok);
   cJSON_AddStringToObject(out, "reason", r.reason);
@@ -1893,15 +2479,129 @@ static esp_err_t handle_post_wifi_validate(httpd_req_t* req) {
 
 static esp_err_t handle_post_wifi_commit(httpd_req_t* req) {
   if (!s_wifi_mgr) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no wifi mgr");
-  (void)req;
+  auto* cfg = (ConfigManager*)req->user_ctx;
+
+  cJSON* body = nullptr;
+  if (req->content_len > 0) {
+    body = parse_body(req);
+    if (!body) return ESP_FAIL;
+  }
+
+  char host_norm[HOSTNAME_MAX] = {0};
+  bool have_host = false;
+  bool host_clear = false;
+  char dev_name[DEV_NAME_MAX] = {0};
+  bool have_name = false;
+  char snap_host[SNAPCAST_HOST_MAX] = {0};
+  bool have_snap = false;
+  uint16_t snap_port = SNAPCAST_PORT_DEFAULT;
+  bool have_snap_port = false;
+  bool have_usb_asw = false;
+  bool usb_asw = false;
+
+  if (body) {
+    const cJSON* host_j = cJSON_GetObjectItemCaseSensitive(body, "hostname");
+    if (host_j) {
+      if (cJSON_IsNull(host_j) ||
+          (cJSON_IsString(host_j) && host_j->valuestring && !host_j->valuestring[0])) {
+        have_host = true;
+        host_clear = true;
+      } else if (cJSON_IsString(host_j) && host_j->valuestring) {
+        if (!identityNormalizeHostname(host_j->valuestring, host_norm, sizeof(host_norm))) {
+          cJSON_Delete(body);
+          return send_err_json(req, HTTPD_400_BAD_REQUEST,
+                               "hostname must be 1-31 chars [a-z0-9-], no leading/trailing hyphen");
+        }
+        have_host = true;
+      } else {
+        cJSON_Delete(body);
+        return send_err_json(req, HTTPD_400_BAD_REQUEST, "hostname must be a string or null");
+      }
+    }
+
+    const cJSON* name_j = cJSON_GetObjectItemCaseSensitive(body, "device_name");
+    if (cJSON_IsString(name_j) && name_j->valuestring && name_j->valuestring[0]) {
+      strncpy(dev_name, name_j->valuestring, sizeof(dev_name) - 1);
+      have_name = true;
+    }
+
+    const cJSON* snap_j = cJSON_GetObjectItemCaseSensitive(body, "snapcast_host");
+    if (cJSON_IsString(snap_j) && snap_j->valuestring) {
+      have_snap = true;
+      const char* s = snap_j->valuestring;
+      while (*s == ' ' || *s == '\t') ++s;
+      strncpy(snap_host, s, sizeof(snap_host) - 1);
+      size_t slen = strlen(snap_host);
+      while (slen > 0 && (snap_host[slen - 1] == ' ' || snap_host[slen - 1] == '\t')) {
+        snap_host[--slen] = '\0';
+      }
+      // Split optional trailing :port if present.
+      char* colon = strrchr(snap_host, ':');
+      if (colon && colon[1] != '\0') {
+        char* endp = nullptr;
+        long p = strtol(colon + 1, &endp, 10);
+        if (endp && *endp == '\0' && p > 0 && p <= 65535) {
+          *colon = '\0';
+          snap_port = (uint16_t)p;
+          have_snap_port = true;
+        }
+      }
+    }
+    const cJSON* port_j = cJSON_GetObjectItemCaseSensitive(body, "snapcast_port");
+    if (cJSON_IsNumber(port_j) && port_j->valueint > 0 && port_j->valueint <= 65535) {
+      snap_port = (uint16_t)port_j->valueint;
+      have_snap_port = true;
+    }
+
+    const cJSON* asw_j = cJSON_GetObjectItemCaseSensitive(body, "usb_auto_switch");
+    if (cJSON_IsBool(asw_j)) {
+      have_usb_asw = true;
+      usb_asw = cJSON_IsTrue(asw_j);
+    }
+
+    cJSON_Delete(body);
+  }
+
+  if (cfg) {
+    if (have_name) cfg->setDeviceName(dev_name);
+    if (have_host) cfg->setHostname(host_clear ? "" : host_norm);
+    if (have_snap) cfg->setSnapcastHost(snap_host);
+    if (have_snap_port) cfg->setSnapcastPort(snap_port);
+    if (have_usb_asw) {
+      cfg->setUsbAutoSwitchEnabled(usb_asw);
+#if HAL_HAS_USB_AUDIO
+      if (usb_asw) cfg->setAudioSource(AudioSource::Usb);
+#endif
+    }
+  }
+
   if (!s_wifi_mgr->commitValidated()) {
     return send_err_json(req, HTTPD_400_BAD_REQUEST, "no successful validate in this session");
   }
+
+  char eff_host[HOSTNAME_MAX] = {0};
+  if (cfg) cfg->getHostname(eff_host, sizeof(eff_host));
+  if (!eff_host[0]) strncpy(eff_host, kFallbackHost, sizeof(eff_host) - 1);
+  char redir_url[HOSTNAME_MAX + 24] = {0};
+  snprintf(redir_url, sizeof(redir_url), "http://%s.local/", eff_host);
+
+  const char* sta_ip = s_wifi_mgr->probeIp();
+  char ip_url[32] = {0};
+  if (sta_ip && sta_ip[0]) {
+    snprintf(ip_url, sizeof(ip_url), "http://%s/", sta_ip);
+  }
+
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", true);
   cJSON_AddBoolToObject(out, "reboot", true);
+  cJSON_AddStringToObject(out, "hostname", eff_host);
+  cJSON_AddStringToObject(out, "redirect_url", redir_url);
+  if (sta_ip && sta_ip[0]) {
+    cJSON_AddStringToObject(out, "ip", sta_ip);
+    cJSON_AddStringToObject(out, "ip_url", ip_url);
+  }
   esp_err_t e = send_json(req, out);
-  scheduleRestart(800);
+  scheduleRestart(1200);
   return e;
 }
 
@@ -1919,8 +2619,10 @@ static esp_err_t handle_post_reset(httpd_req_t* req) {
   bool handled = true;
 
   if (!strcmp(scope, "wifi"))              { cfg->resetWifi(); reboot = true; }
+#if CONFIG_BT_ENABLED
   else if (!strcmp(scope, "bluetooth"))    { a2dpWipeBonds();
                                              cfg->resetBluetoothPairings(); reboot = true; }
+#endif
   else if (!strcmp(scope, "snapcast"))     { cfg->resetSnapcast();
                                              if (&on_snapcast_config_changed) on_snapcast_config_changed(); }
   else if (!strcmp(scope, "dlna"))         { cfg->resetDlna(); }
@@ -1977,17 +2679,25 @@ void registerApiHandlers(void* server_handle, ConfigManager* cfg) {
   reg("/api/test-tone",          HTTP_POST,   handle_post_test_tone);
   reg("/api/volume",             HTTP_GET,    handle_get_volume);
   reg("/api/volume",             HTTP_POST,   handle_post_volume);
+  reg("/api/volume/protocol",    HTTP_POST,   handle_post_volume_protocol);
+  reg("/api/volume/settings",    HTTP_POST,   handle_post_volume_settings);
   reg("/api/channels",           HTTP_POST,   handle_post_channels);
   reg("/api/led",                HTTP_POST,   handle_post_led);
   reg("/api/mode",               HTTP_POST,   handle_post_mode);
   reg("/api/snapcast",           HTTP_POST,   handle_post_snapcast);  // Overrides legacy form handler; JSON-only.
   reg("/api/dlna",               HTTP_POST,   handle_post_dlna);
+  reg("/api/autoswitch",         HTTP_POST,   handle_post_autoswitch);
   reg("/api/voice-feedback",     HTTP_POST,   handle_post_voice_feedback);
+  reg("/api/audio-stats-log",    HTTP_POST,   handle_post_audio_stats_log);
+  reg("/api/uart-logs",          HTTP_POST,   handle_post_uart_logs);
+  reg("/api/knob-logs",          HTTP_POST,   handle_post_knob_logs);
   reg("/api/device-name",        HTTP_POST,   handle_post_device_name);
   reg("/api/identity",           HTTP_GET,    handle_get_identity);
   reg("/api/identity",           HTTP_POST,   handle_post_identity);
+#if CONFIG_BT_ENABLED
   reg("/api/bluetooth",          HTTP_GET,    handle_get_bluetooth);
   reg("/api/bluetooth",          HTTP_POST,   handle_post_bluetooth);
+#endif
   reg("/api/eq",                 HTTP_POST,   handle_post_eq);
   reg("/api/eq/headroom",        HTTP_POST,   handle_post_eq_headroom);
   reg("/api/eq/presets",         HTTP_GET,    handle_get_presets);
@@ -2001,6 +2711,7 @@ void registerApiHandlers(void* server_handle, ConfigManager* cfg) {
   reg("/api/wifi/validate",      HTTP_POST,   handle_post_wifi_validate);
   reg("/api/wifi/commit",        HTTP_POST,   handle_post_wifi_commit);
   reg("/api/wifi/power-save",    HTTP_POST,   handle_post_wifi_power_save);
+  reg("/api/wifi/auto-reconnect", HTTP_POST,  handle_post_wifi_auto_reconnect);
 }
 
 }  // namespace geelen_idf

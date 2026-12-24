@@ -30,12 +30,32 @@ class ConfigManager;
 bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* device_name);
 bool usbAudioMounted();
 bool usbAudioStreaming();
+bool usbAudioIsActive();
+bool usbAudioNextTrack();
+bool usbAudioPrevTrack();
+bool usbAudioPlayPause();
+bool usbAudioStop();
 uint32_t usbAudioHostRateHz();
+void usbAudioSetHostVolumePct(uint8_t pct, bool muted);
+void usbAudioStepHidVolume(int clicks);
+void usbAudioToggleHidMute();
+bool usbAudioIsHostMuted();
+void usbAudioSetKnobLogsEnabled(bool enabled);
 #else
 inline bool usbAudioBegin(geelen::AudioEngine*, ConfigManager*, const char*) { return false; }
 inline bool usbAudioMounted() { return false; }
 inline bool usbAudioStreaming() { return false; }
+inline bool usbAudioIsActive() { return false; }
+inline bool usbAudioNextTrack() { return false; }
+inline bool usbAudioPrevTrack() { return false; }
+inline bool usbAudioPlayPause() { return false; }
+inline bool usbAudioStop() { return false; }
 inline uint32_t usbAudioHostRateHz() { return 0; }
+inline void usbAudioSetHostVolumePct(uint8_t, bool) {}
+inline void usbAudioStepHidVolume(int) {}
+inline void usbAudioToggleHidMute() {}
+inline bool usbAudioIsHostMuted() { return false; }
+inline void usbAudioSetKnobLogsEnabled(bool) {}
 #endif
 
 }  // namespace geelen_idf

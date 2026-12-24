@@ -80,7 +80,7 @@ menu "USB Device UAC"
             config UAC_TINYUSB_TASK_PRIORITY
                 int "Tinyusb task priority"
                 default 5
-                range 1 15
+                range 1 20
 
             config UAC_TINYUSB_TASK_CORE
                 int "Tinyusb task core"

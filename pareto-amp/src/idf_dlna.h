@@ -94,6 +94,9 @@ bool start(httpd_handle_t server, ConfigManager* cfg);
 // the router.
 void stop();
 
+// Stop active MP3 playback in-place (used when preempted or auto-switch disabled).
+void stopPlayback();
+
 // Snapshot the current renderer state for display in the Web UI.
 Snapshot snapshot();
 

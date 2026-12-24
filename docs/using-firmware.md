@@ -1,33 +1,20 @@
 # Using the firmware
 
-You do not need to build anything. Each [GitHub Release](https://github.com/geelenaudio/paretoamp/releases)
-attaches one factory image per board: bootloader, partition table, app, and
-the web UI. Flash that file at offset `0x0` and the board is a Pareto Amp.
+Prebuilt merged factory binaries (`bootloader` + `partitions_s3_16mb.csv` + `ota_data` + `app` + `SPIFFS` Web UI & 8 voice prompts) are committed directly under [`firmware/`](../firmware/) in [oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8). Flash one file at offset `0x0` and the board boots straight into Pareto Amp.
 
-**Chrome, Edge, Opera, or Firefox 151+:** use the
-[browser installer](https://geelenaudio.github.io/flasher/)
-(USB, pick Amped or Louder, pick a release). Safari cannot talk to serial
-ports; use Download on that page or esptool below. A factory write **wipes
-NVS**.
+To build from source instead, see [Development](development.md) and [Amped-S3-N16R8 Wiring & Flashing](hardware/amped-s3-n16r8-wiring-flashing.md).
 
-To change the code instead, see [Development](development.md) and
-[Contributing](../CONTRIBUTING.md).
+## 1. Pick the binary for your board
 
-## 1. Pick the file for your board
+| Board | Variant | File (`firmware/`) | Size | SHA-256 | `--chip` |
+| --- | --- | --- | --- | --- | --- |
+| **Amped-ESP32-S3-N16R8** | **`v0.2.8.1` *(default)*: 48 kHz Adaptive UAC2 (`62/3 ms` USB fix), Snapclient Resampler, Synced Defaults, AirPlay 2/1, EN/PL UI** | [`S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) | `11,665,408` B | `9D5998934132B5B7B9BBBBBB1E56604B868588CF3B54B63E68369AF466936BA5` | `esp32s3` |
+| Amped-ESP32-S3-N16R8 | `v0.2.8` previous release (`35/5 ms` USB) | [`S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.bin) | `11,665,408` B | `29F39A5850BEC4E6E1FDD16D84C669282354C3823279D2F5DCF33A2893607E21` | `esp32s3` |
+| Amped-ESP32-S3-N16R8 | `v0.2.2` legacy 44.1 kHz 1:1 UAC2 *(pre-onboarding update)* | [`S3N16R8-USB-Audio-Autoswitch-44k1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-44k1.bin) | `11,665,408` B | `B76032111A7780545293675986C07F5DF57CB2D1E96E0A6E77526AAD7D1ADF2F` | `esp32s3` |
+| Amped-ESP32-S3-N16R8 | `v0.2.1.1` baseline (Snapcast, AP1, Spotify, DLNA, pre-USB) | [`S3N16R8-Autoswitch-DLNA-Airplay-spotify.bin`](../firmware/S3N16R8-Autoswitch-DLNA-Airplay-spotify.bin) | `11,665,408` B | `AD6DE9E2E290481BECA7366C99B18367317F5DC99F3DC5CBAEA4D9F03DBCC61C` | `esp32s3` |
+| Amped-ESP32-WROVER 4 MB | Maintained in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb) | `Wrover-4mb-Autoswitch-DLNA-Airplay-spotify.bin` | `4,194,304` B | `DB9B970D4DF11956E7C9ABE9903B21B5BCF754A99BB49DCFEFB6011E369F3709` | `esp32` |
 
-| Board | SoC | File | `--chip` |
-| ----- | --- | ---- | -------- |
-| Amped-ESP32 | ESP32-WROVER | `pareto-amp-amped-esp32-vX.Y.Z.bin` | `esp32` |
-| Louder-ESP32 / Plus | ESP32-WROVER + TAS58xx | `pareto-amp-louder-esp32-vX.Y.Z.bin` | `esp32` |
-| Amped-ESP32-S3 | ESP32-S3 | `pareto-amp-amped-esp32s3-vX.Y.Z.bin` | `esp32s3` |
-| Louder-ESP32-S3 | ESP32-S3 + TAS58xx | `pareto-amp-louder-esp32s3-vX.Y.Z.bin` | `esp32s3` |
-
-`X.Y.Z` is the release tag without the `v` (About on the device shows the
-same string). Amped and Louder images are **not** interchangeable: an Amped
-image never talks to the TAS, so EQ stays software if you flash it onto a
-Louder board.
-
-Pinouts: [hardware](hardware/README.md).
+Pinouts: [hardware/README.md](hardware/README.md) and [Amped-S3-N16R8 Wiring & Flashing](hardware/amped-s3-n16r8-wiring-flashing.md).
 
 ## 2. Install esptool
 
@@ -38,52 +25,32 @@ pip install esptool
 esptool version
 ```
 
-The command is `esptool` (not `esptool.py`). You also need a USB data cable
-and a serial port: typically `/dev/ttyUSB0` (WROVER), `/dev/ttyACM0` (S3),
-`/dev/cu.usbserial-*` (macOS), or `COMx` (Windows).
+Serial port examples: `COM5`/`COM6`/`COM8` on Windows CH343 UART, `/dev/ttyACM0` (S3 native USB), `/dev/ttyUSB0` (UART adapter), or `/dev/cu.usbserial-*` (macOS).
 
 ## 3. Flash at `0x0`
 
-A factory write **erases NVS**: Wi-Fi, EQ, presets, device name. That is
-what you want on a new board or after a messy upgrade. To update app +
-website and **keep** NVS, clone the matching tag and run `task fw:flash`
-instead ([Development](development.md)).
+A factory write **erases NVS**: Wi-Fi credentials, EQ presets, and identity are reset, and fresh S3 boards boot into **USB audio** mode (`current source=USB`). To update app + SPIFFS from source while preserving NVS, run `pio run -e amped-esp32s3-idf -t upload` + `-t uploadfs` ([Development](development.md)).
 
-Put the S3 into download mode if the port does not appear: hold **BOOT**,
-tap **RESET**, release **BOOT**. WROVER boards usually reset themselves
-over USB-serial.
+If flashing via the S3 native USB-C port while already running in USB audio mode, hold **BOOT**, tap **RESET**, release **BOOT** so the ROM download port appears (the CH343 UART bridge stays available without button holds).
 
 ```sh
-# ESP32 (Amped or Louder WROVER)
-esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 pareto-amp-amped-esp32-vX.Y.Z.bin
-
-# ESP32-S3 (Amped or Louder S3)
-esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 pareto-amp-amped-esp32s3-vX.Y.Z.bin
+esptool --chip esp32s3 --port COM8 --baud 460800 erase-flash
+esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin
 ```
-
-Replace the filename with the Louder image when that is your hardware.
-When it finishes, tap RESET (or power-cycle).
 
 ## 4. First boot
 
-1. After a few seconds you should hear **Wi-Fi not connected** and a mode
-   clip (Bluetooth / Snapcast / …), unless voice feedback is off.
+1. After a few seconds you hear **Wi-Fi not connected** and **USB mode**.
 2. Join the open hotspot **Geelen-Audio** (no password).
-3. The phone often pops a captive sheet. If it does not, open
-   [http://192.168.4.1/](http://192.168.4.1/).
-4. Pick your home Wi-Fi, enter the password, save. Wrong passwords stay on
-   the portal; a success reboots onto the LAN.
-
-Then open `http://geelen-audio.local/` (or the DHCP IP). The device
-advertises Bluetooth as **Pareto Amp**. Full walkthrough: [Operating
-guide](operating_guide.md).
+3. Windows opens `http://192.168.4.1/setup` via DHCP Option 114 or `/redirect`; on mobile, open the captive sheet or browse to [http://192.168.4.1/](http://192.168.4.1/).
+4. Enter Wi-Fi credentials, **Hostname**, **Friendly name** (or slave it to Hostname), optional **Snapserver**, leave **USB Auto-Switch** enabled, and tap **Validate & save**.
+5. After reboot (`~5 s`), Windows redirects to `http://<hostname>.local/` and non-Windows clients target the probed router IP `http://<ip>/`.
 
 ## After that
 
 | Want | Where |
 | ---- | ----- |
-| Volume, source, EQ, identity | Web UI on the LAN |
-| USB sound card (S3 only) | Mode → USB audio ([audio modes](audio_modes.md)) |
-| Spotify / multi-room | Snapcast on the LAN, not on-device Connect |
-| Serial log | 115200 8N1 on the same USB port |
-| Bug or idea | [Contributing](../CONTRIBUTING.md) |
+| Volume, source, EQ, Auto-Switch, identity | Web UI (`http://<hostname>.local/` or device IP) |
+| USB sound card (`48 kHz` UAC2) | Active by default after flash; [audio modes](audio_modes.md) |
+| AirPlay 1 / Spotify Connect / DLNA / Snapcast | In-place via Auto-Switch or standalone on **Mode** |
+| Serial log | `115200 8N1` on the CH343 UART bridge |

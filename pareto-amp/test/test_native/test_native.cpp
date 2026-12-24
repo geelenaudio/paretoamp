@@ -341,6 +341,10 @@ void test_mode_fsm_noop_for_same_source(void) {
                         (int)geelen_idf::decideTransition(kTestTone, kTestTone));
   TEST_ASSERT_EQUAL_INT((int)ModeTransitionResult::Noop,
                         (int)geelen_idf::decideTransition(kUsb, kUsb));
+  TEST_ASSERT_EQUAL_INT((int)ModeTransitionResult::Noop,
+                        (int)geelen_idf::decideTransition(kAirPlay, kAirPlay));
+  TEST_ASSERT_EQUAL_INT((int)ModeTransitionResult::Noop,
+                        (int)geelen_idf::decideTransition(kSpotify, kSpotify));
 }
 
 void test_mode_fsm_bluetooth_either_side_reboots(void) {
@@ -348,7 +352,7 @@ void test_mode_fsm_bluetooth_either_side_reboots(void) {
   using namespace geelen_idf::mode_source;
   /* Any transition that crosses Bluetooth must reboot until Bluedroid
    * de-init becomes safe at runtime. */
-  for (uint8_t other : {kSnapclient, kDlna, kTestTone, kUsb}) {
+  for (uint8_t other : {kSnapclient, kDlna, kTestTone, kUsb, kAirPlay, kSpotify}) {
     TEST_ASSERT_EQUAL_INT((int)ModeTransitionResult::RebootRequired,
                           (int)geelen_idf::decideTransition(kBluetooth, other));
     TEST_ASSERT_EQUAL_INT((int)ModeTransitionResult::RebootRequired,
@@ -390,6 +394,8 @@ void test_mode_fsm_name_for_source(void) {
   TEST_ASSERT_EQUAL_STRING("DLNA",       geelen_idf::nameForSource(kDlna));
   TEST_ASSERT_EQUAL_STRING("TestTone",   geelen_idf::nameForSource(kTestTone));
   TEST_ASSERT_EQUAL_STRING("USB",        geelen_idf::nameForSource(kUsb));
+  TEST_ASSERT_EQUAL_STRING("AirPlay",    geelen_idf::nameForSource(kAirPlay));
+  TEST_ASSERT_EQUAL_STRING("Spotify",    geelen_idf::nameForSource(kSpotify));
   TEST_ASSERT_EQUAL_STRING("?",          geelen_idf::nameForSource(99));
 }
 
