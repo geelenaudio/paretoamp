@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Geelen Audio contributors
 //
-// Native AirPlay 1 (RAOP) receiver bridge (raop -> AudioEngine).
+// AirPlay receiver bridge into AudioEngine.
 //
-// Active on ESP32-S3 builds (`HAL_HAS_AIRPLAY`). Classic ESP32 WROVER builds
-// collapse to a no-op stub so DRAM/flash remain untouched.
+// ESP32-S3 builds run AirPlay 2 (`components_s3/airplay2`, port 7000).
+// Regular ESP32 / WROVER builds run AirPlay 1 / RAOP (`components/raop`,
+// port 5000). Boards without `HAL_HAS_AIRPLAY` collapse to no-op stubs.
 
 #pragma once
 

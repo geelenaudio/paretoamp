@@ -75,7 +75,7 @@ enum class AudioSource : uint8_t {
   Dlna = 2,      // Phase 9: native DLNA renderer
   TestTone = 3,  // Built-in sine / test signal (reboot to enter/exit)
   Usb = 4,       // S3 UAC playback gadget (HAL_HAS_USB_AUDIO); WROVER migrates away
-  AirPlay = 5,   // S3 native AirPlay 1 (RAOP) receiver (HAL_HAS_AIRPLAY)
+  AirPlay = 5,   // AirPlay 2 on S3, AirPlay 1 / RAOP on ESP32 (HAL_HAS_AIRPLAY)
   Spotify = 6,   // Native Spotify Connect (cspot) receiver (HAL_HAS_SPOTIFY)
 };
 
@@ -200,9 +200,9 @@ struct Config {
 
   char dev_name[DEV_NAME_MAX];
   bool dlna_on;
-  bool auto_switch_enabled;  // unified Snapcast <-> AirPlay/DLNA/Spotify auto-switch (S3)
+  bool auto_switch_enabled;  // Snapcast <-> AirPlay/DLNA/Spotify auto-switch
   bool usb_auto_switch;      // USB soundcard as main source + Snap/AirPlay/DLNA/Spotify auto-switch (S3)
-  bool arb_mix_airplay;      // AudioArbitrator mixer allows AirPlay 2
+  bool arb_mix_airplay;      // AudioArbitrator mixer allows AirPlay
   bool arb_mix_dlna;         // AudioArbitrator mixer allows DLNA
   bool arb_mix_spotify;      // AudioArbitrator mixer allows Spotify Connect
   bool arb_mix_snap;         // AudioArbitrator mixer allows Snapclient (when USB default)

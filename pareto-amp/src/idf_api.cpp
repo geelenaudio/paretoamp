@@ -491,6 +491,15 @@ cJSON* buildStateJson(ConfigManager* cfg) {
 #endif
   cJSON_AddBoolToObject(root, "supports_usb", HAL_HAS_USB_AUDIO ? true : false);
   cJSON_AddBoolToObject(root, "supports_airplay", HAL_HAS_AIRPLAY ? true : false);
+  // S3 runs AirPlay 2 (port 7000, PTP, HAP). Regular ESP32 / WROVER runs
+  // AirPlay 1 / RAOP only (port 5000). 0 means this board has no AirPlay.
+#if CONFIG_IDF_TARGET_ESP32S3
+  cJSON_AddNumberToObject(root, "airplay_version", HAL_HAS_AIRPLAY ? 2 : 0);
+#elif CONFIG_IDF_TARGET_ESP32
+  cJSON_AddNumberToObject(root, "airplay_version", HAL_HAS_AIRPLAY ? 1 : 0);
+#else
+  cJSON_AddNumberToObject(root, "airplay_version", 0);
+#endif
   cJSON_AddBoolToObject(root, "supports_spotify", HAL_HAS_SPOTIFY ? true : false);
   cJSON_AddBoolToObject(root, "auto_switch", cfg->getAutoSwitchEnabled());
   cJSON_AddBoolToObject(root, "usb_auto_switch", cfg->getUsbAutoSwitchEnabled());
@@ -1201,7 +1210,7 @@ static esp_err_t handle_post_mode(httpd_req_t* req) {
   if (next == AudioSource::AirPlay && !HAL_HAS_AIRPLAY) {
     cJSON_Delete(body);
     return send_err_json(req, HTTPD_400_BAD_REQUEST,
-                         "airplay mode requires ESP32-S3");
+                         "airplay mode is not supported on this board");
   }
   if (next == AudioSource::Spotify && !HAL_HAS_SPOTIFY) {
     cJSON_Delete(body);
