@@ -113,7 +113,7 @@ Issues and pull requests are welcome. Please read
 ## Contents
 
 - [Using the firmware](docs/using-firmware.md) – [browser installer](https://geelenaudio.github.io/flasher/), download, flash, first boot
-- [Operating guide](docs/operating_guide.md) – Wi-Fi, Bluetooth, Snapcast, Web UI
+- [Operating guide](docs/operating_guide.md) – Wi-Fi, modes, Bluetooth, Snapcast, AirPlay, Spotify, encoder
 - [Contributing](CONTRIBUTING.md) – issues, PRs, Conventional Commits
 - [Hardware variants](docs/hardware/README.md) – six boards, pinouts, DAC
 - [EQ](docs/eq.md) – single-layer PEQ, software vs TAS5825M hardware

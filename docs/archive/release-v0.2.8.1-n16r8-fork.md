@@ -1,3 +1,7 @@
+> Historical N16R8 community-port notes. The factory binary named here is
+> no longer in this tree. Current images:
+> [GitHub Releases](https://github.com/geelenaudio/paretoamp/releases).
+
 # Release Notes — `v0.2.8.1` (ESP32-S3-N16R8)
 
 **Factory image:** `firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin` (`11,665,408` bytes, offset `0x0`)
@@ -47,8 +51,8 @@ Verified across `49+` minutes of continuous USB playback (`underruns=0`, `overfl
 - **Board-specific fields remain generic:** empty Snapserver host, default device identity/onboarding AP.
 
 ### Documentation
-- Added [2.4 GHz Wi-Fi Tuning Guide (OpenWrt CLI + LuCI)](wifi_24ghz_tuning.md) with measured before/after results (`multicast_to_unicast_all='0'`, `HE20`, `26 dBm`, `ping -l 1400`, `iw` counters).
-- Added [Instrukcja flashowania firmware `v0.2.8.1` (PL)](instrukcja-flashowania-pl.md) for remote updates from older branches with full NVS erase.
+- Added [2.4 GHz Wi-Fi Tuning Guide (OpenWrt CLI + LuCI)](../wifi_24ghz_tuning.md) with measured before/after results (`multicast_to_unicast_all='0'`, `HE20`, `26 dBm`, `ping -l 1400`, `iw` counters).
+- Added [Instrukcja flashowania (PL)](../instrukcja-flashowania-pl.md) for remote updates from older branches with full NVS erase.
 
 ## Upgrading
 

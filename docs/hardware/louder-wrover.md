@@ -94,19 +94,20 @@ this board** because amp PDN is GPIO 33, not GPIO 13.
 
 | Signal | GPIO | Notes |
 | ------ | ---- | ----- |
-| A      | 35   | Input-only; external 10k to 3.3V + 0.1µF to GND |
-| B      | 14   | External 10k to 3.3V + 0.1µF to GND |
-| SW     | 13   | Active-LOW; same RC as A/B |
+| A      | 35   | Input-only; firmware enables the internal pull-up |
+| B      | 14   | Firmware enables the internal pull-up |
+| SW     | 13   | Active-LOW; firmware enables the internal pull-up |
 
-Firmware: `GPIO_MODE_INPUT`, **no** internal pull-up/down. Hardware RC is the
-debounce. Common of A/B/SW to GND.
+External 10k + 0.1 µF RC is optional. Common of A/B/SW to GND.
 
-- One detent → ±1% ganged L/R volume (0–100), same path as the phone slider.
-- Switch **release under 1 s** → mute toggle.
-- Switch **hold ≥ 1 s** → disconnect A2DP if connected, then 180 s pairing
-  window. Does **not** wipe Bluetooth bonds (Reset → Bluetooth still does).
+- Default detent step is 3% (configurable). USB software volume uses
+  even 2% steps.
+- Short click mutes. Double click skips on Spotify.
+- Hold opens the 180 s Bluetooth pairing window. Does **not** wipe
+  Bluetooth bonds (Reset → Bluetooth still does).
 - Encoder is compile-gated (`HAL_HAS_ENCODER=1`). Do not copy these pins onto
   Amped-WROVER: GPIO 13 is TPA3128 amp-enable there.
+- Gestures and timers: [encoder_steering.md](../encoder_steering.md).
 
 ## Thermal / power notes
 

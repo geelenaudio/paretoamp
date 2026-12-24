@@ -8,10 +8,14 @@ Base URL: `http://<device-ip>/` or `http://192.168.4.1/` when connected to the G
 
 Returns current status.
 
-**Response (JSON):**
-- `volume` (0–100)
-- `source` (0 = Bluetooth, 1 = Network)
-- `preset` (preset id)
+Legacy status blob. Prefer `GET /api/state`. Source IDs:
+
+- `0` Bluetooth, `1` Snapcast, `2` DLNA, `3` test tone, `4` USB,
+  `5` AirPlay, `6` Spotify.
+
+Current mode selection is `POST /api/mode` with
+`{"mode":"bluetooth|snapclient|dlna|test_tone|usb|airplay|spotify"}`.
+S3 rejects Bluetooth. WROVER rejects USB.
 
 ### GET /api/volume?v=\<0-100\>
 
@@ -23,9 +27,8 @@ Get or set volume. If `v` is present, sets volume and returns new value.
 
 Set audio source.
 
-**Body (form or query):** `s=0` (Bluetooth) or `s=1` (Network)
-
-**Response:** `{ "source": 0|1 }`
+Legacy numeric setter. Prefer `POST /api/mode`. `s` uses the same IDs
+as `GET /api/status`. Unsupported sources return 400 on that board.
 
 ### GET /api/eq
 
@@ -103,7 +106,10 @@ Full live volume snapshot (`volume` + `arb_grace_ms`) is included on `GET /api/s
 
 ### POST /api/led
 
-WS2812 RGB status LED steering (`GPIO 48` on S3-N16R8). Takes over from boot animation (`led_user=true`).
+WS2812 RGB status LED steering. The data pin is board-specific
+(see [hal.md](hal.md)); N16R8 uses GPIO 48. Takes over from boot
+animation (`led_user=true`). 404 when the image has no WS2812
+(Amped 4 MB).
 
 **Body:** `{ "mode": "off"|"solid"|"protocol"|"rainbow", "pattern": "static"|"breathing", "color": "#rrggbb", "brightness": 0-100, "proto_colors": { "spotify": "#2BFF00", ... } }` (omitted fields keep the current value).
 

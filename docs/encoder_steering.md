@@ -1,16 +1,30 @@
-# EC11 Rotary Encoder & Volume Steering (`feat/encoder`)
+# EC11 rotary encoder and volume steering
 
-This document describes how the **EC11** quadrature rotary encoder (`pareto-amp/src/idf_encoder.cpp`), the **Volume Coordinator** (`pareto-amp/src/idf_volume.cpp`), the **Audio Arbitrator** (`pareto-amp/src/idf_audio_arbitrator.cpp`), and the Web UI **Audio** controls (`pareto-amp/web/pages/audio.js`) steer **Master**, **protocol soft volumes**, **mute**, **track skip**, and **UART Hold-override indication** on ESP32-S3-N16R8.
+This document describes how the **EC11** quadrature rotary encoder
+(`pareto-amp/src/idf_encoder.cpp`), the **Volume Coordinator**
+(`pareto-amp/src/idf_volume.cpp`), the **Audio Arbitrator**
+(`pareto-amp/src/idf_audio_arbitrator.cpp`), and the Web UI **Audio**
+controls (`pareto-amp/web/pages/audio.js`) steer Master, protocol soft
+volumes, mute, track skip, and UART hold-override indication.
+
+The encoder is compile-gated. Pin maps:
+
+| Board | A | B | SW |
+| ----- | - | - | -- |
+| Louder-WROVER | GPIO 35 | GPIO 14 | GPIO 13 |
+| Amped-WROVER 4 MB | GPIO 32 | GPIO 33 | GPIO 14 |
+| Amped-S3 N16R8 | GPIO 12 | GPIO 13 | GPIO 14 |
+
+Amped-WROVER 8 MB, Amped-S3 N8R8, and Louder-S3 have `HAL_HAS_ENCODER=0`.
+See [hal.md](hal.md) and [hardware/README.md](hardware/README.md).
 
 ---
 
 ## 1. Hardware & Task Architecture
 
-- **Verified Pinout (`pareto-amp/src/hal/boards/amped_s3.h`, `HAL_HAS_ENCODER 1`):**
-  - `HAL_PIN_ENC_A` = `GPIO_NUM_12` (`GPIO_PULLUP_ENABLE`)
-  - `HAL_PIN_ENC_B` = `GPIO_NUM_13` (`GPIO_PULLUP_ENABLE`)
-  - `HAL_PIN_ENC_SW` = `GPIO_NUM_14` (`GPIO_PULLUP_ENABLE`, active low)
-  - Power KY-040 / EC11 pull-up breakouts from **`3.3V`** (never `5V`).
+- Firmware enables **internal pull-ups** on A, B, and SW. Power KY-040 /
+  EC11 breakouts from **3.3 V** (never 5 V). Bare switches share GND.
+- N16R8 media buttons (GPIO 16/17/18) use the same pull-ups.
 - **Task & Sampling (`encoderBegin` in `idf_encoder.cpp`):**
   - Dedicated `"encoder"` FreeRTOS task pinned to **Core 0**, priority `4`, **`4096` B** stack allocated strictly in internal DRAM (`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`).
   - Woken every `2 ms` (`kPollUs = 2000`) by a periodic `esp_timer` (`"enc_poll"`) rather than `vTaskDelay`, avoiding `CONFIG_FREERTOS_HZ = 100` tick-0 WDT stalls.
@@ -35,6 +49,9 @@ Switching protocols or changing **Volume Mode** (`VolumeMode::Software` vs `Volu
 ---
 
 ## 3. Button Gestures & Timers
+
+On WROVER (`CONFIG_BT_ENABLED=1`), hold opens the A2DP pairing window.
+On S3, hold uses the Master / Active App override below.
 
 ```text
 Press & hold >= enc_hold_ms (default 401 ms, range 150–3000 ms)

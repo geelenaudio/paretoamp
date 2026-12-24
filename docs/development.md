@@ -137,8 +137,16 @@ if the dispatch does not run.
   SPIFFS clips.
 - `src/idf_led.{h,cpp}` — WS2812 boot/pairing/user animator (Core 0,
   prio 3, PSRAM stack) plus a 2 s white volume bar overlay.
-- `src/idf_encoder.{h,cpp}` — Louder-WROVER rotary encoder (volume,
-  mute, long-press pairing). No-op when `HAL_HAS_ENCODER=0`.
+- `src/idf_encoder.{h,cpp}` — rotary encoder on Louder-WROVER, Amped
+  4 MB, and Amped-S3 N16R8 (volume, mute, skip, hold). No-op when
+  `HAL_HAS_ENCODER=0`.
+- `src/idf_usb_audio.{h,cpp}` — S3 UAC playback gadget.
+- `src/idf_airplay.{h,cpp}` — AirPlay 2 on S3, RAOP / AirPlay 1 on WROVER.
+- `src/idf_spotify.{h,cpp}` — on-device Spotify Connect (`cspot`).
+- `src/idf_audio_arbitrator.{h,cpp}` — Auto-Switch between USB / Snapcast
+  and AirPlay / Spotify / DLNA.
+- `src/idf_volume.{h,cpp}` — Master vs protocol soft volume, mute, encoder
+  steps.
 - `src/idf_identity.{h,cpp}` — device name, hostname slug, MAC
   override helpers.
 - `src/idf_mdns.{h,cpp}` — STA `_http._tcp` responder after got-IP.
@@ -157,7 +165,9 @@ if the dispatch does not run.
   `/api/logs`.
 - `src/idf_cpu_sampler.{h,cpp}` — periodic CPU sampling for
   `/api/system/metrics`.
-- `partitions_idf.csv` — NVS, app, SPIFFS partition table (8 MB flash).
+- `partitions_idf.csv` — 8 MB flash layout (NVS, app, SPIFFS).
+- `partitions_4mb.csv` — 4 MB Amped layout (832 KB SPIFFS).
+- `partitions_s3_16mb.csv` — 16 MB N16R8 layout with OTA slots.
 
 ## Web SPA
 
@@ -179,7 +189,7 @@ To iterate on UI changes:
 Voice prompts live in `pareto-amp/data/audio/`. Names must match
 the `kClipManifest` table in `src/idf_voice_cache.cpp`:
 
-```46:52:pareto-amp/src/idf_voice_cache.cpp
+```46:54:pareto-amp/src/idf_voice_cache.cpp
     {VOICE_CLIP_WIFI_CONNECTED,      "/spiffs/audio/WifiConnected.mp3",      "WifiConnected.mp3"},
     {VOICE_CLIP_WIFI_DISCONNECTED,   "/spiffs/audio/WifiDisconnected.mp3",   "WifiDisconnected.mp3"},
     {VOICE_CLIP_BLUETOOTH_MODE,      "/spiffs/audio/BluetoothMode.mp3",      "BluetoothMode.mp3"},
@@ -187,7 +197,10 @@ the `kClipManifest` table in `src/idf_voice_cache.cpp`:
     {VOICE_CLIP_DLNA_MODE,           "/spiffs/audio/DLNAMode.mp3",           "DLNAMode.mp3"},
     {VOICE_CLIP_BLUETOOTH_CONNECTED, "/spiffs/audio/BluetoothConnected.mp3", "BluetoothConnected.mp3"},
     {VOICE_CLIP_PAIRING,             "/spiffs/audio/Pairing.mp3",            "Pairing.mp3"},
+    {VOICE_CLIP_USB_MODE,            "/spiffs/audio/UsbMode.mp3",            "UsbMode.mp3"},
 ```
+
+The 4 MB Amped env omits `data/audio/` so SPIFFS fits in 832 KB.
 
 To add a new prompt:
 
@@ -227,7 +240,8 @@ Runs Unity tests under `test/test_native/`. Current coverage:
 - `snapcast_protocol` — base header parsing.
 - `eq_coeffs` — biquad coefficient generation matches the reference.
 - Mode FSM — USB↔USB Noop; USB↔any other RebootRequired; `nameForSource("USB")`.
-- Event IDs — `EV_USB_*` appended; `EV_COUNT_` is 22.
+- Event IDs — `EV_USB_*`, `EV_ARB_GRACE_EXPIRED`, `EV_SPOTIFY_IDLE_TIMEOUT`,
+  and `EV_MDNS_ANNOUNCE` appended; `EV_COUNT_` is 25.
 
 The native env is also exercised in CI, so any change that breaks the
 host build will fail before flash.
@@ -250,10 +264,14 @@ host build will fail before flash.
 
 ## Hardware
 
-See [hardware.md](hardware.md) for the MCU / DAC / amp pinout. The
-firmware targets the Amped-ESP32 board (non-plus, non-S):
+See [hardware/README.md](hardware/README.md) for the six board pinouts.
+Amped-WROVER 8 MB remains the default env:
 
 - ESP32-WROVER-N8R8 (8 MB Flash, 8 MB PSRAM, BT 4.2 BR/EDR + BLE).
 - PCM5100A DAC on I2S0 (BCLK GPIO 26, WS GPIO 25, DOUT GPIO 22).
 - TPA3128D2 amp gated by GPIO 13 (driven HIGH only after I2S clock is
   stable to avoid pops).
+
+The 4 MB Amped, N16R8, and Louder boards use their own HAL headers and
+partition tables. Do not flash one env onto a different flash size or
+pin map.

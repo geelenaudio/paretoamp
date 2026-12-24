@@ -55,7 +55,7 @@ flowchart LR
   VOICE -- feedPCM --> RING
   TT -- feedPCM --> RING
   RING --> AUDIO
-  AUDIO --> I2S[(I2S0 -> UDA1334A / DAC)]
+  AUDIO --> I2S[(I2S0 -> DAC / TAS)]
 ```
 
 Source-of-truth references:
@@ -219,6 +219,6 @@ before it hands the URI to the streamer — see [audio_modes.md](audio_modes.md)
 - [voice_prompts.md](voice_prompts.md) — every clip in the cache, when
   each fires, FIFO ordering guarantees.
 - [eq.md](eq.md) — single-layer PEQ, software vs TAS5825M hardware backends.
-- [board_variants.md](board_variants.md) — four PlatformIO envs and HAL pins.
+- [board_variants.md](board_variants.md) — six PlatformIO envs and HAL pins.
 - [wifi_onboarding.md](wifi_onboarding.md) — validate-then-commit, AP
   fallback, reconnect ladder, captive HTML, `/wifi` SPA page.

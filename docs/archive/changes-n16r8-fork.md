@@ -1,3 +1,7 @@
+> Historical N16R8 community-port notes. Factory binaries named here are
+> no longer in this tree. Current images:
+> [GitHub Releases](https://github.com/geelenaudio/paretoamp/releases).
+
 # Changelog — ESP32-S3-N16R8 (`oskpozn/paretoamp-S3N16R8`)
 
 Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB Flash / 8 MB Octal PSRAM)** fork (`amped-esp32s3-idf`), including changes merged from `CHANGES-AUTOSWITCH-DLNA-AIRPLAY.md`, `CHANGES-SPOTIFY-S3-AND-SQUEEZELITE.md`, and `CHANGES-USB-AUDIO-AUTOSWITCH.md`.
@@ -6,7 +10,7 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 ## `v0.2.8.1` (`main` & `feat/encoder`) — USB Underrun Fix, Snapclient Resampler, Synced Defaults & OpenWrt 2.4 GHz Tuning Guide
 
-> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `9D5998934132B5B7B9BBBBBB1E56604B868588CF3B54B63E68369AF466936BA5`) — see also [release-v0.2.8.1.md](release-v0.2.8.1.md) and [instrukcja-flashowania-pl.md](instrukcja-flashowania-pl.md).
+> **Newest / Default factory image:** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin`](../firmware/S3N16R8-USB-Audio-Autoswitch-48k-v0.2.8.1.bin) (`11,665,408` bytes, SHA-256 `9D5998934132B5B7B9BBBBBB1E56604B868588CF3B54B63E68369AF466936BA5`) — see also [release-v0.2.8.1-n16r8-fork.md](release-v0.2.8.1-n16r8-fork.md) and [instrukcja-flashowania-pl.md](../instrukcja-flashowania-pl.md).
 
 - **USB Mode Resume Stutter & `EV_USB_STOPPED` Underflow Race Fix (`idf_usb_audio.cpp`, `idf_audio_arbitrator.cpp`):**
   - Fixed a cross-core `uint64_t` underflow in `pumpTask()` where reading `now` before `s_last_pcm_us` allowed Core 0 `uacOutputCb()` updates to wrap `(now - last)` to `~1.8e19 > kIdleStopUs`, triggering bogus mid-playback `EV_USB_STOPPED`, `drainSb()`, and resampler resets (`s_pos_q16`, `s_carry_frame`). Now reads `last` (`memory_order_acquire`) before `now`, guards `now > last && xStreamBufferBytesAvailable(s_pcm_sb) == 0`, and re-verifies `last2 == last` before posting `EV_USB_STOPPED` or draining.
@@ -64,7 +68,7 @@ Consolidated release and implementation history for the **ESP32-S3-N16R8 (16 MB 
 
 > **Previous `feat/encoder` factory image:** `S3N16R8-USB-Audio-Autoswitch-48k-v0.2.7.bin` (`11,665,408` bytes, SHA-256 `08C3ACC3D48152054995C04ACB2D5E4FCCE04C445ABF52DA9DAB6B56D44FB54B`)
 
-- **EC11 Encoder Steering, Timers & Track Skip ([encoder_steering.md](encoder_steering.md), `idf_encoder.cpp`, `idf_volume.cpp`, `idf_spotify.cpp`, `idf_usb_audio.cpp`, `web/pages/audio.js`):**
+- **EC11 Encoder Steering, Timers & Track Skip ([encoder_steering.md](../encoder_steering.md), `idf_encoder.cpp`, `idf_volume.cpp`, `idf_spotify.cpp`, `idf_usb_audio.cpp`, `web/pages/audio.js`):**
   - Decoupled **Master** ceiling and per-protocol soft volumes completely (no cross-copying when switching protocols or toggling `Software` / `Hardware` Volume Mode).
   - Added symmetric **Hold override** (`>= enc_hold_ms`, default `401 ms`, configurable `150–3000 ms` in Audio UI) flipping `Software <-> Hardware Master` while held and blinking the onboard Green TX LED (`encoder: Hold override [...]` every `250 ms`).
   - Added **Double-click track skip** (`< enc_double_click_ms`, default `400 ms`, configurable `100–2000 ms`) triggering `CSPOT_NEXT` on Spotify (`spotifyNextTrack()`) and HID Consumer `Scan Next Track` (`0x00B5`) on Windows USB Audio (`usbAudioNextTrack()`).

@@ -1,6 +1,11 @@
 # 2.4 GHz Wi-Fi Tuning for ESP32-S3 Audio (OpenWrt)
 
-Quick setup guide for keeping ESP32-S3 receivers (`audio-oskar`, `audio-s3-lazienka`) glitch-free on 2.4 GHz Snapcast streaming — **without** giving up 802.11ax (`AX`) range on phones.
+Optional AP notes from N16R8 Snapcast measurements. Hostnames and COM
+ports below are lab labels from that session. The firmware default
+Wi-Fi power-save is already `WIFI_PS_NONE`.
+
+Quick setup guide for keeping ESP32-S3 receivers glitch-free on 2.4 GHz
+Snapcast streaming while keeping 802.11ax (`AX`) range on phones.
 
 ## Recommended AP Settings (`radio0` / 2.4 GHz)
 
@@ -102,7 +107,10 @@ Enable **Audio stats log** on the Logs page (or `/api/logs/stream`):
 
 ## Optional Firmware Follow-Up (LwIP TCP Recovery)
 
-When testing on `COM8` only (not yet committed to `sdkconfig.amped-esp32s3-idf`), these settings kept `audio-oskar` at **`0` underruns / `0` overflows for 37 straight minutes** even with `15%` AP `rx drop misc`:
+When testing on `COM8` only (not yet committed to
+`sdkconfig.amped-esp32s3-n16r8-idf`), these settings kept `audio-oskar`
+at **`0` underruns / `0` overflows for 37 straight minutes** even with
+`15%` AP `rx drop misc`:
 
 ```ini
 CONFIG_LWIP_TCP_SACK_OUT=y

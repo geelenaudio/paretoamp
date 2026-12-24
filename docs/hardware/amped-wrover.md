@@ -1,8 +1,9 @@
 # Hardware — Amped-ESP32 (WROVER-N8R8)
 
 The historical / default target for this firmware. `pio run -e amped-esp32-idf`
-produces this build; the Amped-WROVER is the only board the refactor validated
-end-to-end on `/dev/ttyUSB0`.
+produces this build. Amped-WROVER 8 MB is the original on-device validated
+Geelen target (`/dev/ttyUSB0`). The 4 MB module is a separate env:
+[amped-wrover-4mb.md](amped-wrover-4mb.md).
 
 ## MCU
 

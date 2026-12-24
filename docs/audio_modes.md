@@ -2,7 +2,9 @@
 
 The device runs in exactly one **audio source** at a time. The choice is
 persisted in NVS (`audio_source` key) and surfaced via the API as a string
-(`bluetooth`, `snapclient`, `dlna`, `usb`, `test_tone`). Mode-specific tasks are
+(`bluetooth`, `snapclient`, `dlna`, `usb`, `airplay`, `spotify`,
+`test_tone`). Fresh-flash default is USB on S3 and Bluetooth on WROVER.
+Mode-specific tasks are
 spawned at boot from `app_main`; switching modes from the Web UI persists
 the new choice and **reboots** the device so the task graph is rebuilt
 cleanly (see "Why mode changes reboot" below).

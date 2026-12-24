@@ -56,29 +56,31 @@ tap **RESET**, release **BOOT**. WROVER boards usually reset themselves
 over USB-serial.
 
 ```sh
-# ESP32 (Amped or Louder WROVER)
+# ESP32 WROVER — pick the filename from the table above
 esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 pareto-amp-amped-esp32-vX.Y.Z.bin
 
-# ESP32-S3 (Amped or Louder S3)
+# ESP32-S3 — pick the filename from the table above
 esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 pareto-amp-amped-esp32s3-vX.Y.Z.bin
 ```
 
-Replace the filename with the Louder image when that is your hardware.
-When it finishes, tap RESET (or power-cycle).
+Use the 4 MB or N16R8 filename when that is your module. An 8 MB image
+on a 4 MB chip, or an N16R8 image on N8R8, is the wrong flash layout
+and pin map. When the write finishes, tap RESET (or power-cycle).
 
 ## 4. First boot
 
 1. After a few seconds you should hear **Wi-Fi not connected** and a mode
-   clip (Bluetooth / Snapcast / …), unless voice feedback is off.
+   clip, unless voice feedback is off or this is the 4 MB image without
+   voice MP3s.
 2. Join the open hotspot **Geelen-Audio** (no password).
 3. The phone often pops a captive sheet. If it does not, open
    [http://192.168.4.1/](http://192.168.4.1/).
 4. Pick your home Wi-Fi, enter the password, save. Wrong passwords stay on
    the portal; a success reboots onto the LAN.
 
-Then open `http://geelen-audio.local/` (or the DHCP IP). The device
-advertises Bluetooth as **Pareto Amp**. Full walkthrough: [Operating
-guide](operating_guide.md).
+Then open `http://geelen-audio.local/` (or the DHCP IP). WROVER boards
+advertise Bluetooth as **Pareto Amp**. S3 boards start in USB audio.
+Full walkthrough: [Operating guide](operating_guide.md).
 
 ## After that
 
@@ -86,6 +88,8 @@ guide](operating_guide.md).
 | ---- | ----- |
 | Volume, source, EQ, identity | Web UI on the LAN |
 | USB sound card (S3 only) | Mode → USB audio ([audio modes](audio_modes.md)) |
-| Spotify / multi-room | Snapcast on the LAN, not on-device Connect |
+| Spotify Connect | Mode → Spotify, or Auto-Switch |
+| AirPlay | Mode → AirPlay, or Auto-Switch |
+| Multi-room Snapcast | Snapserver on the LAN |
 | Serial log | 115200 8N1 on the same USB port |
 | Bug or idea | [Contributing](../CONTRIBUTING.md) |

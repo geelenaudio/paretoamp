@@ -65,9 +65,11 @@ are the product identity, not leftovers.
 From the repo root (directory with `Taskfile.yml`):
 
 ```sh
-task fw:amped        # Amped-WROVER
-task fw:louder       # Louder-WROVER + TAS58xx
-task fw:amped-s3
+task fw:amped          # Amped-WROVER 8 MB
+task fw:amped-4mb      # Amped-WROVER 4 MB
+task fw:louder         # Louder-WROVER + TAS58xx
+task fw:amped-s3       # Amped-S3 N8R8
+task fw:amped-s3-n16   # Amped-S3 N16R8
 task fw:louder-s3
 ```
 

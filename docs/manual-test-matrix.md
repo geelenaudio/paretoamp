@@ -1,14 +1,24 @@
 ## Manual test matrix (Pareto Amp)
 
-This checklist is for the **ESP-IDF** PlatformIO environment (`amped-esp32-idf`) and covers the Web UI + all supported audio sources.
+This checklist covers the Web UI and the audio sources available on the
+board under test. Flash the matching env from
+[hardware/README.md](hardware/README.md). The original Amped-WROVER
+smoke path is `amped-esp32-idf`; repeat the USB section on S3 and the
+encoder section on boards with `HAL_HAS_ENCODER=1`.
 
 ### Preconditions
 
 - Flash the device and open a serial monitor at **115200**.
 - Know the device IP (STA DHCP lease) or use AP fallback at `192.168.4.1`.
-- In the Web UI, source IDs are:
-  - **0** = Bluetooth
+- Source IDs:
+  - **0** = Bluetooth (WROVER)
   - **1** = Network (Snapclient)
+  - **2** = DLNA
+  - **3** = Test tone
+  - **4** = USB (S3)
+  - **5** = AirPlay
+  - **6** = Spotify Connect
+- Prefer `POST /api/mode` `{"mode":"…"}` over numeric `/api/source`.
 
 ### Smoke boot
 
@@ -21,7 +31,9 @@ This checklist is for the **ESP-IDF** PlatformIO environment (`amped-esp32-idf`)
 
 ### NVS migration
 
-- Flash onto a device whose NVS still has `audio_source = 2` (legacy Spotify Connect). It should boot without crashing, log `Migrating legacy audio source 2 -> Bluetooth`, and `/api/status` should report `source = 0`.
+- Unknown `audio_source` values migrate to the board fallback (USB on
+  S3, Bluetooth on WROVER). USB stored on WROVER migrates to Bluetooth.
+  Bluetooth stored on S3 migrates to USB.
 
 ### Web UI / REST API
 
@@ -29,9 +41,8 @@ This checklist is for the **ESP-IDF** PlatformIO environment (`amped-esp32-idf`)
 - **Set volume**: `GET /api/volume?v=0` then `v=50` then `v=100`; confirm `volume` updates in `/api/status`.
 - **Set WiFi**: `POST /api/wifi` with form fields `ssid`, `pass` triggers reboot and attempts STA.
 - **Set source**:
-  - `POST /api/source?s=0|1` updates `/api/status`.
-  - When switching **into or out of Bluetooth**, the device schedules a reboot (expected).
-  - Values outside `0..1` are clamped.
+  - `POST /api/mode` with a supported mode persists and reboots.
+  - Unsupported sources (USB on WROVER, Bluetooth on S3) return 400.
 
 ### Identity / mDNS
 
@@ -57,10 +68,13 @@ This checklist is for the **ESP-IDF** PlatformIO environment (`amped-esp32-idf`)
 - **Count**: `GET /api/state` `led.count` matches compile-time
   `HAL_WS2812_COUNT` (12 on stock Amped-WROVER; 35 if built with
   `-DHAL_WS2812_COUNT=35`). Not writable from the SPA.
+- **Amped 4 MB**: `HAL_HAS_WS2812=0`, so Overview hides the Status LED
+  card and `POST /api/led` returns 404.
+- **N16R8**: onboard LED is GPIO 48.
 
 ### Bluetooth (A2DP sink)
 
-- **Select source**: `POST /api/source?s=0` and wait for reboot.
+- **Select source**: `POST /api/mode` `{"mode":"bluetooth"}` and wait for reboot. WROVER only.
 - **Pairing window**: after A2DP start the device is inquiry-visible for
   180 s (`GET /api/bluetooth` `discoverable` + `window_ms_left`). Then it
   goes quiet (`CONNECTABLE` + `NON_DISCOVERABLE`). Overview **Pair new
@@ -105,14 +119,24 @@ WROVER builds must **not** show the USB card (`supports_usb: false`) and
 
 Louder: speaker rail still required; USB does not power the Class-D.
 
+### Encoder
+
+Boards with `HAL_HAS_ENCODER=1`: Louder-WROVER, Amped 4 MB, N16R8.
+
+- Rotate changes volume. Short click mutes.
+- Double click skips on Spotify (and USB on S3).
+- Hold opens Bluetooth pairing on WROVER, or Master / Active App
+  override on S3.
+
 ### Network (Snapclient)
 
 - **Configure Snapserver**: set host + port in the Web UI (default port 1704 — the Snapcast **stream** port).
-- **Select source**: `POST /api/source?s=1` (Network).
+- **Select source**: `POST /api/mode` `{"mode":"snapclient"}`.
 - **Playback**: start Snapcast stream; confirm stable audio (no stutter) for 2–5 minutes.
 - **Drop/reconnect**: stop server briefly, restart, confirm client reconnects and resumes.
 
 ### Regression / resource checks
 
 - **Heap**: after starting each source, confirm no low-heap warnings or crashes.
-- **Source switching**: switch through 0 → 1 → 0, waiting for reboots where expected, and verify each mode still functions.
+- **Source switching**: switch through the modes this board supports,
+  waiting for reboots, and verify each mode still functions.
