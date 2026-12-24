@@ -315,7 +315,7 @@ void ConfigManager::loadDefaults() {
   config_.init_vol_airplay = 20;
   config_.init_vol_spotify = 20;
   config_.init_vol_dlna = 50;
-  config_.arb_grace_ms = 120000;
+  config_.arb_grace_ms = 4000;
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 120;
   config_.spotify_idle_sec = 5;
@@ -1758,7 +1758,7 @@ void ConfigManager::resetAudio() {
   config_.init_vol_airplay = 20;
   config_.init_vol_spotify = 20;
   config_.init_vol_dlna = 50;
-  config_.arb_grace_ms = 120000;
+  config_.arb_grace_ms = 4000;
   config_.snap_idle_sec = 1;
   config_.airplay_idle_sec = 120;
   config_.spotify_idle_sec = 5;

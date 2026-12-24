@@ -105,7 +105,7 @@ class MockDevice:
                 "enc_step_master": 3,
                 "protocols": {
                     "snapclient": proto(idle=1),
-                    "airplay": proto(idle=0),
+                    "airplay": proto(idle=120),
                     "spotify": proto(zero=True, idle=1),
                     "dlna": proto(),
                     "usb": proto(step=2),

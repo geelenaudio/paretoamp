@@ -155,7 +155,7 @@ struct Config {
   int8_t init_vol_dlna;      // -1 = inherit master, 0..100 = fixed initial %
   uint32_t arb_grace_ms;     // 1000..1200000 ms mute-to-disconnect wait (default 4000)
   uint16_t snap_idle_sec;    // 0 = never, 1..600 = no-audio release s (default 1)
-  uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = stop-track disconnect s
+  uint16_t airplay_idle_sec; // 0 = never (sender decides), 30..3600 = stop-track disconnect s (default 120)
   uint16_t spotify_idle_sec; // 0 = never, 1..600 = stop-track disconnect s (default 1)
   uint16_t enc_double_click_ms; // 100..2000 ms multi-tap window (default 400)
   uint16_t enc_hold_ms;         // 150..3000 ms hold threshold for opposite target (default 200)
