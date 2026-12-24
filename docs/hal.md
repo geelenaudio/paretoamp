@@ -1,6 +1,6 @@
 # HAL — Hardware Abstraction Layer
 
-The firmware is compiled from a single tree that targets four boards
+The firmware is compiled from a single tree that targets six boards
 (see [`hardware/`](hardware/README.md)). The differences between those
 boards — pin numbers, DAC capabilities, whether the amp is controlled via a
 GPIO or via a TAS5825M state machine — are captured in the
@@ -32,9 +32,11 @@ GPIO or via a TAS5825M state machine — are captured in the
                     v
 +----------------------------------------------+
 |  src/hal/hal_board.h                         |
-|  #if BOARD_AMPED_WROVER  → amped_wrover.h    |
-|  #elif BOARD_AMPED_S3    → amped_s3.h        |
-|  #elif BOARD_LOUDER_...  → louder_*.h        |
+|  #if BOARD_AMPED_WROVER       → amped_wrover.h     |
+|  #elif BOARD_AMPED_WROVER_4MB → amped_wrover_4mb.h |
+|  #elif BOARD_AMPED_S3         → amped_s3.h         |
+|  #elif BOARD_AMPED_S3_N16R8   → amped_s3_n16r8.h   |
+|  #elif BOARD_LOUDER_...       → louder_*.h         |
 +----------------------------------------------+
 ```
 
@@ -78,8 +80,10 @@ RMT writes go nowhere.
 | Board            | `HAL_PIN_WS2812` | Default `HAL_WS2812_COUNT` | Default `HAL_WS2812_MAX_DUTY` |
 | ---------------- | ---------------- | -------------------------- | ----------------------------- |
 | Amped-WROVER     | GPIO 12          | 12                         | 10                            |
+| Amped-WROVER 4 MB | off             | —                          | —                             |
 | Louder-WROVER    | GPIO 12          | 8                          | 50                            |
-| Amped-S3         | GPIO 9           | 1                          | 50                            |
+| Amped-S3 N8R8    | GPIO 9           | 1                          | 50                            |
+| Amped-S3 N16R8   | GPIO 48          | 1                          | 50                            |
 | Louder-S3        | GPIO 21          | 1                          | 50                            |
 
 GPIO 12 is ESP32 MTDI (flash-voltage strapping). WS2812 idle is low, which
@@ -137,13 +141,15 @@ in the API.
 
 ## Rotary encoder
 
-Compile-gated per board. Only **Louder-WROVER** ships with pins:
+Compile-gated per board:
 
 | Board            | `HAL_HAS_ENCODER` | A     | B     | SW    |
 | ---------------- | ----------------- | ----- | ----- | ----- |
 | Louder-WROVER    | 1                 | GPIO 35 (input-only) | GPIO 14 | GPIO 13 |
-| Amped-WROVER     | 0                 | —     | —     | GPIO 13 is `HAL_PIN_AMP_EN` |
-| Amped-S3         | 0                 | —     | —     | until a pinout exists |
+| Amped-WROVER 8 MB | 0                | —     | —     | GPIO 13 is `HAL_PIN_AMP_EN` |
+| Amped-WROVER 4 MB | 1                | GPIO 32 | GPIO 33 | GPIO 14 |
+| Amped-S3 N8R8    | 0                 | —     | —     | until a pinout exists |
+| Amped-S3 N16R8   | 1                 | GPIO 12 | GPIO 13 | GPIO 14 |
 | Louder-S3        | 0                 | —     | —     | until a pinout exists |
 
 External 10k pull-ups to 3.3V and 0.1µF to GND on A, B, and SW. Firmware

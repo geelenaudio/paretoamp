@@ -1,12 +1,12 @@
 # Amped-ESP32 (WROVER 4 MB) — Wiring & Flashing Guide
 
-Target environment: `amped-esp32-idf` (`ESP32-D0WDQ6`, 4 MB Flash, 4 MB Quad PSRAM, custom partition table [`pareto-amp/partitions_4mb.csv`](../../pareto-amp/partitions_4mb.csv)) in companion fork [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).
+Target environment: `amped-esp32-4mb-idf` (4 MB Flash, custom partition table [`pareto-amp/partitions_4mb.csv`](../../pareto-amp/partitions_4mb.csv)).
 
-See [amped-wrover.md](amped-wrover.md) for the general hardware notes and [Hardware variants](README.md) for all boards.
+See [amped-wrover-4mb.md](amped-wrover-4mb.md) for the short hardware profile and [Hardware variants](README.md) for all boards. Do not use `amped-esp32-idf` on a 4 MB module: that env is the 8 MB Amped-WROVER image.
 
 ---
 
-## 1. Hardware Wiring (`src/hal/boards/amped_wrover.h`)
+## 1. Hardware Wiring (`src/hal/boards/amped_wrover_4mb.h`)
 
 ### I2S DAC (UDA1334A / PCM5100A)
 
@@ -45,17 +45,15 @@ See [amped-wrover.md](amped-wrover.md) for the general hardware notes and [Hardw
 
 ## 2. Option A — Quick Flash Using the Standalone 4 MB Binary (`0x0`)
 
-Pre-built merged 4 MB factory image (`bootloader` `0x1000`, `partitions_4mb.csv` `0x8000`, `factory` app `0x10000`, and `832 KB` Web UI SPIFFS `0x330000`) published in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb):
-
-- Binary: `firmware/Wrover-4mb-Autoswitch-DLNA-Airplay-spotify.bin` (`4,194,304` bytes)
-- SHA-256: `DB9B970D4DF11956E7C9ABE9903B21B5BCF754A99BB49DCFEFB6011E369F3709`
+Download `pareto-amp-amped-esp32-4mb-vX.Y.Z.bin` from
+[GitHub Releases](https://github.com/geelenaudio/paretoamp/releases).
+That image is bootloader + `partitions_4mb.csv` + app + 832 KB SPIFFS.
 
 > Writing at `0x0` overwrites NVS (`0x9000`) with `0xFF`, clearing saved Wi-Fi/config. Use **`--baud 115200`** on CP2102 USB-UART adapters to prevent packet dropouts.
 
 ```sh
 pip install esptool
-esptool --chip esp32 --port COM4 --baud 115200 erase-flash
-esptool --chip esp32 --port COM4 --baud 115200 write-flash 0x0 firmware/Wrover-4mb-Autoswitch-DLNA-Airplay-spotify.bin
+esptool --chip esp32 --port COM4 --baud 115200 write-flash 0x0 pareto-amp-amped-esp32-4mb-vX.Y.Z.bin
 ```
 
 *(If `esptool` stalls at `Connecting...`, hold **BOOT**, tap **RESET** once, and release **BOOT** after `Writing at...` starts.)*
@@ -64,20 +62,19 @@ esptool --chip esp32 --port COM4 --baud 115200 write-flash 0x0 firmware/Wrover-4
 
 ## 3. Option B — Build & Flash from Source (PlatformIO)
 
-Use the dedicated [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb) repository where voice-prompt `.mp3` clips are omitted from `pareto-amp/data/audio/` so SPIFFS fits inside `832 KB` (`0x330000`, `0xD0000`):
+The `amped-esp32-4mb-idf` env omits voice-prompt `.mp3` clips so SPIFFS fits inside `832 KB` (`0x330000`, `0xD0000`):
 
 ```sh
-git clone https://github.com/oskpozn/paretoamp-wrover-4mb.git
-cd paretoamp-wrover-4mb/pareto-amp
+cd pareto-amp
 
 # 1. Build & flash bootloader, partitions_4mb.csv, and firmware (always run upload before uploadfs)
-pio run -e amped-esp32-idf -t upload --upload-port COM4
+pio run -e amped-esp32-4mb-idf -t upload --upload-port COM4
 
 # 2. Build & flash the 832 KB Web UI SPIFFS image
-pio run -e amped-esp32-idf -t uploadfs --upload-port COM4
+pio run -e amped-esp32-4mb-idf -t uploadfs --upload-port COM4
 
 # 3. Monitor serial output (115200 baud)
-pio device monitor -e amped-esp32-idf --port COM4
+pio device monitor -e amped-esp32-4mb-idf --port COM4
 ```
 
 ---

@@ -639,6 +639,7 @@ const MESSAGES = {
   "abt.doc.title": ["Documentation", "Dokumentacja"],
   "abt.doc.dev": ["Developed by", "Autorstwo"],
   "abt.doc.repo": ["Repository", "Repozytorium"],
+  "abt.doc.community": ["Community ports", "Porty społeczności"],
   "abt.doc.upstream": ["Upstream", "Projekt bazowy"],
   "abt.doc.api": ["API reference", "Dokumentacja API"],
   "abt.doc.spec": ["OpenAPI spec", "Specyfikacja OpenAPI"],

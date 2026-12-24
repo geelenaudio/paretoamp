@@ -13,8 +13,9 @@ CONFIG_LOG_MAXIMUM_LEVEL=4
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 # CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160 is not set
 
-# C++ exceptions are disabled: no in-tree component depends on them.
-# CONFIG_COMPILER_CXX_EXCEPTIONS is not set
+# C++ exceptions are required by Spotify Connect (cspot) and AirPlay.
+CONFIG_COMPILER_CXX_EXCEPTIONS=y
+CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE=0
 
 # Flash (WROVER-N8R8 = 8MB; partition table needs this or gen_esp32part fails at 2MB default)
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
@@ -194,7 +195,7 @@ CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 
 # mDNS responder: one _http._tcp service, STA only, PSRAM task/heap so we
 # do not steal internal DRAM from A2DP + httpd. See docs/identity.md.
-CONFIG_MDNS_MAX_SERVICES=2
+CONFIG_MDNS_MAX_SERVICES=10
 # CONFIG_MDNS_PREDEF_NETIF_ETH is not set
 # CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
 CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y

@@ -23,14 +23,18 @@
 
 #if defined(BOARD_AMPED_WROVER)
 #  include "boards/amped_wrover.h"
+#elif defined(BOARD_AMPED_WROVER_4MB)
+#  include "boards/amped_wrover_4mb.h"
 #elif defined(BOARD_AMPED_S3)
 #  include "boards/amped_s3.h"
+#elif defined(BOARD_AMPED_S3_N16R8)
+#  include "boards/amped_s3_n16r8.h"
 #elif defined(BOARD_LOUDER_WROVER)
 #  include "boards/louder_wrover.h"
 #elif defined(BOARD_LOUDER_S3)
 #  include "boards/louder_s3.h"
 #else
-#  error "No BOARD_* symbol defined. Pick a PlatformIO env: amped-esp32-idf, amped-esp32s3-idf, louder-esp32-idf, or louder-esp32s3-idf."
+#  error "No BOARD_* symbol defined. Pick a PlatformIO env: amped-esp32-idf, amped-esp32-4mb-idf, amped-esp32s3-idf, amped-esp32s3-n16r8-idf, louder-esp32-idf, or louder-esp32s3-idf."
 #endif
 
 // Sanity check: every board header must define these. Keeps a typo in one of
@@ -55,6 +59,14 @@
 #endif
 #if !defined(HAL_HAS_ENCODER)
 #  define HAL_HAS_ENCODER 0
+#endif
+#if !defined(HAL_HAS_MEDIA_BTNS)
+#  define HAL_HAS_MEDIA_BTNS 0
+#endif
+#if HAL_HAS_MEDIA_BTNS
+#  if !defined(HAL_PIN_BTN_PREV) || !defined(HAL_PIN_BTN_PAUSE) || !defined(HAL_PIN_BTN_NEXT)
+#    error "HAL_HAS_MEDIA_BTNS=1 requires HAL_PIN_BTN_PREV, HAL_PIN_BTN_PAUSE, HAL_PIN_BTN_NEXT"
+#  endif
 #endif
 #if HAL_HAS_ENCODER
 #  if !defined(HAL_PIN_ENC_A) || !defined(HAL_PIN_ENC_B) || !defined(HAL_PIN_ENC_SW)

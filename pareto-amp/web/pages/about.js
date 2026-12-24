@@ -218,9 +218,7 @@ export default function About({ api, toast }) {
   const chip = sys.chip || {};
   const net = sys.net || {};
   const wifi = sys.wifi || {};
-  const fwImage = chip.model === "ESP32-S3" && fw.version
-    ? `S3N16R8-USB-Audio-Autoswitch-48k-${fw.version}.bin`
-    : (fw.project || "pareto_amp");
+  const fwImage = fw.project || "pareto_amp";
 
   return html`
     <h1 class="page__title">${t("abt.title")}</h1>
@@ -264,10 +262,10 @@ export default function About({ api, toast }) {
           <a href="https://geelen.audio/" target="_blank" rel="noopener">geelen.audio ↗</a>
         </${Row}>
         <${Row} k=${t("abt.doc.repo")}>
-          <a href="https://github.com/oskpozn/paretoamp-S3N16R8" target="_blank" rel="noopener">oskpozn/paretoamp-S3N16R8 ↗</a>
-        </${Row}>
-        <${Row} k=${t("abt.doc.upstream")}>
           <a href="https://github.com/geelenaudio/paretoamp" target="_blank" rel="noopener">geelenaudio/paretoamp ↗</a>
+        </${Row}>
+        <${Row} k=${t("abt.doc.community")}>
+          <a href="https://github.com/oskpozn/paretoamp-S3N16R8" target="_blank" rel="noopener">N16R8 / 4 MB ports ↗</a>
         </${Row}>
         <${Row} k=${t("abt.doc.api")}>
           <a href="/docs" target="_blank" rel="noopener">Swagger UI ↗</a>

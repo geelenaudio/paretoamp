@@ -1,12 +1,12 @@
 # Amped-ESP32-S3 (N16R8) — Wiring & Flashing Guide
 
-Target environment: `amped-esp32s3-idf` (`ESP32-S3-N16R8`, 16 MB Quad Flash, 8 MB Octal PSRAM, partition table [`pareto-amp/partitions_s3_16mb.csv`](../../pareto-amp/partitions_s3_16mb.csv)).
+Target environment: `amped-esp32s3-n16r8-idf` (`ESP32-S3-N16R8`, 16 MB Quad Flash, 8 MB Octal PSRAM, partition table [`pareto-amp/partitions_s3_16mb.csv`](../../pareto-amp/partitions_s3_16mb.csv)).
 
-See [amped-s3.md](amped-s3.md) for the short hardware profile and [Hardware variants](README.md) for all boards.
+See [amped-s3-n16r8.md](amped-s3-n16r8.md) for the short hardware profile and [Hardware variants](README.md) for all boards. Do not use `amped-esp32s3-idf` on this module: that env is the 8 MB N8R8 pin map.
 
 ---
 
-## 1. Hardware Wiring (`src/hal/boards/amped_s3.h`)
+## 1. Hardware Wiring (`src/hal/boards/amped_s3_n16r8.h`)
 
 ### I2S DAC (UDA1334A / PCM5100A)
 
@@ -56,17 +56,15 @@ Compatible with any SPST normally-open momentary button or mechanical keyboard s
 
 ## 2. Option A — Quick Flash Using the Merged Factory Binary (`0x0`)
 
-Ready-to-flash 16 MB factory binary (bootloader `0x0`, `partitions_s3_16mb.csv` `0x8000`, `ota_data_initial.bin` `0xf000`, firmware `0x20000`, and 3 MB Web UI + voice-prompts SPIFFS `0x820000`):
-
-- **Default (`v0.2.4`, 48 kHz UAC2):** [`firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin`](../../firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin) (`11,665,408` bytes, SHA-256 `BB1FD95560DEAFC36E10F199E67DE620E55EA06DF8A1DEC537B4B88232BF61BF`)
-- See [`firmware/README.md`](../../firmware/README.md) and [`firmware/SHA256SUMS.txt`](../../firmware/SHA256SUMS.txt) for hashes and alternate variants.
+Download `pareto-amp-amped-esp32s3-n16r8-vX.Y.Z.bin` from
+[GitHub Releases](https://github.com/geelenaudio/paretoamp/releases).
+That image is bootloader + `partitions_s3_16mb.csv` + app + SPIFFS.
 
 > Flashing at offset `0x0` overwrites NVS (`0x9000`) with `0xFF`, clearing saved Wi-Fi/config and booting into the fresh-flash **USB** default mode + **`Geelen-Audio`** onboarding AP. Replace `COM8` with your serial port (`/dev/ttyACM0` or `/dev/ttyUSB0` on Linux/macOS).
 
 ```sh
 pip install esptool
-esptool --chip esp32s3 --port COM8 --baud 460800 erase-flash
-esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R8-USB-Audio-Autoswitch-48k.bin
+esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 pareto-amp-amped-esp32s3-n16r8-vX.Y.Z.bin
 ```
 
 ---
@@ -74,20 +72,20 @@ esptool --chip esp32s3 --port COM8 --baud 460800 write-flash 0x0 firmware/S3N16R
 ## 3. Option B — Build & Flash from Source (PlatformIO)
 
 - Keep all 8 voice prompt `.mp3` clips in `pareto-amp/data/audio/`.
-- Keep `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (`-Os`) active in `sdkconfig.amped-esp32s3-idf` to avoid a Windows `xtensa-esp32s3-elf-gcc` ICE in `esp_lcd_panel_rgb.c` (if a parallel compile hits an ICE, retry without cleaning using `-j 1`).
+- Keep `CONFIG_COMPILER_OPTIMIZATION_SIZE=y` (`-Os`) active in `sdkconfig.amped-esp32s3-n16r8-idf` to avoid a Windows `xtensa-esp32s3-elf-gcc` ICE in `esp_lcd_panel_rgb.c` (if a parallel compile hits an ICE, retry without cleaning using `-j 1`).
 - Run `-t upload` and `-t uploadfs` as **two separate commands**.
 
 ```sh
 cd pareto-amp
 
 # 1. Build & flash bootloader, partitions_s3_16mb.csv, otadata, and firmware
-pio run -e amped-esp32s3-idf -t upload --upload-port COM8
+pio run -e amped-esp32s3-n16r8-idf -t upload --upload-port COM8
 
 # 2. Build & flash the 3 MB SPIFFS filesystem (Web UI + voice prompts)
-pio run -e amped-esp32s3-idf -t uploadfs --upload-port COM8
+pio run -e amped-esp32s3-n16r8-idf -t uploadfs --upload-port COM8
 
 # 3. Monitor serial output (115200 baud)
-pio device monitor -e amped-esp32s3-idf --port COM8
+pio device monitor -e amped-esp32s3-n16r8-idf --port COM8
 ```
 
 ---

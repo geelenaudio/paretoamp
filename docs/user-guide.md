@@ -20,7 +20,7 @@ On **Amped-ESP32-S3-N16R8**, **USB audio** is the fresh-flash default mode. Plug
 - **USB + Auto-Switch ON** *(pre-enabled during Wi-Fi onboarding)*: keeps USB active by default while Snapclient, AirPlay 2/1, Spotify Connect, and DLNA preempt/mute USB automatically and return via configurable `Encoder mute to disconnect` / per-protocol `Stop track to disconnect` timers.
 - **USB + Auto-Switch OFF:** standalone PC USB soundcard (network receivers stay idle).
 
-*(Note: Classic Bluetooth A2DP is disabled on S3 in this build; WROVER boards maintain Classic Bluetooth A2DP in [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).)*
+Classic Bluetooth A2DP is available on WROVER boards. S3 builds have no Classic BT radio path in this firmware.
 
 ## Direct Network Streaming (AirPlay 2/1, Spotify Connect, DLNA & Snapcast)
 

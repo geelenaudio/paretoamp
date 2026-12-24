@@ -27,9 +27,20 @@ from pathlib import Path
 
 ENV_SLUG = {
     "amped-esp32-idf": "amped-esp32",
+    "amped-esp32-4mb-idf": "amped-esp32-4mb",
     "louder-esp32-idf": "louder-esp32",
     "amped-esp32s3-idf": "amped-esp32s3",
+    "amped-esp32s3-n16r8-idf": "amped-esp32s3-n16r8",
     "louder-esp32s3-idf": "louder-esp32s3",
+}
+
+ENV_PARTITIONS = {
+    "amped-esp32-idf": "partitions_idf.csv",
+    "amped-esp32-4mb-idf": "partitions_4mb.csv",
+    "louder-esp32-idf": "partitions_idf.csv",
+    "amped-esp32s3-idf": "partitions_idf.csv",
+    "amped-esp32s3-n16r8-idf": "partitions_s3_16mb.csv",
+    "louder-esp32s3-idf": "partitions_idf.csv",
 }
 
 PIO_FILES = {
@@ -138,7 +149,10 @@ def main() -> int:
             raise SystemExit(f"flasher_args.json missing {key}")
         segments.append((int(offset_s, 0), resolve_bin(build, key, rel)))
 
-    csv_path = root / "partitions_idf.csv"
+    csv_name = ENV_PARTITIONS.get(env, "partitions_idf.csv")
+    csv_path = root / csv_name
+    if not csv_path.is_file():
+        raise SystemExit(f"partition table missing: {csv_path}")
     segments.append((parse_spiffs_offset(csv_path), spiffs))
     segments.sort(key=lambda s: s[0])
 
