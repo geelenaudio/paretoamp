@@ -12,8 +12,8 @@
 // that previously called `api.getState()` once on mount can switch to a
 // subscription with no additional polling — mutations on any device or tab
 // land in the local view within ~250 ms (the firmware-side debounce).
-// Phone volume is overlaid on those snapshots as soon as the engine has
-// it, so the SPA does not need a REST poll. The App shell keeps one
+// Phone AVRCP volume arrives as `volume.live` on those snapshots, so the
+// SPA does not need a REST poll. The App shell keeps one
 // subscription for the lifetime of the tab so volume stays fresh on every
 // route. Pages that need the one-shot semantics keep using `api.getState()`.
 
@@ -286,8 +286,8 @@ export const api = {
   //   - on `event: diff` (top-level keys merged into the last snapshot)
   //   - never on heartbeats (`event: ping` is silently consumed)
   //
-  // If the stream fails for any reason the helper falls back to a single
-  // `GET /api/state` so the SPA at least gets one snapshot and can render.
+  // If the stream fails, or stays open without a snapshot, the helper
+  // falls back to `GET /api/state` so the SPA can still render.
   subscribeState(cb) {
     return _stateBus.subscribe(cb);
   },
@@ -306,6 +306,10 @@ const _stateBus = (() => {
   // page reuses the same EventSource instead of FINing the firmware SSE.
   let closeTimer = null;
   const CLOSE_GRACE_MS = 2000;
+  // If the SSE socket stays open but never delivers a snapshot (for
+  // example a skipped oversized frame), fall back to GET /api/state.
+  let snapshotTimer = null;
+  const SNAPSHOT_WAIT_MS = 2000;
 
   function normalizeState(data) {
     if (!data || !data.volume) return data;
@@ -319,19 +323,37 @@ const _stateBus = (() => {
 
   function emit(data) {
     lastSnapshot = normalizeState(data);
+    cancelSnapshotTimer();
     for (const cb of subs) {
       try { cb(lastSnapshot); } catch { /* swallow component errors */ }
     }
   }
 
+  function cancelSnapshotTimer() {
+    if (snapshotTimer != null) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
+  }
+
+  function armSnapshotTimer() {
+    cancelSnapshotTimer();
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      if (!lastSnapshot) tryFallback();
+    }, SNAPSHOT_WAIT_MS);
+  }
+
   function open() {
     if (es) return;
+    fallbackTried = false;
     try {
       es = new EventSource("/api/state/stream");
     } catch (e) {
       tryFallback();
       return;
     }
+    armSnapshotTimer();
     es.addEventListener("snapshot", (ev) => {
       try { emit(JSON.parse(ev.data)); } catch { /* malformed; wait for next */ }
     });
@@ -358,6 +380,7 @@ const _stateBus = (() => {
 
   function close() {
     cancelCloseTimer();
+    cancelSnapshotTimer();
     if (es) {
       es.close();
       es = null;

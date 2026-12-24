@@ -118,21 +118,22 @@ bool parseAudioSource(const char* s, AudioSource* out) {
 
 ### DLNA
 
-```296:298:pareto-amp/src/idf_main.cpp
-  if (g_cfg.getDlnaEnabled() && src != geelen_idf::AudioSource::TestTone) {
+```539:543:pareto-amp/src/idf_main.cpp
+  if ((src == geelen_idf::AudioSource::Dlna ||
+       (!arb_mode && g_cfg.getDlnaEnabled()) || auto_dlna) &&
+      src != geelen_idf::AudioSource::TestTone) {
     geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
   }
 ```
 
 DLNA is two things:
 
-1. **The renderer (SSDP + SOAP)** — always on if `dlna_enabled` and we are
-   not in test-tone mode. So a casting app on your phone can wake the
-   device by sending `Play` even while the user-selected source is
-   Bluetooth or Snapcast (in those modes, when DLNA `Play` arrives, the
-   MP3 streamer takes over the engine ring; the A2DP / Snap producer
-   gates kick in via `voiceFeedbackActive` only during prompts, not
-   continuously).
+1. **The renderer (SSDP + SOAP)** — starts in dedicated DLNA mode even
+   when `dlna_on` is false. `dlna_on` is the "advertise while in other
+   modes" switch, except in test-tone mode. Snap/USB auto-switch can
+   also start the renderer when the mixer includes DLNA. A casting app
+   can then wake the device by sending `Play`. SOAP against a stopped
+   renderer returns a fault instead of blocking HTTP.
 2. **The dedicated DLNA-only mode** — pure renderer, no Snap or BT producer.
 
 The SOAP `Play` handler waits for the boot pair to drain (15 s hard cap)

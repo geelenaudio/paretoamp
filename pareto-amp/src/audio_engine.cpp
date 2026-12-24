@@ -732,10 +732,11 @@ bool AudioEngine::process() {
     // not healthy slack. Do not add a second software curve (docs/eq.md).
     last_stats_blocked_us_ = blocked_now;
     last_stats_ms_ = now;
+    size_t fill2 = ringFillSamples() / 2;
+    const unsigned blocked_pct =
+      elapsed_ms > 0 ? (unsigned)(blocked_delta / (10ULL * (uint64_t)elapsed_ms)) : 0;
+    dma_wait_pct_.store((uint8_t)(blocked_pct > 100 ? 100 : blocked_pct), std::memory_order_relaxed);
     if (stats_log_enabled_.load(std::memory_order_relaxed)) {
-      size_t fill2 = ringFillSamples() / 2;
-      const unsigned blocked_pct =
-        elapsed_ms > 0 ? (unsigned)(blocked_delta / (10ULL * (uint64_t)elapsed_ms)) : 0;
       logf("[Audio] buf=%u/%u underruns=%lu overflows=%lu i2s_err=%lu dma_wait=%u%%",
            (unsigned)fill2, (unsigned)RING_BUF_SAMPLES, (unsigned long)underruns_,
            (unsigned long)overflows_, (unsigned long)i2s_tx_errors_, blocked_pct);
@@ -788,6 +789,18 @@ void AudioEngine::readOutputMeters(float& peak_l_db, float& peak_r_db, float& rm
   peak_r_db = toDb(pr);
   rms_l_db = toDb(rl);
   rms_r_db = toDb(rr);
+}
+
+void AudioEngine::readEngineStats(uint32_t& underruns, uint32_t& overflows, uint32_t& i2s_tx_errors,
+                                  uint32_t& fill_frames, uint32_t& capacity_frames,
+                                  uint8_t& dma_wait_pct, bool& output_active) const {
+  underruns = underruns_;
+  overflows = overflows_;
+  i2s_tx_errors = i2s_tx_errors_;
+  fill_frames = (uint32_t)bufferedFrames();
+  capacity_frames = (uint32_t)RING_BUF_SAMPLES;
+  dma_wait_pct = dma_wait_pct_.load(std::memory_order_relaxed);
+  output_active = isOutputActive();
 }
 
 }  // namespace geelen

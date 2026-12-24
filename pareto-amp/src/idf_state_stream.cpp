@@ -64,8 +64,10 @@ constexpr int kBroadcastPeriodMs = 250;
 constexpr int kBroadcastPeriodStreamingMs = 500;
 
 // Snapshot framing buffer. Sized for the largest realistic state JSON
-// (full EQ curve + test-tone settings + identity). 4 KiB is comfortable.
-constexpr size_t kFrameCapBytes = 4096;
+// (full EQ curve + test-tone settings + identity). Louder-S3 hardware EQ
+// adds `bands_r` and slot counters, which pushed `/api/state` past 4 KiB
+// and made `format_frame()` skip the SSE snapshot. 8 KiB leaves headroom.
+constexpr size_t kFrameCapBytes = 8192;
 
 struct Subscriber {
   httpd_req_t* req;     // detached request
@@ -97,11 +99,12 @@ std::atomic<bool> s_force_publish{false};
 static uint32_t s_publish_seq = 0;
 static int s_last_pub_vol_l = -1;
 static int s_last_pub_vol_r = -1;
+static int s_last_pub_vol_live = -2;
 
 // Last ConfigManager version we serialized. Compared each tick against
 // cfg->stateVersion() to decide whether to rebuild the snapshot. Live
 // AVRCP volume can change without bumping that counter, so the
-// broadcaster also compares displayed L/R.
+// broadcaster also compares stored L/R and `volume.live`.
 std::atomic<uint32_t> s_last_published_v{0};
 
 // Previous full-state tree, used to compute `event: diff` frames.
@@ -203,10 +206,6 @@ size_t format_frame(char* frame, size_t cap, const char* event_name,
 void displayed_volume(uint8_t* l, uint8_t* r) {
   *l = s_cfg->getVolumeL();
   *r = s_cfg->getVolumeR();
-  const int live = a2dpLiveVolumePct();
-  if (live >= 0) {
-    *l = *r = static_cast<uint8_t>(live);
-  }
 }
 
 cJSON* build_top_level_diff(cJSON* prev, cJSON* cur) {
@@ -305,8 +304,8 @@ void publish_snapshot() {
   if (need_snapshot) {
     size_t n = format_frame(frame, kFrameCapBytes, "snapshot", version, snap_json);
     if (n == 0) {
-      ESP_LOGE(TAG, "snapshot too large for frame buffer (cap=%u); skip",
-               (unsigned)kFrameCapBytes);
+      ESP_LOGE(TAG, "snapshot too large for frame buffer (len=%u cap=%u); skip",
+               (unsigned)strlen(snap_json), (unsigned)kFrameCapBytes);
     } else if (diff_json) {
       send_frame_to_subs(frame, n, seq, /*snapshot_only_new=*/true);
     } else {
@@ -392,15 +391,20 @@ void broadcaster_task(void*) {
 
     bool vol_changed = false;
     uint8_t vol_l = 0, vol_r = 0;
+    int vol_live = -1;
     if (s_cfg) {
       displayed_volume(&vol_l, &vol_r);
-      vol_changed = (s_last_pub_vol_l != (int)vol_l || s_last_pub_vol_r != (int)vol_r);
+      vol_live = a2dpLiveVolumePct();
+      vol_changed = (s_last_pub_vol_l != (int)vol_l ||
+                     s_last_pub_vol_r != (int)vol_r ||
+                     s_last_pub_vol_live != vol_live);
     }
 
     if ((changed || forced || vol_changed) && s_sub_count > 0) {
       publish_snapshot();
       s_last_pub_vol_l = (int)vol_l;
       s_last_pub_vol_r = (int)vol_r;
+      s_last_pub_vol_live = vol_live;
     } else if (s_sub_count > 0) {
       // 10 s heartbeat — long enough to be invisible to the SPA's RTT but
       // short enough that load balancers / reverse proxies don't half-close

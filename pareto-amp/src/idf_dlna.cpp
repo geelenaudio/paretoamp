@@ -516,11 +516,17 @@ bool soap_action_from_header(httpd_req_t* req, char* out, size_t cap) {
 
 esp_err_t handle_soap_dispatch(httpd_req_t* req, const char* svc) {
   char action[64] = {0};
-  if (!soap_action_from_header(req, action, sizeof(action))) {
-    return send_soap_fault(req, 401, "Invalid Action");
-  }
+  const bool have_action = soap_action_from_header(req, action, sizeof(action));
   size_t blen = 0;
   char* body = read_body(req, &blen);
+  if (!s_running || !s_mutex) {
+    free(body);
+    return send_soap_fault(req, 501, "Renderer stopped");
+  }
+  if (!have_action) {
+    free(body);
+    return send_soap_fault(req, 401, "Invalid Action");
+  }
   if (!body) return ESP_FAIL;
 
   esp_err_t r;
@@ -1088,6 +1094,7 @@ void stop() {
 
 Snapshot snapshot() {
   Snapshot s{};
+  if (!s_mutex) return s;
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   s.state = s_state;
   strlcpy(s.uri,    s_current_uri, sizeof(s.uri));

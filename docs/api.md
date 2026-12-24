@@ -78,6 +78,13 @@ Persists the last successful validate and reboots. 400 if none.
 
 Form-encoded `ssid=&pass=`. Now probes first; only reboots on success.
 
+### GET /api/system/metrics
+
+Runtime heap, Wi-Fi, CPU, post-DSP peak/RMS (`audio.out`), and engine
+health (`audio.engine`: `underruns`, `overflows`, `i2s_err`, `fill_frames`,
+`capacity_frames`, `dma_wait_pct`, `output_active`). Use the meters and
+counters to prove audio is flowing when speakers are disconnected.
+
 ### GET /api/system/summary
 
 Small metrics blob for the overview card.
@@ -88,7 +95,7 @@ Small metrics blob for the overview card.
 
 ### GET / POST /api/volume, /api/volume/protocol & /api/volume/settings
 
-- `GET /api/volume`: legacy/current master volume & mute (`{ l, r, muted, volume }`).
+- `GET /api/volume`: legacy/current master volume & mute (`{ l, r, muted, volume }`). Stored L/R stay independent. When Bluetooth AVRCP has a live phone level, the response also includes `live` (`0–100`).
 - `POST /api/volume`: set master L/R (`0–100`) and/or `muted` (`boolean`).
 - `POST /api/volume/protocol`: set live soft volume (`v: 0..100`) and/or `muted` for a protocol (`protocol: "snapclient" | "airplay" | "spotify" | "dlna"`).
 - `POST /api/volume/settings`: updates NVS-backed audio/encoder behavior settings and returns the saved object:
@@ -173,6 +180,9 @@ Reset a scope of persistent config. Body: `{ "scope": "…" }`.
 | `bluetooth` | wipe Bluedroid bonded peers | yes |
 | `snapcast` | Snapcast host/port | no |
 | `dlna` | DLNA name/enabled | no |
+
+`POST /api/dlna` starts or stops the renderer live. Dedicated DLNA mode
+keeps the renderer running even when `enabled` is false.
 | `eq` | PEQ curve + preset slots | no |
 | `audio` | volume, channels, LED user colour | no |
 | `all` / `factory` | everything | yes |

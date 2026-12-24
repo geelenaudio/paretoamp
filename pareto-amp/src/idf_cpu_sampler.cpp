@@ -137,9 +137,10 @@ bool cpuSamplerStart() {
 #endif
 
   // Keep task stack in internal DRAM per FreeRTOS stack rule.
+  // MALLOC_CAP_INTERNAL alone can return 32-bit IRAM; stacks need 8-bit DRAM.
   BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
       sampler_task, "cpu-sample", 2560, nullptr, /*prio*/ 1, nullptr,
-      /*core*/ 0, MALLOC_CAP_INTERNAL);
+      /*core*/ 0, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (ok != pdPASS) {
     ESP_LOGW(TAG, "sampler task create failed");
     return false;

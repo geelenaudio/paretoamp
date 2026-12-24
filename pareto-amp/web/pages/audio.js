@@ -28,6 +28,7 @@ function readVolume(s) {
     return {
       l: v.l,
       r: v.r,
+      live: typeof v.live === "number" ? v.live : null,
       muted: !!v.muted,
       mode: v.mode === "hardware" ? "hardware" : "software",
       active_protocol: v.active_protocol || "snapclient",
@@ -654,6 +655,7 @@ export default function Audio({ api, toast }) {
 
   const [master, setMaster] = useState(80);
   const [balance, setBalance] = useState(0);
+  const [phoneVol, setPhoneVol] = useState(null);
 
   const commitT = useRef(null);
   const dragging = useRef(false);
@@ -702,6 +704,7 @@ export default function Audio({ api, toast }) {
       if (seeded.current && Date.now() < echoUntil.current) return;
       setL(vol.l); setR(vol.r);
       setMuted(vol.muted);
+      setPhoneVol(typeof vol.live === "number" ? vol.live : null);
       const [m, b] = lrToGanged(vol.l, vol.r);
       setMaster(m); setBalance(b);
       if (!seeded.current) {
@@ -855,6 +858,7 @@ export default function Audio({ api, toast }) {
             ${headline}%
             <span class="vol-big__sub">
               ${t("aud.outSub", { l, r, proto: activeProto, pv: activeProtoPct, eff: effectivePct })}
+              ${phoneVol != null ? html` · live ${phoneVol}%` : ""}
             </span>
           </div>
         </div>

@@ -84,6 +84,9 @@ extern "C" void on_knob_logs_changed() __attribute__((weak));
 // hook is absent so the UI still has a usable number.
 extern "C" float compute_eq_peak_db() __attribute__((weak));
 extern "C" void geelen_engine_read_output_meters(float* pl, float* pr, float* rl, float* rr);
+extern "C" void geelen_engine_read_stats(uint32_t* underruns, uint32_t* overflows, uint32_t* i2s_err,
+                                         uint32_t* fill_frames, uint32_t* capacity_frames,
+                                         uint8_t* dma_wait_pct, int* output_active);
 extern "C" void testToneNotifyParamsUpdated(void) __attribute__((weak));
 
 static esp_err_t send_json(httpd_req_t* req, cJSON* root) {
@@ -413,14 +416,14 @@ static void fill_eq_object(cJSON* eq, ConfigManager* cfg) {
 // `GET /api/state` response. The caller owns the returned cJSON object.
 
 static void fill_volume_object(cJSON* vol, ConfigManager* cfg, bool legacy_scalar) {
-  uint8_t l = cfg->getVolumeL();
-  uint8_t r = cfg->getVolumeR();
-  const int live = a2dpLiveVolumePct();
-  if (live >= 0) {
-    l = r = static_cast<uint8_t>(live);
-  }
+  const uint8_t l = cfg->getVolumeL();
+  const uint8_t r = cfg->getVolumeR();
   cJSON_AddNumberToObject(vol, "l", l);
   cJSON_AddNumberToObject(vol, "r", r);
+  const int live = a2dpLiveVolumePct();
+  if (live >= 0) {
+    cJSON_AddNumberToObject(vol, "live", live);
+  }
   cJSON_AddBoolToObject(vol, "muted", cfg->isMuted());
   const bool eff_hw = (cfg->getVolumeMode() == VolumeMode::Hardware) != volumeIsHoldAltActive();
   cJSON_AddStringToObject(vol, "mode", eff_hw ? "hardware" : "software");
@@ -675,6 +678,20 @@ static void appendSystemMetrics(cJSON* root, bool include_audio = true) {
   cJSON_AddNumberToObject(outm, "rms_l_db", (double)rl);
   cJSON_AddNumberToObject(outm, "rms_r_db", (double)rr);
   cJSON_AddItemToObject(audio, "out", outm);
+  uint32_t underruns = 0, overflows = 0, i2s_err = 0, fill_frames = 0, capacity_frames = 0;
+  uint8_t dma_wait_pct = 0;
+  int output_active = 0;
+  geelen_engine_read_stats(&underruns, &overflows, &i2s_err, &fill_frames, &capacity_frames,
+                           &dma_wait_pct, &output_active);
+  cJSON* eng = cJSON_CreateObject();
+  cJSON_AddNumberToObject(eng, "underruns", (double)underruns);
+  cJSON_AddNumberToObject(eng, "overflows", (double)overflows);
+  cJSON_AddNumberToObject(eng, "i2s_err", (double)i2s_err);
+  cJSON_AddNumberToObject(eng, "fill_frames", (double)fill_frames);
+  cJSON_AddNumberToObject(eng, "capacity_frames", (double)capacity_frames);
+  cJSON_AddNumberToObject(eng, "dma_wait_pct", (double)dma_wait_pct);
+  cJSON_AddBoolToObject(eng, "output_active", output_active != 0);
+  cJSON_AddItemToObject(audio, "engine", eng);
   cJSON_AddItemToObject(root, "audio", audio);
 }
 
@@ -1312,6 +1329,32 @@ static esp_err_t handle_post_dlna(httpd_req_t* req) {
   cJSON_Delete(body);
   cfg->save();
   if (name && *name) identityApplyLive();
+
+  const AudioSource src = cfg->getAudioSource();
+  bool should_run = false;
+  if (src != AudioSource::TestTone) {
+    if (src == AudioSource::Dlna) {
+      should_run = true;
+    } else {
+#if HAL_HAS_AIRPLAY || HAL_HAS_SPOTIFY
+      const bool usb_autoswitch =
+          HAL_HAS_USB_AUDIO && (src == AudioSource::Usb) && cfg->getUsbAutoSwitchEnabled();
+      const bool arb_mode = (src == AudioSource::Network) || usb_autoswitch;
+      const bool auto_dlna =
+          (((src == AudioSource::Network) && cfg->getAutoSwitchEnabled()) || usb_autoswitch) &&
+          cfg->getArbMixDlna();
+      should_run = (!arb_mode && enabled) || auto_dlna;
+#else
+      should_run = enabled;
+#endif
+    }
+  }
+  if (should_run) {
+    dlna::start(req->handle, cfg);
+  } else {
+    dlna::stopPlayback();
+    dlna::stop();
+  }
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddBoolToObject(rj, "enabled", enabled);

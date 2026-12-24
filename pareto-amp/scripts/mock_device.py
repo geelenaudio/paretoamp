@@ -24,6 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 STARTED = time.time()
 
+
+def load_setup_html() -> bytes:
+    cpp = (ROOT / "src" / "idf_http_server.cpp").read_text(encoding="utf-8")
+    marker = 'static const char SETUP_HTML[] = R"raw('
+    start = cpp.index(marker) + len(marker)
+    end = cpp.index(')raw";', start)
+    return cpp[start:end].encode("utf-8")
+
 DEFAULT_BANDS = [
     {"freq": 60, "gain_db": 3.0, "q": 1.00, "type": "bell", "slope_db_oct": 12},
     {"freq": 200, "gain_db": -1.5, "q": 1.20, "type": "bell", "slope_db_oct": 12},
@@ -204,7 +212,16 @@ class MockDevice:
                     "peak_r_db": peak - 0.6,
                     "rms_l_db": peak - 5.5,
                     "rms_r_db": peak - 5.8,
-                }
+                },
+                "engine": {
+                    "underruns": 0,
+                    "overflows": 0,
+                    "i2s_err": 0,
+                    "fill_frames": 22050 if streaming else 0,
+                    "capacity_frames": 88200,
+                    "dma_wait_pct": 72 if streaming else 0,
+                    "output_active": streaming,
+                },
             }
         return body
 
@@ -288,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:
-        print(f"[mock] {self.address_string()} {fmt % args}")
+        print(f"[mock] {self.address_string()} {fmt % args}", flush=True)
 
     def send_json(self, payload, status=200) -> None:
         raw = json.dumps(payload).encode("utf-8")
@@ -362,6 +379,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             st = DEVICE.snapshot()
             self.send_json({"source": 4, "volume": st["volume"]["l"], "snap_host": st["snapcast"]["host"], "snap_port": st["snapcast"]["port"]})
+            return
+        if path == "/setup":
+            self.send_bytes(load_setup_html(), "text/html; charset=utf-8")
             return
         if path in ("/openapi.yaml", "/docs", "/docs/", "/COPYING"):
             mapped = {
@@ -574,6 +594,9 @@ class Handler(BaseHTTPRequestHandler):
                 ssid = body.get("ssid") or ""
                 if not ssid:
                     self.send_json({"ok": False, "reason": "NO_AP_FOUND", "detail": "empty ssid"})
+                    return
+                if (body.get("pass") or "") == "wrong":
+                    self.send_json({"ok": False, "reason": "AUTH_FAIL", "detail": "mock password rejected"})
                     return
                 self.send_json({"ok": True, "reason": "OK", "ip": "10.0.80.41"})
                 return

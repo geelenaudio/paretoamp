@@ -44,7 +44,8 @@
 //     start/stop APIs.
 //
 // Config integration:
-//   - ConfigManager::getDlnaEnabled() controls whether we advertise.
+//   - Dedicated DLNA mode always starts the renderer. getDlnaEnabled()
+//     is the "advertise while in other modes" switch.
 //   - ConfigManager::getDeviceName() supplies the friendly name.
 //   - Volume / mute changes from RenderingControl update the shared
 //     ConfigManager (so the SPA sees the slider move) and call the weak

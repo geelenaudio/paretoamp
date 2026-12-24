@@ -267,7 +267,10 @@ httpd was the dominant cause of "the web UI is sluggish". The stream:
 - replays the last full snapshot to new subscribers,
 - caps concurrent subscribers at 6 (with 503 + Retry-After when full),
 - uses `buildStateJson()` from `idf_api.cpp` so the payload is
-  byte-for-byte identical to a `GET /api/state` response.
+  byte-for-byte identical to a `GET /api/state` response. The SSE
+  frame buffer is 8 KiB so Louder-S3 hardware-EQ snapshots still fit.
+  If a tab never receives a snapshot, `web/api.js` falls back to
+  `GET /api/state`.
 
 `web/api.js` exposes `subscribeState(cb)`; the affected pages
 (overview, mode, audio, dsp, test, wifi, logs) flipped from `getState()` polls

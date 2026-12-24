@@ -245,6 +245,14 @@ paths:
                     peak_r_db: -13.1
                     rms_l_db: -18.0
                     rms_r_db: -18.2
+                  engine:
+                    underruns: 0
+                    overflows: 0
+                    i2s_err: 0
+                    fill_frames: 22050
+                    capacity_frames: 88200
+                    dma_wait_pct: 72
+                    output_active: true
 
   /api/system/metrics:
     get:
@@ -279,6 +287,14 @@ paths:
                     peak_r_db: -13.1
                     rms_l_db: -18.0
                     rms_r_db: -18.2
+                  engine:
+                    underruns: 0
+                    overflows: 0
+                    i2s_err: 0
+                    fill_frames: 22050
+                    capacity_frames: 88200
+                    dma_wait_pct: 72
+                    output_active: true
 
   /api/system/identity:
     get:
@@ -354,7 +370,7 @@ paths:
         In Bluetooth mode the new level is also reported to the phone via
         AVRCP Target absolute volume (0–127). Phone volume keys map the
         other way onto ganged L/R; volume 0 is level 0, not the SPA mute
-        flag.
+        flag. GET keeps stored L/R and, when AVRCP is live, adds `live`.
       operationId: setVolume
       requestBody:
         required: true
@@ -530,9 +546,10 @@ paths:
       tags: [Sources]
       summary: DLNA renderer settings
       description: |
-        Enables or disables the DLNA renderer and optionally renames the
-        advertised friendly name. Requires firmware with Phase-9 DLNA
-        support for the `enabled: true` path to have any effect.
+        Enables or disables background DLNA advertisement and optionally
+        renames the advertised friendly name. Dedicated DLNA mode still
+        starts the renderer when `enabled` is false. The handler starts
+        or stops the renderer live to match the current source.
       operationId: setDlna
       requestBody:
         required: true
@@ -1169,6 +1186,11 @@ components:
           maximum: 100
           description: Convenience scalar — sets both channels.
         muted: { type: boolean }
+        live:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Phone AVRCP volume when Bluetooth is connected. Read-only.
         volume:
           type: integer
           description: Legacy scalar reflected from max(l, r). Read-only on responses.
@@ -1565,6 +1587,16 @@ components:
                 peak_r_db: { type: number }
                 rms_l_db: { type: number }
                 rms_r_db: { type: number }
+            engine:
+              type: object
+              properties:
+                underruns: { type: integer }
+                overflows: { type: integer }
+                i2s_err: { type: integer }
+                fill_frames: { type: integer }
+                capacity_frames: { type: integer }
+                dma_wait_pct: { type: integer, minimum: 0, maximum: 100 }
+                output_active: { type: boolean }
         firmware:
           type: object
           description: Build-time identity of the running image.
@@ -1618,6 +1650,16 @@ components:
                 peak_r_db: { type: number }
                 rms_l_db: { type: number }
                 rms_r_db: { type: number }
+            engine:
+              type: object
+              properties:
+                underruns: { type: integer }
+                overflows: { type: integer }
+                i2s_err: { type: integer }
+                fill_frames: { type: integer }
+                capacity_frames: { type: integer }
+                dma_wait_pct: { type: integer, minimum: 0, maximum: 100 }
+                output_active: { type: boolean }
 
     SystemIdentity:
       type: object

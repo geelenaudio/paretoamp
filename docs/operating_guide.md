@@ -69,7 +69,7 @@ keeps the USB sound card as the idle source. Timers live on the
 **Audio** page. Encoder details:
 [encoder_steering.md](encoder_steering.md).
 
-The Web UI language menu offers English, Polish, Japanese, German, French, Spanish, Italian, Dutch, and Chinese.
+The Web UI and the captive setup portal offer English, Polish, Japanese, German, French, Spanish, Italian, Dutch, and Chinese. On first visit they follow the browser language; a later choice in the language menu is remembered.
 
 ## Encoder
 
@@ -129,9 +129,11 @@ from `/api/state` and labels the board accordingly.
 
 ## DLNA / UPnP
 
-DLNA stays available when `dlna_enabled` is on, except in test-tone
-mode. Choose the device in a controller app and press Play. A Play that
-arrives during the boot clip waits for the prompt to finish.
+Dedicated DLNA mode starts the renderer even when background
+advertisement (`dlna_on`) is off. The Mode page toggle keeps DLNA
+visible while another source is selected. Test-tone mode leaves the
+renderer stopped. Choose the device in a controller app and press Play.
+A Play that arrives during the boot clip waits for the prompt to finish.
 
 ## Troubleshooting
 

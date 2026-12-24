@@ -124,7 +124,9 @@ void applyEngineAndDac(uint8_t master_l, uint8_t master_r, bool master_muted, Vo
   if (geelen_hal::dacHasHwVolume()) {
     geelen_hal::dacSetVolume(master_muted ? 0 : master_pct);
     s_engine->setVolumeLR(100, 100);
-    s_engine->setMuted(false);
+    // Keep DAC mute, and also mute the engine so post-DSP meters follow
+    // audible output. Protocol mute still lands in setSoftVolume().
+    s_engine->setMuted(master_muted);
     s_engine->setSoftVolume(proto_pct, proto_muted);
     return;
   }

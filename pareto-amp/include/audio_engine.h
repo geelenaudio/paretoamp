@@ -103,6 +103,10 @@ class AudioEngine {
 
   /** Post-DSP peak / RMS (dBFS-ish), for `/api/system/metrics` and the test page. */
   void readOutputMeters(float& peak_l_db, float& peak_r_db, float& rms_l_db, float& rms_r_db) const;
+  /** Ring / I2S health counters for speakerless tests (`/api/system/metrics`). */
+  void readEngineStats(uint32_t& underruns, uint32_t& overflows, uint32_t& i2s_tx_errors,
+                       uint32_t& fill_frames, uint32_t& capacity_frames, uint8_t& dma_wait_pct,
+                       bool& output_active) const;
 
  private:
   void updateOutputMeters(const int16_t* buf, size_t num_frames);
@@ -179,6 +183,8 @@ class AudioEngine {
   /** Snapshot of `i2s_blocked_us_total_` at the last per-second stats line. */
   uint64_t last_stats_blocked_us_;
   unsigned long last_stats_ms_;
+  /** Last 1 s `dma_wait` percent, updated even when UART stats logging is off. */
+  std::atomic<uint8_t> dma_wait_pct_{0};
   uint64_t last_contention_log_us_;
   uint64_t last_i2s_backpressure_log_us_;
   /** Smoothed inter-chunk true-peak limiter (avoids zipper/crackle from per-chunk uniform scale steps). */

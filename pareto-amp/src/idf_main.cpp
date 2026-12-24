@@ -134,6 +134,22 @@ extern "C" void geelen_engine_read_output_meters(float* pl, float* pr, float* rl
   if (rr) *rr = d;
 }
 
+extern "C" void geelen_engine_read_stats(uint32_t* underruns, uint32_t* overflows, uint32_t* i2s_err,
+                                         uint32_t* fill_frames, uint32_t* capacity_frames,
+                                         uint8_t* dma_wait_pct, int* output_active) {
+  uint32_t u = 0, o = 0, e = 0, fill = 0, cap = 0;
+  uint8_t dma = 0;
+  bool active = false;
+  g_engine.readEngineStats(u, o, e, fill, cap, dma, active);
+  if (underruns) *underruns = u;
+  if (overflows) *overflows = o;
+  if (i2s_err) *i2s_err = e;
+  if (fill_frames) *fill_frames = fill;
+  if (capacity_frames) *capacity_frames = cap;
+  if (dma_wait_pct) *dma_wait_pct = dma;
+  if (output_active) *output_active = active ? 1 : 0;
+}
+
 // Push EQ from NVS into the engine / TAS, then apply headroom.
 // Louder: hardware PEQ (independent L/R banks when split). If I2C fails,
 // software fallback stays ganged on the left curve — do not run two
@@ -501,9 +517,9 @@ extern "C" void app_main(void) {
   const geelen_idf::AudioSource src = g_cfg.getAudioSource();
   ESP_LOGI("geelen", "Selected source: %u", (unsigned)src);
 
-  // Native DLNA renderer. SSDP advertising is always on when the user
-  // enables DLNA in the config, regardless of the active source: this
-  // way casting apps can "wake" the device by issuing Play.
+  // Native DLNA renderer. Dedicated DLNA mode always starts the renderer.
+  // `dlna_on` is the "advertise while in other modes" switch. Snap/USB
+  // auto-switch can also start it when the mixer includes DLNA.
   // TODO(phase9b): gate SSDP on WiFi IP acquisition event rather than
   // waiting here — on cold boot without saved credentials this runs
   // before netif has an IP and send_alive_burst() then spews a useless
@@ -520,7 +536,8 @@ extern "C" void app_main(void) {
   const bool arb_mode = false;
   const bool auto_dlna = false;
 #endif
-  if (((!arb_mode && g_cfg.getDlnaEnabled()) || auto_dlna) &&
+  if ((src == geelen_idf::AudioSource::Dlna ||
+       (!arb_mode && g_cfg.getDlnaEnabled()) || auto_dlna) &&
       src != geelen_idf::AudioSource::TestTone) {
     geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
   }
