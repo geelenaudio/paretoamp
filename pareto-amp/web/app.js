@@ -5,10 +5,10 @@
 import { html, render, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { startRouter, onRouteChange, currentRoute, navigate } from "/router.js";
 import { api } from "/api.js";
-import { t, useLang, setLang } from "/i18n.js";
+import { t, useLang, setLang, LANGS } from "/i18n.js";
 import {
   IcoHome, IcoMode, IcoKnob, IcoNote, IcoFlask, IcoWifi,
-  IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon, IcoFlagPl, IcoFlagEn,
+  IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon,
 } from "/icons.js";
 
 // Static registry: (hash path) -> (labelKey, icon, loader). Loader is a callable
@@ -80,18 +80,16 @@ function ThemeToggle() {
   </button>`;
 }
 
-function LangToggle({ lang }) {
-  const next = lang === "pl" ? "en" : "pl";
+function LangSelect({ lang }) {
   const title = t("shell.langTitle");
-  return html`<button
-    type="button"
-    class="icon-btn lang-btn"
+  return html`<select
+    class="lang-select"
     title=${title}
     aria-label=${title}
-    onClick=${() => setLang(next)}>
-    ${lang === "pl" ? html`<${IcoFlagPl} />` : html`<${IcoFlagEn} />`}
-    <span>${lang === "pl" ? "PL" : "EN"}</span>
-  </button>`;
+    value=${lang}
+    onChange=${(e) => setLang(e.target.value)}>
+    ${LANGS.map((item) => html`<option key=${item.id} value=${item.id}>${item.native}</option>`)}
+  </select>`;
 }
 
 // Render nav items as real <a href> anchors so the native affordances
@@ -191,7 +189,7 @@ function App() {
         <div class="shell__header-title">${t("shell.title")}</div>
         <div class="shell__header-actions">
           <div class="shell__header-meta" id="hdr-meta"></div>
-          <${LangToggle} lang=${lang} />
+          <${LangSelect} lang=${lang} />
           <${ThemeToggle} />
         </div>
       </header>

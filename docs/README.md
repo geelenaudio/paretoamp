@@ -60,7 +60,7 @@ with the page that matches what you are doing.
 ## Development
 
 - [Development](development.md) — PlatformIO envs, flash, factory images,
-  SemVer, native tests, SPIFFS, OpenAPI.
+  SemVer, native tests, SPIFFS, OpenAPI, standalone UI preview.
 
 Fork-era N16R8 release notes live in [`archive/`](archive/) and are not
 part of the current release path. Current images come from

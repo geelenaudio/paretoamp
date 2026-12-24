@@ -179,7 +179,10 @@ as a pre-build step in `platformio.ini`) bundles + gzips the SPA into
 To iterate on UI changes:
 
 1. Edit files under `web/`.
-2. Run `task fw:web PIO_ENV=<env>` (or `pio run -e <env> -t uploadfs`)
+2. For a standalone preview with sample device data, run
+   `python3 pareto-amp/scripts/mock_device.py` and open
+   `http://127.0.0.1:8080`.
+3. Run `task fw:web PIO_ENV=<env>` (or `pio run -e <env> -t uploadfs`)
    to flash just the SPIFFS partition. The firmware does not need
    re-flashing for SPA changes. Use the same env you last flashed
    (`louder-esp32-idf` on Louder, not the Amped default).

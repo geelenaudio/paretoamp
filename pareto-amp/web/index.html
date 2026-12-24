@@ -18,7 +18,8 @@
         var theme = (saved === "light" || saved === "dark") ? saved : "dark";
         document.documentElement.dataset.theme = theme;
         var savedLang = localStorage.getItem("ga-lang");
-        document.documentElement.lang = (savedLang === "pl" || savedLang === "en") ? savedLang : "en";
+        var langs = { en:1, pl:1, ja:1, de:1, fr:1, es:1, it:1, nl:1, zh:1 };
+        document.documentElement.lang = langs[savedLang] ? savedLang : "en";
       } catch (e) {
         document.documentElement.dataset.theme = "dark";
       }

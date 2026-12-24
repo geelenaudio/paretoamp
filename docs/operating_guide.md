@@ -67,7 +67,7 @@ Auto-Switch** keeps the USB sound card as the idle source. Timers live
 on the **Audio** page. Encoder details:
 [encoder_steering.md](encoder_steering.md).
 
-The Web UI can switch between English and Polish.
+The Web UI language menu offers English, Polish, Japanese, German, French, Spanish, Italian, Dutch, and Chinese.
 
 ## Encoder
 
