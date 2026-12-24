@@ -31,6 +31,10 @@ These stay compile-time, keyed off the board header or `IDF_TARGET`:
 | Classic BT A2DP | yes | yes | no | no | yes | no |
 | USB UAC | no | no | yes | yes | no | yes |
 | AirPlay | RAOP / AP1 | RAOP / AP1 | AirPlay 2 | AirPlay 2 | RAOP / AP1 | AirPlay 2 |
+
+Regular ESP32 / WROVER images stay on AirPlay 1 / RAOP. AirPlay 2 needs
+ESP32-S3 because HAP, PTP, FairPlay, and the buffered receiver exceed the
+ESP32 CPU and RAM budget.
 | Spotify Connect | yes | yes | yes | yes | yes | yes |
 | Encoder | no | yes (32/33/14) | no | yes (12/13/14) | yes (35/14/13) | no |
 | Media buttons | no | no | no | yes (16/17/18) | no | no |

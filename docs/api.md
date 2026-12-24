@@ -15,7 +15,9 @@ Legacy status blob. Prefer `GET /api/state`. Source IDs:
 
 Current mode selection is `POST /api/mode` with
 `{"mode":"bluetooth|snapclient|dlna|test_tone|usb|airplay|spotify"}`.
-S3 rejects Bluetooth. WROVER rejects USB.
+S3 rejects Bluetooth. WROVER rejects USB. `GET /api/state` includes
+`supports_airplay` and `airplay_version` (`2` on ESP32-S3, `1` on
+regular ESP32 / WROVER, `0` when the board has no AirPlay).
 
 ### GET /api/volume?v=\<0-100\>
 
@@ -94,8 +96,8 @@ Small metrics blob for the overview card.
   - `initial`: `{ snapclient, airplay, spotify, dlna }` (`-1` = inherit master, `0..100` = fixed initial `%`)
   - `arb_grace_ms`: `1000..1200000` ms (**Encoder mute to disconnect**, default `4000`)
   - `snap_idle_s`: `0` (`off`) or `1..600` s (default `1`)
-  - `airplay_idle_s`: `0` (`off`) or `30..3600` s (default `0`)
-  - `spotify_idle_s`: `0` (`off`) or `1..600` s (default `1`)
+  - `airplay_idle_s`: `0` (`off`) or `30..3600` s (default `120`)
+  - `spotify_idle_s`: `0` (`off`) or `1..600` s (default `5`)
   - `enc_double_click_ms`: `100..2000` ms (default `400`)
   - `enc_hold_ms`: `150..3000` ms (default `401`)
   - `enc_step_master`: `1..50` `%` per detent on Master (default `3`)

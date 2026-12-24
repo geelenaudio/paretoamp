@@ -65,7 +65,7 @@ Both the inline captive portal (`SETUP_HTML` in `idf_http_server.cpp`) and `#/wi
 
 - **Hostname** (`[a-z0-9-]`, up to 31 chars) + **Slave friendly name to hostname** toggle/slider + **Friendly name**
 - **Snapserver** (`host` or `host:port`, default `1704`)
-- **Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 1, DLNA, or Spotify plays** (checked by default on AP onboarding when `supports_usb` is true)
+- **Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays** (checked by default on AP onboarding when `supports_usb` is true)
 
 After `commit`, an **8-second** countdown runs (`900 ms` `AbortController` reachability probes starting at `n <= 4`) plus a 1-tap **Copy address** button (`execCommand('copy')` + Clipboard API fallback):
 - **Windows (`/Windows/i`):** redirects to `http://<hostname>.local/` (`redirect_url`), displaying `http://<ip>/` as alternate link.

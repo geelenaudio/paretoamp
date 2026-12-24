@@ -171,6 +171,13 @@ jobs:
             echo
             echo "Flashing at \`0x0\` **wipes NVS** (Wi-Fi, EQ, presets). To keep NVS, clone this tag and run \`task fw:flash\`."
             echo
+            echo "### AirPlay"
+            echo
+            echo "- \`esp32\` images (Amped-ESP32, Amped-ESP32 4 MB, Louder-ESP32): AirPlay 1 / RAOP only"
+            echo "- \`esp32s3\` images (Amped-ESP32-S3, Amped-ESP32-S3 N16R8, Louder-ESP32-S3): AirPlay 2"
+            echo
+            echo "Regular ESP32 stays on AirPlay 1 because AirPlay 2 is too heavy for that CPU and RAM budget."
+            echo
             echo "### Flash"
             echo
             echo '```'

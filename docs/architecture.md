@@ -37,7 +37,7 @@ flowchart LR
     SUP["supervisor (prio 8)<br/>geelen_event loop + O(1) cpu-sampler"]
     STATE["state-bc (prio 6)<br/>SSE /api/state/stream"]
     SNAP["snap (prio 5)<br/>Snapcast TCP (:1704 + 10s kTime) -> feedPCM"]
-    AP1["airplay (prio 5)<br/>AirPlay 2 / RAOP (:7000) -> feedPCM"]
+    AP1["airplay (S3 prio 9 / WROVER prio 5)<br/>AirPlay 2 :7000 or RAOP :5000 -> feedPCM"]
     MP3["dlna-mp3 (prio 5)<br/>Helix MP3 -> feedPCM"]
     VOICE["voice (prio 11)<br/>4096-frame prime -> feedPCM"]
     TT["test-tone (prio 4)"]
@@ -76,9 +76,9 @@ The audio task is pinned to Core 1 at priority 20 to outrank everything that
 might preempt it. `usb_pump` sits at prio 16 — well above httpd at 10 — so SPA
 SSE accept/prune/JSON cannot stall PCM drainage; `TinyUSB` sits at prio 19 on Core 0
 (above `tiT` LwIP at 18 and `cspot`), keeping USB ISO RX uncontended even under Wi-Fi load.
-Other producers (Snapcast, AirPlay 1, MP3 streamer, voice) sit at prio 3–5 on
-Core 1 so they can never starve I2S, while Wi-Fi / TinyUSB / LwIP / Spotify run on
-Core 0. Note that periodic CPU sampling (`idf_cpu_sampler.cpp`) uses O(1)
+Other producers (Snapcast, WROVER AirPlay 1, MP3 streamer, voice) sit at
+prio 3–5 on Core 1 so they can never starve I2S. S3 AirPlay 2 runs at
+prio 9. Wi-Fi / TinyUSB / LwIP / Spotify run on Core 0. Note that periodic CPU sampling (`idf_cpu_sampler.cpp`) uses O(1)
 `ulTaskGetIdleRunTimeCounterForCore()` + `portGET_RUN_TIME_COUNTER_VALUE()`
 instead of `uxTaskGetSystemState()` so scheduler stalls never drop USB ISO packets.
 

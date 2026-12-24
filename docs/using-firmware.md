@@ -15,19 +15,20 @@ To change the code instead, see [Development](development.md) and
 
 ## 1. Pick the file for your board
 
-| Board | SoC | File | `--chip` |
-| ----- | --- | ---- | -------- |
-| Amped-ESP32 | ESP32-WROVER 8 MB | `pareto-amp-amped-esp32-vX.Y.Z.bin` | `esp32` |
-| Amped-ESP32 4 MB | ESP32-WROVER 4 MB | `pareto-amp-amped-esp32-4mb-vX.Y.Z.bin` | `esp32` |
-| Louder-ESP32 / Plus | ESP32-WROVER + TAS58xx | `pareto-amp-louder-esp32-vX.Y.Z.bin` | `esp32` |
-| Amped-ESP32-S3 | ESP32-S3 N8R8 | `pareto-amp-amped-esp32s3-vX.Y.Z.bin` | `esp32s3` |
-| Amped-ESP32-S3 N16R8 | ESP32-S3 16 MB | `pareto-amp-amped-esp32s3-n16r8-vX.Y.Z.bin` | `esp32s3` |
-| Louder-ESP32-S3 | ESP32-S3 + TAS58xx | `pareto-amp-louder-esp32s3-vX.Y.Z.bin` | `esp32s3` |
+| Board | SoC | File | `--chip` | AirPlay |
+| ----- | --- | ---- | -------- | ------- |
+| Amped-ESP32 | ESP32-WROVER 8 MB | `pareto-amp-amped-esp32-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Amped-ESP32 4 MB | ESP32-WROVER 4 MB | `pareto-amp-amped-esp32-4mb-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Louder-ESP32 / Plus | ESP32-WROVER + TAS58xx | `pareto-amp-louder-esp32-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Amped-ESP32-S3 | ESP32-S3 N8R8 | `pareto-amp-amped-esp32s3-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
+| Amped-ESP32-S3 N16R8 | ESP32-S3 16 MB | `pareto-amp-amped-esp32s3-n16r8-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
+| Louder-ESP32-S3 | ESP32-S3 + TAS58xx | `pareto-amp-louder-esp32s3-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
 
 `X.Y.Z` is the release tag without the `v` (About on the device shows the
 same string). Amped and Louder images are **not** interchangeable: an Amped
 image never talks to the TAS, so EQ stays software if you flash it onto a
-Louder board.
+Louder board. Regular ESP32 images run AirPlay 1 / RAOP only. AirPlay 2
+needs an ESP32-S3 image.
 
 Pinouts: [hardware](hardware/README.md).
 
@@ -89,7 +90,7 @@ Full walkthrough: [Operating guide](operating_guide.md).
 | Volume, source, EQ, identity | Web UI on the LAN |
 | USB sound card (S3 only) | Mode → USB audio ([audio modes](audio_modes.md)) |
 | Spotify Connect | Mode → Spotify, or Auto-Switch |
-| AirPlay | Mode → AirPlay, or Auto-Switch |
+| AirPlay | Mode → AirPlay, or Auto-Switch. S3 is AirPlay 2; WROVER is AirPlay 1 / RAOP |
 | Multi-room Snapcast | Snapserver on the LAN |
 | Serial log | 115200 8N1 on the same USB port |
 | Bug or idea | [Contributing](../CONTRIBUTING.md) |

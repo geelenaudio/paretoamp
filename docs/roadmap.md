@@ -23,7 +23,7 @@ already shipped.
 - [x] On-device validation of Amped-ESP32-S3-N16R8 and Amped-ESP32-WROVER
   4 MB in the community ports. Both are now first-class envs in this tree.
 - [x] 16 MB S3 partition/OTA layout (`pareto-amp/partitions_s3_16mb.csv`, 4 MiB `ota_0`/`ota_1`, 3 MiB `spiffs`).
-- [x] AirPlay 1 (RAOP), Spotify Connect (`cspot` + `bell`), and live in-place `AudioArbitrator` (`Snapclient` / `Usb` ↔ `AirPlay 1` / `Spotify` / `DLNA` with 4 s grace return).
+- [x] AirPlay 2 on S3 and AirPlay 1 / RAOP on WROVER, Spotify Connect (`cspot` + `bell`), and live in-place `AudioArbitrator` (`Snapclient` / `Usb` take AirPlay / Spotify / DLNA, then return after the 4 s grace).
 - [ ] On-device validation of Louder-WROVER and Louder-S3.
 - [ ] Periodic `TAS5825M_ADDR_FAULT` poll surfaced as `state.dac.fault`.
 - [ ] Shared `i2c_master_bus_handle_t` lock if a second I2C device is added.

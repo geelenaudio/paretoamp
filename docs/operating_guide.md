@@ -61,10 +61,12 @@ The **Mode** page selects one source. Changing source persists NVS and
 | DLNA | UPnP controller | all |
 | Test tone | On-device generator | all |
 
-**Auto-Switch** lets AirPlay, Spotify, DLNA, or Snapcast take over
-in place, then return after mute or idle timers. On S3, **USB +
-Auto-Switch** keeps the USB sound card as the idle source. Timers live
-on the **Audio** page. Encoder details:
+**Auto-Switch** lets AirPlay, Spotify, or DLNA take over Snapcast in
+place. Snapcast then returns after the session ends, the AirPlay idle
+timer, or the mute wait. Fresh firmware uses a **4 s** mute / stop grace
+and a **120 s** AirPlay idle disconnect. On S3, **USB + Auto-Switch**
+keeps the USB sound card as the idle source. Timers live on the
+**Audio** page. Encoder details:
 [encoder_steering.md](encoder_steering.md).
 
 The Web UI language menu offers English, Polish, Japanese, German, French, Spanish, Italian, Dutch, and Chinese.
@@ -117,6 +119,13 @@ remains available if you prefer that path.
 
 Both appear as receivers on the LAN after Wi-Fi is up. Pick the matching
 Mode, or leave Auto-Switch on so they can preempt Snapcast or USB.
+
+S3 boards run **AirPlay 2** on port 7000, with PTP grouping and HAP
+pairing. Classic RAOP clients can still connect. Regular ESP32 / WROVER
+boards run **AirPlay 1 / RAOP** on port 5000. AirPlay 2 stays off those
+chips because HAP, PTP, FairPlay, and the buffered receiver are too
+heavy for that CPU and RAM budget. The Web UI reads `airplay_version`
+from `/api/state` and labels the board accordingly.
 
 ## DLNA / UPnP
 

@@ -45,14 +45,14 @@ To keep NVS while updating, clone the tag and run `task fw:flash`
 never talks to the TAS, so flashing it onto a Louder board makes EQ stay
 **software**. Use a named task:
 
-| Board | Flash (app + SPIFFS) | PIO env |
-| ----- | -------------------- | ------- |
-| Amped-ESP32 (WROVER 8 MB) | `task fw:amped` | `amped-esp32-idf` |
-| Amped-ESP32 (WROVER 4 MB) | `task fw:amped-4mb` | `amped-esp32-4mb-idf` |
-| Louder-ESP32-Plus (WROVER) | `task fw:louder` | `louder-esp32-idf` |
-| Amped-ESP32-S3 (N8R8) | `task fw:amped-s3` | `amped-esp32s3-idf` |
-| Amped-ESP32-S3 (N16R8) | `task fw:amped-s3-n16` | `amped-esp32s3-n16r8-idf` |
-| Louder-ESP32-S3 | `task fw:louder-s3` | `louder-esp32s3-idf` |
+| Board | Flash (app + SPIFFS) | PIO env | AirPlay |
+| ----- | -------------------- | ------- | ------- |
+| Amped-ESP32 (WROVER 8 MB) | `task fw:amped` | `amped-esp32-idf` | AirPlay 1 / RAOP |
+| Amped-ESP32 (WROVER 4 MB) | `task fw:amped-4mb` | `amped-esp32-4mb-idf` | AirPlay 1 / RAOP |
+| Louder-ESP32-Plus (WROVER) | `task fw:louder` | `louder-esp32-idf` | AirPlay 1 / RAOP |
+| Amped-ESP32-S3 (N8R8) | `task fw:amped-s3` | `amped-esp32s3-idf` | AirPlay 2 |
+| Amped-ESP32-S3 (N16R8) | `task fw:amped-s3-n16` | `amped-esp32s3-n16r8-idf` | AirPlay 2 |
+| Louder-ESP32-S3 | `task fw:louder-s3` | `louder-esp32s3-idf` | AirPlay 2 |
 
 ```sh
 task fw:targets                          # board → env cheat sheet

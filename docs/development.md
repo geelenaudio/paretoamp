@@ -149,7 +149,7 @@ if the dispatch does not run.
   steps.
 - `src/idf_identity.{h,cpp}` — device name, hostname slug, MAC
   override helpers.
-- `src/idf_mdns.{h,cpp}` — STA `_http._tcp` responder after got-IP.
+- `src/idf_mdns.{h,cpp}` — STA hostname and `_http._tcp` owner after got-IP. AirPlay only adds `_airplay._tcp` / `_raop._tcp`.
 - `src/idf_voice_cache.{h,cpp}` — boot-time MP3 → PSRAM PCM cache;
   prompt paths live in the `kClipManifest` table there.
 - `src/idf_voice_feedback.{h,cpp}` — voice-owner state machine + prompt

@@ -111,8 +111,8 @@ Under **Audio**:
   - Unmuting during `MuteWait` (even remotely from Snapserver) cancels `MuteWait`, restores live volume and protocol LED color, and resets silence timers.
 - **`Stop track to disconnect` (per protocol, decoupled from `MuteWait`):**
   - **Snapclient** (`snap_idle_s`): `Off` or `1 s – 10 m` (default `1 s`, stepped `1–60 s` + `30 s` to `10 m`).
-  - **Spotify Connect** (`spotify_idle_s`): `Off` or `1 s – 10 m` (default `1 s`).
-  - **AirPlay** (`airplay_idle_s`): `Off` or `30 s – 60 m` (default `Off`).
+  - **Spotify Connect** (`spotify_idle_s`): `Off` or `1 s – 10 m` (default `5 s`).
+  - **AirPlay** (`airplay_idle_s`): `Off` or `30 s – 60 m` (default `120 s`).
   - **DLNA:** idle timeout removed (DLNA streams audio continuously until stopped by controller or explicit mute).
 
 ---
@@ -121,5 +121,5 @@ Under **Audio**:
 
 - **Snapclient (`"snap-vol"` task, `6144 B` internal DRAM):** Debounces (`90 ms`) `Client.SetVolume` TCP JSON-RPC (`stream_port + 1`, HTTP `POST :1780/jsonrpc` fallback) with a `500 ms` `ServerSettings` echo guard.
 - **API Endpoints (`pareto-amp/src/idf_api.cpp`):**
-  - `GET /api/state` (and `/api/state/stream` SSE): `volume.{ l, r, muted, mode, active_protocol, enc_double_click_ms, enc_hold_ms, enc_step_master, protocols.<name>.{ v, muted, init, enc_step, zero_is_mute, idle_disconnect_s } }` and root `arb_grace_ms`.
+  - `GET /api/state` (and `/api/state/stream` SSE): `volume.{ l, r, muted, mode, active_protocol, enc_double_click_ms, enc_hold_ms, enc_step_master, protocols.<name>.{ v, muted, init, enc_step, zero_is_mute, idle_disconnect_s } }`, root `arb_grace_ms`, and `airplay_version`.
   - `POST /api/volume/settings`: accepts any subset of `{ mode, initial, arb_grace_ms, snap_idle_s, airplay_idle_s, spotify_idle_s, enc_double_click_ms, enc_hold_ms, enc_step_master, enc_step, zero_is_mute }`.
