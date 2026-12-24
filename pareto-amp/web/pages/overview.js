@@ -17,7 +17,7 @@
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
 import { MixerRow } from "/components/mixer.js";
-import { t, useLang } from "/i18n.js";
+import { t, useLang, airplayVer, airplayLabel } from "/i18n.js";
 
 // 3 s is "live enough" for heap / RSSI / CPU while still costing the device
 // ~20 % of what the original 1 Hz poll did. The page only mounts when the
@@ -62,13 +62,13 @@ function rssiToPct(rssi) {
   return Math.max(0, Math.min(100, Math.round(pct)));
 }
 
-function modeLabel(mode) {
+function modeLabel(mode, state) {
   if (mode === "bluetooth") return t("ov.mode.bt");
   if (mode === "snapclient") return t("ov.mode.snap");
   if (mode === "dlna") return t("ov.mode.dlna");
   if (mode === "test_tone") return t("ov.mode.test");
   if (mode === "usb") return t("ov.mode.usb");
-  if (mode === "airplay") return t("ov.mode.airplay");
+  if (mode === "airplay") return airplayLabel(state);
   if (mode === "spotify") return t("ov.mode.spotify");
   return mode || "—";
 }
@@ -279,7 +279,7 @@ export default function Overview({ api, navigate, toast }) {
 
       <div class="card card--metric">
         <div class="card__title">${t("ov.mode")}</div>
-        <div class="card__value">${modeLabel(mode)}</div>
+        <div class="card__value">${modeLabel(mode, state)}</div>
         <div class="card__sub">
           <span class="pill pill--ok">${t("common.active")}</span>
           ${effMuted ? html`<span class="pill pill--warn" style="margin-left:6px">${t("common.muted")}</span>` : ""}
@@ -538,7 +538,7 @@ export default function Overview({ api, navigate, toast }) {
                     : state.active_owner === "snapclient"
                       ? t("ov.arb.snapActive")
                       : state.active_owner === "airplay"
-                        ? t("ov.arb.airplayActive")
+                        ? t("ov.arb.airplayActive", { ver: airplayVer(state) })
                         : state.active_owner === "dlna"
                           ? t("ov.arb.dlnaActive")
                           : state.active_owner === "spotify"
@@ -591,7 +591,7 @@ export default function Overview({ api, navigate, toast }) {
                   ${state.active_owner === "snapclient"
                     ? "Snapcast"
                     : state.active_owner === "airplay"
-                      ? t("ov.arb.airplayActive")
+                      ? t("ov.arb.airplayActive", { ver: airplayVer(state) })
                       : state.active_owner === "dlna"
                         ? t("ov.arb.dlnaActive")
                         : state.active_owner === "spotify"
@@ -623,7 +623,7 @@ export default function Overview({ api, navigate, toast }) {
                   />
                   <span class="switch__slider"></span>
                 </span>
-                <span>${t("ov.snap.autoSwitch")}</span>
+                <span>${t("ov.snap.autoSwitch", { ver: airplayVer(state) })}</span>
               </label>
               ${state.auto_switch !== false
                 ? html`<${MixerRow} state=${state} includeSnap=${false} api=${api} toast=${toast} />`

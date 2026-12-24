@@ -1,13 +1,13 @@
 // Shared AudioArbitrator mixer protocol toggles (used in Overview and Mode pages).
 import { html } from "/vendor/htm-preact.mjs";
-import { t, useLang } from "/i18n.js";
+import { t, useLang, airplayLabel } from "/i18n.js";
 
 export function MixerRow({ state, includeSnap, api, toast, disabled = false }) {
   useLang();
   const mix = state.mixer || { airplay: true, dlna: true, spotify: true, snapclient: true };
   const items = [];
   if (includeSnap) items.push({ key: "snapclient", label: "Snapcast" });
-  if (state.supports_airplay) items.push({ key: "airplay", label: "AirPlay 2" });
+  if (state.supports_airplay) items.push({ key: "airplay", label: airplayLabel(state) });
   items.push({ key: "dlna", label: "DLNA" });
   if (state.supports_spotify) items.push({ key: "spotify", label: "Spotify" });
 

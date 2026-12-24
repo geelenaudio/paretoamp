@@ -3,7 +3,7 @@
 // volumes, and channel routing.
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
-import { t, useLang } from "/i18n.js";
+import { t, useLang, airplayVer, airplayLabel } from "/i18n.js";
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -336,6 +336,7 @@ function ProtocolVolumeRow({
   masterPct,
   api,
   toast,
+  state,
 }) {
   const idleSpec = IDLE_SPECS[def.key];
   const serverV = typeof entry?.v === "number" ? entry.v : 100;
@@ -443,7 +444,7 @@ function ProtocolVolumeRow({
     <div style="padding: var(--sp-3) 0; border-top: 1px solid var(--line);">
       <div class="row--between" style="margin-bottom: var(--sp-2); gap: var(--sp-2); flex-wrap: wrap;">
         <div class="row" style="gap: var(--sp-2); flex-wrap: wrap;">
-          <strong style="font-size: var(--text-md);">${def.label}</strong>
+          <strong style="font-size: var(--text-md);">${def.key === "airplay" ? airplayLabel(state) : def.label}</strong>
           ${isActive ? html`<span class="chip chip--accent">${t("common.Active")}</span>` : ""}
           ${pMuted ? html`<span class="chip" style="color: var(--warn)">${t("common.Muted")}</span>` : ""}
           ${isActive
@@ -523,7 +524,7 @@ function ProtocolVolumeRow({
             <span class="chip">${initV}%</span>
           </div>
         ` : html`
-          <span style="font-size: var(--text-xs); color: var(--fg-2);">${t(def.hintKey)}</span>
+          <span style="font-size: var(--text-xs); color: var(--fg-2);">${t(def.hintKey, def.key === "airplay" ? { ver: airplayVer(state) } : undefined)}</span>
         `}
       </div>
 
@@ -1170,7 +1171,8 @@ export default function Audio({ api, toast }) {
           isHardwareMode=${isHw}
           masterPct=${headline}
           api=${api}
-          toast=${toast} />
+          toast=${toast}
+          state=${state} />
       `)}
 
       ${state.supports_usb && usbEntry ? html`

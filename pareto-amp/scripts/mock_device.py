@@ -81,6 +81,7 @@ class MockDevice:
             "supports_bt": False,
             "supports_usb": True,
             "supports_airplay": True,
+            "airplay_version": 2,
             "supports_spotify": True,
             "auto_switch": True,
             "usb_auto_switch": True,
@@ -730,10 +731,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Mock Pareto Amp device for standalone Web UI testing")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--airplay-version", type=int, choices=(1, 2), default=2)
     args = parser.parse_args()
+    DEVICE.state["airplay_version"] = args.airplay_version
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    print(f"Mock Pareto Amp UI: http://{args.host}:{args.port}")
-    print("S3 profile: USB + AirPlay + Spotify, no Bluetooth. Ctrl+C to stop.")
+    print(f"Mock Pareto Amp UI: http://{args.host}:{args.port}", flush=True)
+    print(
+        f"S3 profile: USB + AirPlay {args.airplay_version} + Spotify, no Bluetooth. Ctrl+C to stop.",
+        flush=True,
+    )
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -5,7 +5,7 @@
 //   - snapclient: Snapcast client, configurable host/port    (ordinal 1)
 //   - dlna      : Native UPnP/AV renderer, configurable name (ordinal 2)
 //   - usb       : UAC playback gadget (S3 only, supports_usb) (ordinal 4)
-//   - airplay   : Native AirPlay 1 (RAOP) receiver           (ordinal 5)
+//   - airplay   : AirPlay 2 on S3, AirPlay 1 / RAOP on WROVER (ordinal 5)
 //   - spotify   : Native Spotify Connect (cspot) receiver      (ordinal 6)
 //
 // Every card renders a "Select" CTA plus the mode's own inline settings.
@@ -19,7 +19,7 @@
 import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { IcoHeadphones, IcoCast, IcoTv, IcoFlask, IcoUsb, IcoAirPlay, IcoSpotify } from "/icons.js";
 import { MixerRow } from "/components/mixer.js";
-import { t, useLang } from "/i18n.js";
+import { t, useLang, airplayVer, airplayLabel } from "/i18n.js";
 
 // Static descriptor. `configure()` returns the inline settings subtree for
 // each mode so the card renderer stays declarative.
@@ -46,7 +46,6 @@ const MODES = [
   },
   {
     id: "airplay",
-    label: "AirPlay 2",
     icon: IcoAirPlay,
     blurbKey: "mode.blurb.airplay",
     requiresAirplay: true,
@@ -90,7 +89,7 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
         ? html`
           <div style="margin-bottom: var(--sp-4); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line);">
             <div style="display:flex; align-items:center; justify-content:space-between; gap: var(--sp-3); margin-bottom: var(--sp-2);">
-              <span class="field__label" style="margin:0">${t("mode.snap.title")}</span>
+              <span class="field__label" style="margin:0">${t("mode.snap.title", { ver: airplayVer(state) })}</span>
               ${state.active_owner
                 ? html`<span class=${"pill " + (state.active_owner === "airplay" || state.active_owner === "dlna" || state.active_owner === "spotify" ? "pill--ok" : state.active_owner === "grace" ? "pill--warn" : "")}>
                     ${state.active_owner}
@@ -107,7 +106,7 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
                 />
                 <span class="switch__slider"></span>
               </span>
-              <span>${t("mode.snap.takeover")}</span>
+              <span>${t("mode.snap.takeover", { ver: airplayVer(state) })}</span>
             </label>
             ${state.auto_switch !== false
               ? html`<${MixerRow} state=${state} includeSnap=${false} api=${api} toast=${toast} disabled=${busy} />`
@@ -357,7 +356,12 @@ export default function Mode({ api, toast }) {
     <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr))">
       ${MODES.filter((m) => (!m.requiresBt || supportsBt) && (!m.requiresUsb || state.supports_usb) && (!m.requiresAirplay || state.supports_airplay) && (!m.requiresSpotify || state.supports_spotify)).map((m) => {
         const isActive = active === m.id;
-        const label = m.shortLabel || (m.labelKey ? t(m.labelKey) : m.label);
+        const label = m.id === "airplay"
+          ? airplayLabel(state)
+          : (m.shortLabel || (m.labelKey ? t(m.labelKey) : m.label));
+        const blurbKey = m.id === "airplay" && airplayVer(state) === 1
+          ? "mode.blurb.airplay1"
+          : m.blurbKey;
         return html`
           <div key=${m.id} class="card" style=${{
             borderColor: isActive ? "var(--accent)" : "var(--line)",
@@ -375,7 +379,7 @@ export default function Mode({ api, toast }) {
                 ? html`<span class="pill pill--ok" style="align-self:center">${t("common.active")}</span>`
                 : ""}
             </div>
-            <p style="color: var(--fg-1); margin: var(--sp-3) 0 0;">${t(m.blurbKey)}</p>
+            <p style="color: var(--fg-1); margin: var(--sp-3) 0 0;">${t(blurbKey)}</p>
             <div style="margin-top: var(--sp-4)">
               <button
                 class=${"btn" + (isActive ? "" : " btn--primary")}
