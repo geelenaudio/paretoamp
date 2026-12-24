@@ -4,7 +4,7 @@
 #pragma once
 
 /**
- * Initialize mDNS and advertise AirPlay 2 services
+ * Advertise AirPlay 2 services on the already-running firmware mDNS responder
  *
  * This publishes:
  * - _airplay._tcp service (AirPlay 2)

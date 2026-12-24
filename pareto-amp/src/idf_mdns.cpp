@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "mdns.h"
+#include "sdkconfig.h"
 
 #include <cstring>
 
@@ -36,6 +37,19 @@ static void on_mdns_announce(void*, esp_event_base_t, int32_t, void*) {
   }
   if (mdns_service_exists("_spotify-connect", "_tcp", nullptr)) {
     (void)mdns_service_port_set("_spotify-connect", "_tcp", 80);
+  }
+  // AirPlay publishers add these after the firmware responder is up. Poke
+  // the same ports so the 90 s announce also refreshes AirPlay records.
+#if CONFIG_IDF_TARGET_ESP32S3
+  constexpr uint16_t kAirplayPort = 7000;
+#else
+  constexpr uint16_t kAirplayPort = 5000;
+#endif
+  if (mdns_service_exists("_airplay", "_tcp", nullptr)) {
+    (void)mdns_service_port_set("_airplay", "_tcp", kAirplayPort);
+  }
+  if (mdns_service_exists("_raop", "_tcp", nullptr)) {
+    (void)mdns_service_port_set("_raop", "_tcp", kAirplayPort);
   }
 }
 

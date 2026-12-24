@@ -137,6 +137,7 @@ struct raop_ctx_s *raop_create(uint32_t host, const char *name,
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
            (name && name[0]) ? name : "pareto-amp");
 
+  /* Firmware mDNS already owns the hostname. RAOP only adds _raop._tcp. */
   LOG_INFO("starting mDNS _raop._tcp on port %u as %s", ctx->port, id);
   esp_err_t err = mdns_service_add(id, "_raop", "_tcp", ctx->port,
                                    (mdns_txt_item_t *)txt, sizeof(txt) / sizeof(txt[0]));
