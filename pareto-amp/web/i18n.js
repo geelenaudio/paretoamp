@@ -19,13 +19,36 @@ export const LANGS = [
 
 const LANG_IDS = new Set(LANGS.map((item) => item.id));
 
+export function normalizeLang(tag) {
+  if (!tag) return "";
+  const lower = String(tag).toLowerCase().replace(/_/g, "-");
+  if (LANG_IDS.has(lower)) return lower;
+  const base = lower.split("-")[0];
+  if (base === "zh") return "zh";
+  return LANG_IDS.has(base) ? base : "";
+}
+
+export function detectBrowserLang() {
+  const tags = [];
+  try {
+    if (navigator.languages && navigator.languages.length) tags.push(...navigator.languages);
+    if (navigator.language) tags.push(navigator.language);
+  } catch { /* ignore */ }
+  for (const tag of tags) {
+    const hit = normalizeLang(tag);
+    if (hit) return hit;
+  }
+  return "en";
+}
+
 function readInitialLang() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (LANG_IDS.has(saved)) return saved;
   } catch { /* ignore */ }
-  const docLang = document.documentElement.lang;
-  return LANG_IDS.has(docLang) ? docLang : "en";
+  const docLang = normalizeLang(document.documentElement.lang);
+  if (docLang) return docLang;
+  return detectBrowserLang();
 }
 
 let currentLang = readInitialLang();
@@ -67,9 +90,7 @@ const MESSAGES = {
   "shell.noPage": { en: "No such page", pl: "Nie znaleziono strony", ja: "ページが見つかりません", de: "Seite nicht gefunden", fr: "Page introuvable", es: "Página no encontrada", it: "Pagina non trovata", nl: "Pagina niet gevonden", zh: "页面不存在" },
   "shell.loadErr": { en: "Could not load page", pl: "Nie udało się załadować strony", ja: "ページを読み込めませんでした", de: "Seite konnte nicht geladen werden", fr: "Impossible de charger la page", es: "No se pudo cargar la página", it: "Impossibile caricare la pagina", nl: "Pagina kon niet worden geladen", zh: "无法加载页面" },
   "shell.apTitle": { en: "Setup hotspot.", pl: "Hotspot konfiguracyjny.", ja: "セットアップ用ホットスポット。", de: "Einrichtungs-Hotspot.", fr: "Point d’accès de configuration.", es: "Punto de acceso de configuración.", it: "Hotspot di configurazione.", nl: "Setup-hotspot.", zh: "设置热点。" },
-  "shell.apBody1": { en: "This device is not on your home Wi-Fi. Use", pl: "To urządzenie nie jest podłączone do domowego Wi-Fi. Użyj", ja: "この機器は自宅の Wi-Fi に接続されていません。次を使ってください:", de: "Dieses Gerät ist nicht mit Ihrem Heim-WLAN verbunden. Nutzen Sie", fr: "Cet appareil n’est pas sur votre Wi-Fi domestique. Utilisez", es: "Este dispositivo no está en su Wi-Fi doméstico. Use", it: "Questo dispositivo non è sulla Wi-Fi di casa. Usa", nl: "Dit apparaat zit niet op uw thuis-wifi. Gebruik", zh: "此设备未连接到家庭 Wi-Fi。请使用" },
-  "shell.apBody2": { en: "or open", pl: "lub otwórz", ja: "または開く", de: "oder öffnen Sie", fr: "ou ouvrez", es: "o abra", it: "oppure apri", nl: "of open", zh: "或打开" },
-  "shell.apBody3": { en: "Snapcast needs home Wi-Fi.", pl: "Snapcast wymaga domowego Wi-Fi.", ja: "Snapcast には自宅の Wi-Fi が必要です。", de: "Snapcast benötigt das Heim-WLAN.", fr: "Snapcast nécessite le Wi-Fi domestique.", es: "Snapcast necesita el Wi-Fi doméstico.", it: "Snapcast richiede la Wi-Fi di casa.", nl: "Snapcast heeft thuis-wifi nodig.", zh: "Snapcast 需要家庭 Wi-Fi。" },
+  "shell.apBody": { en: "This device is not on your home Wi-Fi. Use {wifi} or open {url} ({ssid}). Snapcast needs home Wi-Fi.", pl: "To urządzenie nie jest podłączone do domowego Wi-Fi. Użyj {wifi} lub otwórz {url} ({ssid}). Snapcast wymaga domowego Wi-Fi.", ja: "この機器は自宅の Wi-Fi に接続されていません。{wifi} を使うか、{url}（{ssid}）を開いてください。Snapcast には自宅の Wi-Fi が必要です。", de: "Dieses Gerät ist nicht mit Ihrem Heim-WLAN verbunden. Nutzen Sie {wifi} oder öffnen Sie {url} ({ssid}). Snapcast benötigt das Heim-WLAN.", fr: "Cet appareil n’est pas sur votre Wi-Fi domestique. Utilisez {wifi} ou ouvrez {url} ({ssid}). Snapcast nécessite le Wi-Fi domestique.", es: "Este dispositivo no está en su Wi-Fi doméstico. Use {wifi} o abra {url} ({ssid}). Snapcast necesita el Wi-Fi doméstico.", it: "Questo dispositivo non è sulla Wi-Fi di casa. Usa {wifi} oppure apri {url} ({ssid}). Snapcast richiede la Wi-Fi di casa.", nl: "Dit apparaat zit niet op uw thuis-wifi. Gebruik {wifi} of open {url} ({ssid}). Snapcast heeft thuis-wifi nodig.", zh: "此设备未连接到家庭 Wi-Fi。请使用 {wifi}，或打开 {url}（{ssid}）。Snapcast 需要家庭 Wi-Fi。" },
 
   "nav.overview": { en: "Overview", pl: "Przegląd", ja: "概要", de: "Übersicht", fr: "Aperçu", es: "Resumen", it: "Panoramica", nl: "Overzicht", zh: "概览" },
   "nav.mode": { en: "Mode", pl: "Tryb", ja: "モード", de: "Modus", fr: "Mode", es: "Modo", it: "Modalità", nl: "Modus", zh: "模式" },
@@ -373,14 +394,10 @@ const MESSAGES = {
 
   // Testing page
   "test.title": { en: "Audio test bench", pl: "Generator i testy audio", ja: "オーディオテストベンチ", de: "Audio-Testbench", fr: "Banc d’essai audio", es: "Banco de pruebas de audio", it: "Banco di prova audio", nl: "Audio-testbench", zh: "音频测试台" },
-  "test.subtitle1": { en: "Signal generators and guided listening checks through the same DSP and amp as music. Select", pl: "Generatory sygnałów i testy odsłuchowe przez ten sam tor DSP i wzmacniacz co muzyka. Wybierz", ja: "音楽と同じ DSP とアンプを通る信号発生器とガイド付き試聴。先に", de: "Signalgeneratoren und geführte Hörprüfungen durch denselben DSP und Verstärker wie Musik. Wählen Sie zuerst", fr: "Générateurs de signaux et écoutes guidées via le même DSP et le même ampli que la musique. Sélectionnez d’abord", es: "Generadores de señal y escuchas guiadas a través del mismo DSP y amplificador que la música. Seleccione primero", it: "Generatori di segnale e ascolti guidati attraverso lo stesso DSP e amplificatore della musica. Seleziona prima", nl: "Signaalgeneratoren en begeleide luistercontroles via dezelfde DSP en versterker als muziek. Selecteer eerst", zh: "信号发生器和引导式试听检查，走与音乐相同的 DSP 和功放。请先选择" },
-  "test.subtitle2": { en: "on the", pl: "w zakładce", ja: "を", de: "auf der Seite", fr: "sur la page", es: "en la página", it: "nella pagina", nl: "op de pagina", zh: "，位于" },
-  "test.subtitle3": { en: "page first (device reboots).", pl: "(urządzenie uruchomi się ponownie).", ja: "ページで選んでください（機器が再起動します）。", de: "(Gerät startet neu).", fr: "(l’appareil redémarre).", es: "(el dispositivo se reinicia).", it: "(il dispositivo si riavvia).", nl: "(het apparaat start opnieuw).", zh: "页面（设备会重启）。" },
-  "test.notActive1": { en: "Current mode is", pl: "Aktualny tryb to", ja: "現在のモードは", de: "Aktueller Modus ist", fr: "Le mode actuel est", es: "El modo actual es", it: "La modalità attuale è", nl: "Huidige modus is", zh: "当前模式是" },
-  "test.notActive2": { en: "Switch to Test bench under Mode to hear anything here.", pl: "Przełącz na Generator testowy w zakładce Tryb, aby usłyszeć sygnał.", ja: "ここで音を聞くには、モードでテストベンチに切り替えてください。", de: "Wechseln Sie unter Modus zur Testbench, um hier etwas zu hören.", fr: "Passez au banc d’essai dans Mode pour entendre quoi que ce soit ici.", es: "Cambie al banco de pruebas en Modo para oír algo aquí.", it: "Passa al banco di prova in Modalità per sentire qualcosa qui.", nl: "Schakel onder Modus over naar de testbench om hier iets te horen.", zh: "请在模式页切换到测试台，才能在这里听到声音。" },
+  "test.subtitle": { en: "Signal generators and guided listening checks through the same DSP and amp as music. Select {bench} on the {mode} page first (device reboots).", pl: "Generatory sygnałów i testy odsłuchowe przez ten sam tor DSP i wzmacniacz co muzyka. Najpierw wybierz {bench} w zakładce {mode} (urządzenie uruchomi się ponownie).", ja: "音楽と同じ DSP とアンプを通る信号発生器とガイド付き試聴。先に {mode} ページで {bench} を選んでください（機器が再起動します）。", de: "Signalgeneratoren und geführte Hörprüfungen durch denselben DSP und Verstärker wie Musik. Wählen Sie zuerst {bench} auf der Seite {mode} (Gerät startet neu).", fr: "Générateurs de signaux et écoutes guidées via le même DSP et le même ampli que la musique. Sélectionnez d’abord {bench} sur la page {mode} (l’appareil redémarre).", es: "Generadores de señal y escuchas guiadas a través del mismo DSP y amplificador que la música. Seleccione primero {bench} en la página {mode} (el dispositivo se reinicia).", it: "Generatori di segnale e ascolti guidati attraverso lo stesso DSP e amplificatore della musica. Seleziona prima {bench} nella pagina {mode} (il dispositivo si riavvia).", nl: "Signaalgeneratoren en begeleide luistercontroles via dezelfde DSP en versterker als muziek. Selecteer eerst {bench} op de pagina {mode} (het apparaat start opnieuw).", zh: "信号发生器和引导式试听检查，走与音乐相同的 DSP 和功放。请先在 {mode} 页面选择 {bench}（设备会重启）。" },
+  "test.notActive": { en: "Current mode is {mode}. Switch to Test bench under Mode to hear anything here.", pl: "Aktualny tryb to {mode}. Przełącz na Generator testowy w zakładce Tryb, aby usłyszeć sygnał.", ja: "現在のモードは {mode} です。ここで音を聞くには、モードでテストベンチに切り替えてください。", de: "Aktueller Modus ist {mode}. Wechseln Sie unter Modus zur Testbench, um hier etwas zu hören.", fr: "Le mode actuel est {mode}. Passez au banc d’essai dans Mode pour entendre quoi que ce soit ici.", es: "El modo actual es {mode}. Cambie al banco de pruebas en Modo para oír algo aquí.", it: "La modalità attuale è {mode}. Passa al banco di prova in Modalità per sentire qualcosa qui.", nl: "Huidige modus is {mode}. Schakel onder Modus over naar de testbench om hier iets te horen.", zh: "当前模式是 {mode}。请在模式页切换到测试台，才能在这里听到声音。" },
   "test.warnStrong": { en: "Protect your ears and tweeters.", pl: "Chroń słuch i głośniki wysokotonowe.", ja: "耳とツイーターを守ってください。", de: "Schützen Sie Gehör und Hochtöner.", fr: "Protégez vos oreilles et vos tweeters.", es: "Proteja sus oídos y los tweeters.", it: "Proteggi orecchie e tweeter.", nl: "Bescherm uw oren en tweeters.", zh: "请保护听力和高音单元。" },
-  "test.warnBody1": { en: "Start around", pl: "Zacznij od ok.", ja: "およそ", de: "Starten Sie bei etwa", fr: "Commencez vers", es: "Empiece alrededor de", it: "Parti intorno a", nl: "Begin rond", zh: "从大约" },
-  "test.warnBody2": { en: "and turn up slowly. Sweeps and pink noise can damage drivers at high level.", pl: "i podgłaśniaj powoli. Sweepy oraz szum różowy przy wysokim poziomie mogą uszkodzić przetworniki.", ja: "から始め、ゆっくり上げてください。スイープとピンクノイズは高レベルでドライバーを損傷することがあります。", de: "und drehen Sie langsam auf. Sweeps und Rosa Rauschen können Treiber bei hohem Pegel beschädigen.", fr: "et montez lentement. Les balayages et le bruit rose peuvent endommager les haut-parleurs à haut niveau.", es: "y suba despacio. Los barridos y el ruido rosa pueden dañar los altavoces a alto nivel.", it: "e alza lentamente. Sweep e rumore rosa possono danneggiare i driver a volume alto.", nl: "en draai langzaam op. Sweeps en roze ruis kunnen drivers op hoog niveau beschadigen.", zh: "开始，再慢慢加大。扫频和粉红噪声在高电平时可能损坏扬声器单元。" },
+  "test.warnBody": { en: "Start around {level} and turn up slowly. Sweeps and pink noise can damage drivers at high level.", pl: "Zacznij od ok. {level} i podgłaśniaj powoli. Sweepy oraz szum różowy przy wysokim poziomie mogą uszkodzić przetworniki.", ja: "およそ {level} から始め、ゆっくり上げてください。スイープとピンクノイズは高レベルでドライバーを損傷することがあります。", de: "Starten Sie bei etwa {level} und drehen Sie langsam auf. Sweeps und Rosa Rauschen können Treiber bei hohem Pegel beschädigen.", fr: "Commencez vers {level} et montez lentement. Les balayages et le bruit rose peuvent endommager les haut-parleurs à haut niveau.", es: "Empiece alrededor de {level} y suba despacio. Los barridos y el ruido rosa pueden dañar los altavoces a alto nivel.", it: "Parti intorno a {level} e alza lentamente. Sweep e rumore rosa possono danneggiare i driver a volume alto.", nl: "Begin rond {level} en draai langzaam op. Sweeps en roze ruis kunnen drivers op hoog niveau beschadigen.", zh: "从大约 {level} 开始，再慢慢加大。扫频和粉红噪声在高电平时可能损坏扬声器单元。" },
   "test.meters.title": { en: "Output meters", pl: "Mierniki wyjścia", ja: "出力メーター", de: "Ausgangsanzeigen", fr: "Indicateurs de sortie", es: "Medidores de salida", it: "Meter di uscita", nl: "Uitvoermeters", zh: "输出电平表" },
   "test.meters.hint": { en: "Peak and RMS after DSP (approx. dBFS). Useful for silence, noise, and sweeps.", pl: "Poziom Peak i RMS za torem DSP (ok. dBFS). Przydatne przy ciszy, szumie i sweepach.", ja: "DSP 後のピークと RMS（おおよその dBFS）。無音、ノイズ、スイープの確認に便利です。", de: "Peak und RMS nach DSP (ca. dBFS). Nützlich für Stille, Rauschen und Sweeps.", fr: "Crête et RMS après DSP (dBFS approx.). Utile pour le silence, le bruit et les balayages.", es: "Pico y RMS después del DSP (dBFS aprox.). Útil para silencio, ruido y barridos.", it: "Picco e RMS dopo DSP (dBFS circa). Utile per silenzio, rumore e sweep.", nl: "Piek en RMS na DSP (ca. dBFS). Nuttig voor stilte, ruis en sweeps.", zh: "DSP 之后的峰值和 RMS（约 dBFS）。适合检查静音、噪声和扫频。" },
   "test.meters.row": { en: "Peak {p} dB · RMS {r} dB", pl: "Szczyt {p} dB · RMS {r} dB", ja: "ピーク {p} dB · RMS {r} dB", de: "Peak {p} dB · RMS {r} dB", fr: "Crête {p} dB · RMS {r} dB", es: "Pico {p} dB · RMS {r} dB", it: "Picco {p} dB · RMS {r} dB", nl: "Piek {p} dB · RMS {r} dB", zh: "峰值 {p} dB · RMS {r} dB" },
@@ -541,8 +558,7 @@ const MESSAGES = {
   "wifi.psLoad": { en: "Loading current setting…", pl: "Ładowanie bieżącego ustawienia…", ja: "現在の設定を読み込み中…", de: "Aktuelle Einstellung wird geladen…", fr: "Chargement du réglage actuel…", es: "Cargando ajuste actual…", it: "Caricamento impostazione attuale…", nl: "Huidige instelling laden…", zh: "正在加载当前设置…" },
   "wifi.psSaved": { en: "Saved. Reboot to apply.", pl: "Zapisano. Uruchom ponownie, aby zastosować.", ja: "保存しました。適用するには再起動してください。", de: "Gespeichert. Zum Anwenden neu starten.", fr: "Enregistré. Redémarrez pour appliquer.", es: "Guardado. Reinicie para aplicar.", it: "Salvato. Riavvia per applicare.", nl: "Opgeslagen. Start opnieuw om toe te passen.", zh: "已保存。重启后生效。" },
   "wifi.psFail": { en: "Save failed: {msg}", pl: "Zapis nie powiódł się: {msg}", ja: "保存に失敗: {msg}", de: "Speichern fehlgeschlagen: {msg}", fr: "Échec de l’enregistrement : {msg}", es: "Error al guardar: {msg}", it: "Salvataggio non riuscito: {msg}", nl: "Opslaan mislukt: {msg}", zh: "保存失败：{msg}" },
-  "wifi.psNote1": { en: "Persisted in NVS, applies on next boot. Default", pl: "Zapisywane w NVS, działa od następnego restartu. Domyślnie", ja: "NVS に保存され、次回起動時に適用されます。既定の", de: "In NVS gespeichert, gilt beim nächsten Start. Standard", fr: "Persisté en NVS, appliqué au prochain démarrage. Par défaut", es: "Persistido en NVS, se aplica en el próximo arranque. El valor predeterminado", it: "Salvato in NVS, si applica al prossimo avvio. Il valore predefinito", nl: "Opgeslagen in NVS, geldt bij de volgende start. Standaard", zh: "保存在 NVS 中，下次启动时生效。默认" },
-  "wifi.psNote2": { en: "is the right answer for any device that streams audio; the modem-sleep options trade audio reliability for ≈30–80 mA of saved current.", pl: "to najlepszy wybór do strumieniowania dźwięku; tryby uśpienia modemu oszczędzają ≈30–80 mA kosztem stabilności audio.", ja: "は音声をストリームする機器に適しています。モデムスリープは音声の安定性と引き換えに約 30–80 mA を節約します。", de: "ist die richtige Wahl für jedes Gerät, das Audio streamt; die Modem-Schlafoptionen tauschen Audiozuverlässigkeit gegen ≈30–80 mA gesparten Strom.", fr: "est le bon choix pour tout appareil qui diffuse de l’audio ; les options de veille modem échangent la fiabilité audio contre ≈30–80 mA d’économie.", es: "es la opción correcta para cualquier dispositivo que transmita audio; las opciones de reposo del módem cambian fiabilidad de audio por ≈30–80 mA ahorrados.", it: "è la scelta giusta per qualsiasi dispositivo che trasmetta audio; le opzioni di sleep del modem scambiano affidabilità audio con ≈30–80 mA risparmiati.", nl: "is de juiste keuze voor elk apparaat dat audio streamt; de modem-slaapopties ruilen audiostabiliteit in voor ≈30–80 mA minder stroomverbruik.", zh: "适合任何播放音频流的设备；调制解调器休眠选项会用音频稳定性换取约 30–80 mA 的电流节省。" },
+  "wifi.psNote": { en: "Persisted in NVS, applies on next boot. Default {def} is the right answer for any device that streams audio; the modem-sleep options trade audio reliability for ≈30–80 mA of saved current.", pl: "Zapisywane w NVS, działa od następnego restartu. Domyślnie {def} to najlepszy wybór do strumieniowania dźwięku; tryby uśpienia modemu oszczędzają ≈30–80 mA kosztem stabilności audio.", ja: "NVS に保存され、次回起動時に適用されます。既定の {def} は音声をストリームする機器に適しています。モデムスリープは音声の安定性と引き換えに約 30–80 mA を節約します。", de: "In NVS gespeichert, gilt beim nächsten Start. Standard {def} ist die richtige Wahl für jedes Gerät, das Audio streamt; die Modem-Schlafoptionen tauschen Audiozuverlässigkeit gegen ≈30–80 mA gesparten Strom.", fr: "Persisté en NVS, appliqué au prochain démarrage. Par défaut {def} est le bon choix pour tout appareil qui diffuse de l’audio ; les options de veille modem échangent la fiabilité audio contre ≈30–80 mA d’économie.", es: "Persistido en NVS, se aplica en el próximo arranque. El valor predeterminado {def} es la opción correcta para cualquier dispositivo que transmita audio; las opciones de reposo del módem cambian fiabilidad de audio por ≈30–80 mA ahorrados.", it: "Salvato in NVS, si applica al prossimo avvio. Il valore predefinito {def} è la scelta giusta per qualsiasi dispositivo che trasmetta audio; le opzioni di sleep del modem scambiano affidabilità audio con ≈30–80 mA risparmiati.", nl: "Opgeslagen in NVS, geldt bij de volgende start. Standaard {def} is de juiste keuze voor elk apparaat dat audio streamt; de modem-slaapopties ruilen audiostabiliteit in voor ≈30–80 mA minder stroomverbruik.", zh: "保存在 NVS 中，下次启动时生效。默认 {def} 适合任何播放音频流的设备；调制解调器休眠选项会用音频稳定性换取约 30–80 mA 的电流节省。" },
   "wifi.ps.none": { en: "Off", pl: "Wył.", ja: "オフ", de: "Aus", fr: "Arrêt", es: "Apagado", it: "Off", nl: "Uit", zh: "关" },
   "wifi.ps.noneHint": { en: "Best for streaming. Highest power draw.", pl: "Najlepsze do strumieniowania. Najwyższy pobór mocy.", ja: "ストリーミングに最適。消費電力は最大。", de: "Am besten für Streaming. Höchster Stromverbrauch.", fr: "Idéal pour le streaming. Consommation maximale.", es: "Mejor para streaming. Mayor consumo.", it: "Ideale per lo streaming. Consumo massimo.", nl: "Beste voor streaming. Hoogste stroomverbruik.", zh: "最适合串流。功耗最高。" },
   "wifi.ps.min": { en: "Min modem", pl: "Min. modem", ja: "最小モデム", de: "Min. Modem", fr: "Modem min.", es: "Módem mín.", it: "Modem min.", nl: "Min. modem", zh: "最小调制解调器" },
@@ -591,8 +607,7 @@ const MESSAGES = {
   "log.autoscroll": { en: "Autoscroll", pl: "Auto-przewijanie", ja: "自動スクロール", de: "Automatisch scrollen", fr: "Défilement auto", es: "Desplazamiento automático", it: "Scorrimento automatico", nl: "Automatisch scrollen", zh: "自动滚动" },
   "log.pause": { en: "Pause", pl: "Pauza", ja: "一時停止", de: "Pause", fr: "Pause", es: "Pausa", it: "Pausa", nl: "Pauze", zh: "暂停" },
   "log.statsTitle": { en: "Emit [Audio] ring fill, underrun, and dma_wait% stats every 1 s", pl: "Wysyłaj statystyki [Audio] (wypełnienie bufora, underrun, dma_wait%) co 1 s", ja: "[Audio] リング充填、アンダーラン、dma_wait% の統計を 1 秒ごとに出力", de: "[Audio]-Ringfüllung, Underrun und dma_wait%-Statistik jede 1 s ausgeben", fr: "Émettre les stats [Audio] remplissage d’anneau, underrun et dma_wait% toutes les 1 s", es: "Emitir estadísticas [Audio] de llenado de anillo, underrun y dma_wait% cada 1 s", it: "Emetti statistiche [Audio] riempimento anello, underrun e dma_wait% ogni 1 s", nl: "[Audio] ringvulling, underrun en dma_wait%-statistieken elke 1 s uitzenden", zh: "每 1 秒输出 [Audio] 环形缓冲填充、欠载和 dma_wait% 统计" },
-  "log.statsHint1": { en: "Turning", pl: "Włączenie", ja: "ログ中に", de: "Wenn Sie", fr: "Activer", es: "Al activar", it: "Attivare", nl: "Als u", zh: "打开" },
-  "log.statsHint2": { en: "on activates the green heartbeat LED while logging.", pl: "uruchamia zieloną diodę LED bicia serca podczas logowania.", ja: "をオンにすると、緑のハートビート LED が点灯します。", de: " einschalten, leuchtet die grüne Heartbeat-LED während des Loggings.", fr: " allume la LED heartbeat verte pendant le logging.", es: " enciende el LED de latido verde durante el logging.", it: " accende il LED heartbeat verde durante il logging.", nl: " inschakelt, brandt de groene hartslag-LED tijdens het loggen.", zh: "后，记录日志期间绿色心跳 LED 会亮起。" },
+  "log.statsHint": { en: "Turning {log} on activates the green heartbeat LED while logging.", pl: "Włączenie {log} uruchamia zieloną diodę LED bicia serca podczas logowania.", ja: "{log} をオンにすると、ログ中に緑のハートビート LED が点灯します。", de: "Wenn Sie {log} einschalten, leuchtet die grüne Heartbeat-LED während des Loggings.", fr: "Activer {log} allume la LED heartbeat verte pendant le logging.", es: "Al activar {log} se enciende el LED de latido verde durante el logging.", it: "Attivare {log} accende il LED heartbeat verde durante il logging.", nl: "Als u {log} inschakelt, brandt de groene hartslag-LED tijdens het loggen.", zh: "打开 {log} 后，记录日志期间绿色心跳 LED 会亮起。" },
   "log.copy": { en: "Copy", pl: "Kopiuj", ja: "コピー", de: "Kopieren", fr: "Copier", es: "Copiar", it: "Copia", nl: "Kopiëren", zh: "复制" },
   "log.clear": { en: "Clear", pl: "Wyczyść", ja: "クリア", de: "Leeren", fr: "Effacer", es: "Borrar", it: "Cancella", nl: "Wissen", zh: "清除" },
   "log.empty": { en: "No matching lines yet.", pl: "Brak pasujących wpisów.", ja: "一致する行はまだありません。", de: "Noch keine passenden Zeilen.", fr: "Aucune ligne correspondante pour l’instant.", es: "Aún no hay líneas coincidentes.", it: "Nessuna riga corrispondente per ora.", nl: "Nog geen overeenkomende regels.", zh: "还没有匹配的行。" },
@@ -672,6 +687,24 @@ export function t(key, vars) {
     str = str.replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : ""));
   }
   return str;
+}
+
+// Split a translated sentence on {placeholders} so callers can inject
+// links or emphasis without breaking word order in other languages.
+export function tParts(key, vars) {
+  const str = t(key);
+  const out = [];
+  const re = /\{(\w+)\}/g;
+  let last = 0;
+  let match;
+  while ((match = re.exec(str))) {
+    if (match.index > last) out.push(str.slice(last, match.index));
+    const value = vars ? vars[match[1]] : "";
+    out.push(value != null ? value : "");
+    last = match.index + match[0].length;
+  }
+  if (last < str.length) out.push(str.slice(last));
+  return out;
 }
 
 export function airplayVer(state) {

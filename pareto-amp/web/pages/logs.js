@@ -18,7 +18,7 @@
 // side. A broken parse falls back to `level=?, tag=-, msg=<raw>`.
 
 import { html, useEffect, useRef, useState } from "/vendor/htm-preact.mjs";
-import { t, useLang } from "/i18n.js";
+import { t, tParts, useLang } from "/i18n.js";
 
 const LEVELS = [
   { id: "E", label: "Error",   color: "#ff6a6a" },
@@ -263,7 +263,7 @@ export default function Logs({ api, toast }) {
         </div>
       </div>
       <div style="margin-top: var(--sp-2); color: var(--fg-2); font-size: 12px;">
-        ${t("log.statsHint1")} <code>[Audio] 1s log</code> ${t("log.statsHint2")} · ${t("log.uartHint")} · ${t("log.knobHint")}
+        ${tParts("log.statsHint", { log: html`<code>[Audio] 1s log</code>` })} · ${t("log.uartHint")} · ${t("log.knobHint")}
       </div>
     </div>
 

@@ -68,7 +68,8 @@ python3 scripts/mock_device.py
 The mock presents an S3-class device (USB, AirPlay 2, Spotify, no Bluetooth)
 with sample Wi-Fi, EQ, presets, meters, and logs. Mode changes apply
 immediately so pages can be exercised without a reboot. Pass
-`--airplay-version 1` to preview the WROVER AirPlay 1 labels.
+`--airplay-version 1` to preview the WROVER AirPlay 1 labels. The captive
+setup page is at `http://127.0.0.1:8080/setup`.
 
 A plain `python3 -m http.server` in `web/` still renders the shell, but
 API calls 404 and pages stay on their loading state.

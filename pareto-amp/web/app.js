@@ -5,7 +5,7 @@
 import { html, render, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { startRouter, onRouteChange, currentRoute, navigate } from "/router.js";
 import { api } from "/api.js";
-import { t, useLang, setLang, LANGS } from "/i18n.js";
+import { t, tParts, useLang, setLang, LANGS } from "/i18n.js";
 import {
   IcoHome, IcoMode, IcoKnob, IcoNote, IcoFlask, IcoWifi,
   IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon,
@@ -197,10 +197,11 @@ function App() {
       <main class="shell__main">
         ${apOnly ? html`<div class="banner banner--warn" style="margin-bottom:var(--sp-4)">
           <strong>${t("shell.apTitle")}</strong>${" "}
-          ${t("shell.apBody1")}${" "}
-          <a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>${" "}
-          ${t("shell.apBody2")}${" "}<span style="font-family:var(--font-mono)">http://192.168.4.1/</span>${" "}
-          (${apSsid}). ${t("shell.apBody3")}
+          ${tParts("shell.apBody", {
+            wifi: html`<a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>`,
+            url: html`<span style="font-family:var(--font-mono)">http://192.168.4.1/</span>`,
+            ssid: apSsid,
+          })}
         </div>` : ""}
         ${body}
       </main>

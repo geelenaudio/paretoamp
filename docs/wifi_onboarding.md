@@ -55,13 +55,14 @@ instead. The reconnect ladder could still poke STA while APSTA was up.
 - `POST /api/wifi/commit` accepts optional `{ hostname, device_name, snapcast_host, snapcast_port, usb_auto_switch }` (splitting optional `:port` on `snapcast_host`, setting `AudioSource::Usb` when `usb_auto_switch` is true), persists all fields + `wifi_ever_connected_ok` via `commitValidated()`, returns `{ ok, reboot, hostname, redirect_url, ip, ip_url }`, and calls `scheduleRestart(1200)`. 400 if nothing was validated.
 - Legacy `POST /api/wifi` (form-encoded) now probes first and only
   persists+reboots on success, returning `{ok:false, reason, detail}` on
-  failure so the captive page can show `AUTH_FAIL`.
+  failure so the captive page can show `AUTH_FAIL`. Firmware reason codes
+  stay in that form on the portal and in Web UI toasts.
 
 Reason codes: `AUTH_FAIL`, `NO_AP_FOUND`, `ASSOC_FAIL`, `TIMEOUT`, `FAIL`.
 
 ## Extended onboarding UI & OS-aware redirect
 
-Both the inline captive portal (`SETUP_HTML` in `idf_http_server.cpp`) and `#/wifi` (`web/pages/wifi.js` + `web/api.js`) expose:
+Both the inline captive portal (`SETUP_HTML` in `idf_http_server.cpp`) and `#/wifi` (`web/pages/wifi.js` + `web/api.js`) follow the saved language or the browser language on first visit, and expose:
 
 - **Hostname** (`[a-z0-9-]`, up to 31 chars) + **Slave friendly name to hostname** toggle/slider + **Friendly name**
 - **Snapserver** (`host` or `host:port`, default `1704`)

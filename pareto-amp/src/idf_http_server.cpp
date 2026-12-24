@@ -71,6 +71,8 @@ a{color:#8aa890}code{background:#24282c;padding:2px 6px;border-radius:4px;font-f
 // device runs the AP fallback. `/` itself serves the full SPA. Self-contained
 // so it works even when SPIFFS is empty / not yet uploaded. Posts form-encoded
 // creds to `POST /api/wifi`, reads nearby SSIDs from `GET /api/wifi/scan`.
+// UI copy follows the saved `ga-lang` choice or the browser language; firmware
+// reason codes such as AUTH_FAIL are shown as received.
 static const char SETUP_HTML[] = R"raw(<!DOCTYPE html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pareto Amp — Wi-Fi setup</title>
@@ -78,7 +80,8 @@ static const char SETUP_HTML[] = R"raw(<!DOCTYPE html><html lang="en"><head>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;padding:0;background:#16181A;color:#FFFCF2;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:480px;margin:0 auto;padding:24px}
+main{max-width:480px;margin:0 auto;padding:24px;visibility:hidden}
+main.ready{visibility:visible}
 h1{font-size:22px;margin:0 0 4px;letter-spacing:.2px}
 .sub{color:#DEDCD4;margin:0 0 20px;font-size:14px}
 .card{background:#1c1f22;border:1px solid #32383e;border-radius:10px;padding:18px;margin-bottom:14px}
@@ -90,6 +93,9 @@ button{width:100%;padding:12px 14px;border-radius:8px;border:none;background:#8a
 button[disabled]{opacity:.55;cursor:default}
 .row{display:flex;gap:8px;align-items:center}
 .row button{margin:0;flex:0 0 auto;background:#24282c;color:#FFFCF2;width:auto;padding:11px 14px}
+.langrow{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0 0 14px}
+.langrow label{margin:0;white-space:nowrap}
+.langrow select{width:auto;min-width:9.5em;padding:8px 10px}
 .bar{display:inline-block;width:36px;height:6px;background:#24282c;border-radius:3px;vertical-align:middle;margin-left:6px;overflow:hidden}
 .bar i{display:block;height:100%;background:#8aa890}
 .muted{color:#DEDCD4;font-size:13px}
@@ -108,62 +114,204 @@ button[disabled]{opacity:.55;cursor:default}
 .sw input:checked+i:before{transform:translateX(18px)}
 input[readonly]{opacity:.7}
 </style></head><body>
-<main>
-  <h1>Wi-Fi &amp; Device Setup</h1>
-  <p class="sub">Connect to Wi-Fi, set the amplifier name / <code>.local</code> address, and configure Snapserver &amp; USB Auto-Switch.</p>
+<main id="page">
+  <div class="langrow">
+    <label for="lang" data-i18n="lang">Language</label>
+    <select id="lang" aria-label="Language"><option value="en">English</option><option value="pl">Polski</option><option value="ja">日本語</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="es">Español</option><option value="it">Italiano</option><option value="nl">Nederlands</option><option value="zh">中文</option></select>
+  </div>
+  <h1 data-i18n="h1">Wi-Fi &amp; Device Setup</h1>
+  <p class="sub" data-i18n="sub">Connect to Wi-Fi, set the amplifier name / <code>.local</code> address, and configure Snapserver &amp; USB Auto-Switch.</p>
   <form id="f" class="card" autocomplete="off">
-    <label for="ssid">Network <span id="status" class="muted"></span></label>
+    <label for="ssid"><span data-i18n="network">Network</span> <span id="status" class="muted"></span></label>
     <div class="row">
       <select id="ssid" name="ssid"><option value="">Scanning…</option></select>
       <button type="button" id="rescan" title="Rescan">↻</button>
       <button type="button" id="manual" title="Type SSID manually">A</button>
     </div>
     <input id="ssid_text" name="ssid_text" placeholder="Network name" style="display:none;margin-top:8px" />
-    <label for="pass">Password</label>
+    <label for="pass" data-i18n="pass">Password</label>
     <input id="pass" name="pass" type="password" autocomplete="new-password" />
-    <label for="host">Hostname <span class="muted" id="hosthint"></span></label>
+    <label for="host"><span data-i18n="host">Hostname</span> <span class="muted" id="hosthint"></span></label>
     <input id="host" name="host" maxlength="31" placeholder="e.g. living-room" />
     <label class="swrow">
       <span class="sw"><input type="checkbox" id="slave" checked /><i></i></span>
-      <span>Slave friendly name to hostname</span>
+      <span data-i18n="slave">Slave friendly name to hostname</span>
     </label>
-    <label for="dname">Friendly name</label>
+    <label for="dname" data-i18n="dname">Friendly name</label>
     <input id="dname" name="dname" maxlength="31" placeholder="Pareto Amp" readonly />
-    <label for="snap">Snapserver <span class="muted">(optional, host or host:port)</span></label>
+    <label for="snap"><span data-i18n="snap">Snapserver</span> <span class="muted" data-i18n="snapOpt">(optional, host or host:port)</span></label>
     <input id="snap" name="snap" maxlength="63" placeholder="192.168.0.152" />
     <label class="swrow" id="usb_asw_row">
       <span class="sw"><input type="checkbox" id="usb_asw" checked /><i></i></span>
-      <span>Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays</span>
+      <span data-i18n="usb">Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays</span>
     </label>
     <div id="err" class="err"></div>
-    <button id="save" type="submit">Validate &amp; save</button>
+    <button id="save" type="submit" data-i18n="save">Validate &amp; save</button>
   </form>
   <div id="busy" class="card busy">
     <div class="spinner"></div>
     <div id="busymsg">Checking credentials…</div>
-    <p class="muted">Reconnecting to <span id="targetssid">your network</span> — opening <a id="redir" href="/" style="color:#8aa890;word-break:break-all;font-weight:600">device</a> in <span id="cd">8</span> s.</p>
-    <p id="altwrap" class="muted" style="display:none;margin-top:6px">Also at: <a id="redir_alt" href="/" style="color:#8aa890;word-break:break-all"></a></p>
+    <p class="muted" id="reconnect"></p>
+    <p id="altwrap" class="muted" style="display:none;margin-top:6px"></p>
     <button type="button" id="copybtn" style="margin-top:12px;background:#24282c;border:1px solid #434a52">Copy address</button>
-    <p id="cna_hint" class="muted" style="display:none;margin-top:10px;font-size:12px">On Android/iOS, hold-to-copy or tap <strong>Copy address</strong>, then open it in Chrome/Safari if this Wi-Fi popup closes.</p>
+    <p id="cna_hint" class="muted" style="display:none;margin-top:10px;font-size:12px"></p>
   </div>
-  <p id="foot" class="muted" style="margin-top:16px">
-    <a href="/index.html#/overview" style="color:#8aa890">Open full controls</a>
-    — volume, EQ, audio routing, and the rest of the amp UI at 192.168.4.1.
-  </p>
+  <p id="foot" class="muted" style="margin-top:16px"></p>
 </main>
 <script>
 (function(){
+  var LANGS=[{"id":"en","native":"English"},{"id":"pl","native":"Polski"},{"id":"ja","native":"日本語"},{"id":"de","native":"Deutsch"},{"id":"fr","native":"Français"},{"id":"es","native":"Español"},{"id":"it","native":"Italiano"},{"id":"nl","native":"Nederlands"},{"id":"zh","native":"中文"}];
+  var I18N={"en":{"lang":"Language","network":"Network","scanning":"Scanning…","rescan":"Rescan","manual":"Type SSID manually","ssidPh":"Network name (SSID)","pass":"Password","host":"Hostname","hostPh":"e.g. living-room","slave":"Slave friendly name to hostname","dname":"Friendly name","snapOpt":"(optional, host or host:port)","usb":"Keep USB soundcard active by default; mute USB when Snapcast, AirPlay 2, DLNA, or Spotify plays","save":"Validate & save","noNets":"No networks found","pickErr":"Pick or type a network name first.","hostErr":"Hostname must be 1–31 chars [a-z0-9-], no leading/trailing hyphen.","valOk":"Credentials validated. Saving and rebooting…","valFail":"Validate failed: {msg}","title":"Pareto Amp — Wi-Fi setup","h1":"Wi-Fi & Device Setup","sub":"Connect to Wi-Fi, set the amplifier name / .local address, and configure Snapserver & USB Auto-Switch.","snap":"Snapserver","checking":"Checking credentials…","reconnect":"Reconnecting to {ssid} — opening {url} in {n} s.","yourNet":"your network","device":"device","alsoAt":"Also at: {url}","copy":"Copy address","copied":"Copied: {url}","cna":"On Android/iOS, hold-to-copy or tap {copy}, then open it in Chrome/Safari if this Wi-Fi popup closes.","openFull":"Open full controls","foot":"{full} — volume, EQ, audio routing, and the rest of the amp UI at 192.168.4.1.","scanFail":"Scan failed","nearby":"{n} nearby"},"pl":{"lang":"Język","network":"Sieć","scanning":"Skanowanie…","rescan":"Skanuj ponownie","manual":"Wpisz SSID ręcznie","ssidPh":"Nazwa sieci (SSID)","pass":"Hasło","host":"Nazwa hosta","hostPh":"np. salon","slave":"Powiąż przyjazną nazwę z nazwą hosta","dname":"Przyjazna nazwa","snapOpt":"(opcjonalne, host lub host:port)","usb":"Domyślnie utrzymuj kartę USB aktywną; wycisz USB, gdy gra Snapcast, AirPlay 2, DLNA lub Spotify","save":"Sprawdź i zapisz","noNets":"Nie znaleziono sieci","pickErr":"Najpierw wybierz lub wpisz nazwę sieci.","hostErr":"Nazwa hosta musi mieć 1–31 znaków [a-z0-9-] bez myślnika na początku/końcu.","valOk":"Dane poprawne. Zapisywanie i restart…","valFail":"Błąd weryfikacji: {msg}","title":"Pareto Amp — konfiguracja Wi-Fi","h1":"Konfiguracja Wi-Fi i urządzenia","sub":"Połącz z Wi-Fi, ustaw nazwę wzmacniacza / adres .local oraz skonfiguruj Snapserver i automatyczne przełączanie USB.","snap":"Snapserver","checking":"Sprawdzanie danych logowania…","reconnect":"Ponowne łączenie z {ssid} — otwieranie {url} za {n} s.","yourNet":"Twoją sieć","device":"urządzenie","alsoAt":"Także pod adresem: {url}","copy":"Kopiuj adres","copied":"Skopiowano: {url}","cna":"Na Androidzie/iOS przytrzymaj, aby skopiować, lub stuknij {copy}, a potem otwórz adres w Chrome/Safari, jeśli to okno Wi-Fi się zamknie.","openFull":"Otwórz pełne sterowanie","foot":"{full} — głośność, EQ, routing audio i reszta interfejsu wzmacniacza pod adresem 192.168.4.1.","scanFail":"Skanowanie nie powiodło się","nearby":"{n} w pobliżu"},"ja":{"lang":"言語","network":"ネットワーク","scanning":"スキャン中…","rescan":"再スキャン","manual":"SSID を手入力","ssidPh":"ネットワーク名（SSID）","pass":"パスワード","host":"ホスト名","hostPh":"例: living-room","slave":"デバイス名をホスト名にする","dname":"表示名","snapOpt":"（任意、host または host:port）","usb":"既定で USB サウンドカードを有効のままにし、Snapcast、AirPlay 2、DLNA、Spotify の再生時は USB をミュートする","save":"検証して保存","noNets":"ネットワークが見つかりません","pickErr":"先にネットワーク名を選ぶか入力してください。","hostErr":"ホスト名は 1–31 文字 [a-z0-9-] で、先頭/末尾のハイフンは不可です。","valOk":"認証情報を検証しました。保存して再起動します…","valFail":"検証に失敗: {msg}","title":"Pareto Amp — Wi-Fi 設定","h1":"Wi-Fi と機器の設定","sub":"Wi-Fi に接続し、アンプ名 / .local アドレスを設定して、Snapserver と USB 自動切替を構成します。","snap":"Snapserver","checking":"認証情報を確認しています…","reconnect":"{ssid} に再接続しています。{n} 秒後に {url} を開きます。","yourNet":"ご利用のネットワーク","device":"機器","alsoAt":"別のアドレス: {url}","copy":"アドレスをコピー","copied":"コピーしました: {url}","cna":"Android/iOS では長押しでコピーするか {copy} をタップし、この Wi-Fi ポップアップが閉じたら Chrome/Safari で開いてください。","openFull":"すべての操作を開く","foot":"{full} — 音量、EQ、音声ルーティングなど、アンプ UI の残りは 192.168.4.1 にあります。","scanFail":"スキャンに失敗しました","nearby":"近くに {n} 件"},"de":{"lang":"Sprache","network":"Netz","scanning":"Suche…","rescan":"Erneut suchen","manual":"SSID manuell eingeben","ssidPh":"Netzname (SSID)","pass":"Passwort","host":"Hostname","hostPh":"z. B. living-room","slave":"Anzeigename als Hostname verwenden","dname":"Anzeigename","snapOpt":"(optional, Host oder Host:Port)","usb":"USB-Soundkarte standardmäßig aktiv lassen; USB stummschalten, wenn Snapcast, AirPlay 2, DLNA oder Spotify spielt","save":"Prüfen und speichern","noNets":"Keine Netze gefunden","pickErr":"Wählen oder geben Sie zuerst einen Netznamen ein.","hostErr":"Hostname muss 1–31 Zeichen [a-z0-9-] sein, ohne führenden/abschließenden Bindestrich.","valOk":"Zugangsdaten geprüft. Speichern und Neustart…","valFail":"Prüfung fehlgeschlagen: {msg}","title":"Pareto Amp — WLAN-Einrichtung","h1":"WLAN- und Geräteeinrichtung","sub":"Mit dem WLAN verbinden, Verstärkername / .local-Adresse setzen und Snapserver sowie USB-Auto-Switch einrichten.","snap":"Snapserver","checking":"Zugangsdaten werden geprüft…","reconnect":"Erneute Verbindung mit {ssid} — {url} wird in {n} s geöffnet.","yourNet":"Ihr Netz","device":"Gerät","alsoAt":"Auch unter: {url}","copy":"Adresse kopieren","copied":"Kopiert: {url}","cna":"Auf Android/iOS lange drücken zum Kopieren oder {copy} tippen und die Adresse in Chrome/Safari öffnen, falls dieses WLAN-Fenster schließt.","openFull":"Vollständige Steuerung öffnen","foot":"{full} — Lautstärke, EQ, Audio-Routing und die übrige Verstärker-UI unter 192.168.4.1.","scanFail":"Suche fehlgeschlagen","nearby":"{n} in der Nähe"},"fr":{"lang":"Langue","network":"Réseau","scanning":"Recherche…","rescan":"Relancer la recherche","manual":"Saisir le SSID manuellement","ssidPh":"Nom du réseau (SSID)","pass":"Mot de passe","host":"Nom d’hôte","hostPh":"ex. living-room","slave":"Utiliser le nom de l’appareil comme nom d’hôte","dname":"Nom convivial","snapOpt":"(optionnel, hôte ou hôte:port)","usb":"Garder la carte son USB active par défaut ; couper l’USB lorsque Snapcast, AirPlay 2, DLNA ou Spotify joue","save":"Valider et enregistrer","noNets":"Aucun réseau trouvé","pickErr":"Choisissez ou saisissez d’abord un nom de réseau.","hostErr":"Le nom d’hôte doit faire 1–31 caractères [a-z0-9-], sans tiret initial/final.","valOk":"Identifiants validés. Enregistrement et redémarrage…","valFail":"Échec de la validation : {msg}","title":"Pareto Amp — configuration Wi-Fi","h1":"Configuration Wi-Fi et appareil","sub":"Connectez-vous au Wi-Fi, définissez le nom de l’ampli / l’adresse .local, et configurez Snapserver et le basculement USB.","snap":"Snapserver","checking":"Vérification des identifiants…","reconnect":"Reconnexion à {ssid} — ouverture de {url} dans {n} s.","yourNet":"votre réseau","device":"appareil","alsoAt":"Aussi à : {url}","copy":"Copier l’adresse","copied":"Copié : {url}","cna":"Sur Android/iOS, maintenez pour copier ou touchez {copy}, puis ouvrez l’adresse dans Chrome/Safari si cette fenêtre Wi-Fi se ferme.","openFull":"Ouvrir les commandes complètes","foot":"{full} — volume, EQ, routage audio et le reste de l’interface de l’ampli sur 192.168.4.1.","scanFail":"Échec de la recherche","nearby":"{n} à proximité"},"es":{"lang":"Idioma","network":"Red","scanning":"Explorando…","rescan":"Volver a explorar","manual":"Escribir SSID manualmente","ssidPh":"Nombre de red (SSID)","pass":"Contraseña","host":"Nombre de host","hostPh":"p. ej. living-room","slave":"Usar el nombre del dispositivo como nombre de host","dname":"Nombre descriptivo","snapOpt":"(opcional, host o host:puerto)","usb":"Mantener la tarjeta USB activa por defecto; silenciar USB cuando suene Snapcast, AirPlay 2, DLNA o Spotify","save":"Validar y guardar","noNets":"No se encontraron redes","pickErr":"Elija o escriba primero un nombre de red.","hostErr":"El nombre de host debe tener 1–31 caracteres [a-z0-9-], sin guion inicial/final.","valOk":"Credenciales validadas. Guardando y reiniciando…","valFail":"Validación fallida: {msg}","title":"Pareto Amp — configuración Wi-Fi","h1":"Configuración de Wi-Fi y dispositivo","sub":"Conéctese al Wi-Fi, defina el nombre del amplificador / la dirección .local y configure Snapserver y el cambio automático USB.","snap":"Snapserver","checking":"Comprobando credenciales…","reconnect":"Reconectando a {ssid}: se abrirá {url} en {n} s.","yourNet":"su red","device":"dispositivo","alsoAt":"También en: {url}","copy":"Copiar dirección","copied":"Copiado: {url}","cna":"En Android/iOS, mantenga pulsado para copiar o toque {copy} y ábrala en Chrome/Safari si se cierra esta ventana de Wi-Fi.","openFull":"Abrir controles completos","foot":"{full}: volumen, EQ, enrutado de audio y el resto de la interfaz del amplificador en 192.168.4.1.","scanFail":"Error al explorar","nearby":"{n} cercanas"},"it":{"lang":"Lingua","network":"Rete","scanning":"Scansione…","rescan":"Riesegui scansione","manual":"Digita SSID manualmente","ssidPh":"Nome rete (SSID)","pass":"Password","host":"Hostname","hostPh":"es. living-room","slave":"Usa il nome del dispositivo come hostname","dname":"Nome descrittivo","snapOpt":"(opzionale, host o host:porta)","usb":"Mantieni la scheda USB attiva per impostazione predefinita; silenzia USB quando suona Snapcast, AirPlay 2, DLNA o Spotify","save":"Convalida e salva","noNets":"Nessuna rete trovata","pickErr":"Scegli o digita prima un nome di rete.","hostErr":"L’hostname deve essere di 1–31 caratteri [a-z0-9-], senza trattino iniziale/finale.","valOk":"Credenziali convalidate. Salvataggio e riavvio…","valFail":"Convalida non riuscita: {msg}","title":"Pareto Amp — configurazione Wi-Fi","h1":"Configurazione Wi-Fi e dispositivo","sub":"Collegati al Wi-Fi, imposta il nome dell’amplificatore / l’indirizzo .local e configura Snapserver e lo switch automatico USB.","snap":"Snapserver","checking":"Verifica delle credenziali…","reconnect":"Riconnessione a {ssid}: apertura di {url} tra {n} s.","yourNet":"la tua rete","device":"dispositivo","alsoAt":"Anche su: {url}","copy":"Copia indirizzo","copied":"Copiato: {url}","cna":"Su Android/iOS tieni premuto per copiare o tocca {copy}, poi aprilo in Chrome/Safari se questa finestra Wi-Fi si chiude.","openFull":"Apri i controlli completi","foot":"{full}: volume, EQ, instradamento audio e il resto dell’interfaccia dell’amplificatore su 192.168.4.1.","scanFail":"Scansione non riuscita","nearby":"{n} nelle vicinanze"},"nl":{"lang":"Taal","network":"Netwerk","scanning":"Scannen…","rescan":"Opnieuw scannen","manual":"SSID handmatig typen","ssidPh":"Netwerknaam (SSID)","pass":"Wachtwoord","host":"Hostnaam","hostPh":"bijv. living-room","slave":"Apparaatnaam als hostnaam gebruiken","dname":"Weergavenaam","snapOpt":"(optioneel, host of host:poort)","usb":"USB-geluidskaart standaard actief houden; USB dempen wanneer Snapcast, AirPlay 2, DLNA of Spotify speelt","save":"Valideren en opslaan","noNets":"Geen netwerken gevonden","pickErr":"Kies of typ eerst een netwerknaam.","hostErr":"Hostnaam moet 1–31 tekens [a-z0-9-] zijn, zonder koppelteken aan begin/einde.","valOk":"Inloggegevens gevalideerd. Opslaan en opnieuw starten…","valFail":"Validatie mislukt: {msg}","title":"Pareto Amp — wifi-installatie","h1":"Wifi- en apparaatinstallatie","sub":"Verbind met wifi, stel de versterkernaam / het .local-adres in en configureer Snapserver en USB Auto-Switch.","snap":"Snapserver","checking":"Inloggegevens controleren…","reconnect":"Opnieuw verbinden met {ssid} — {url} wordt over {n} s geopend.","yourNet":"uw netwerk","device":"apparaat","alsoAt":"Ook op: {url}","copy":"Adres kopiëren","copied":"Gekopieerd: {url}","cna":"Op Android/iOS houdt u ingedrukt om te kopiëren of tikt u op {copy}, en opent u het adres in Chrome/Safari als dit wifi-venster sluit.","openFull":"Volledige bediening openen","foot":"{full} — volume, EQ, audiorouting en de rest van de versterker-UI op 192.168.4.1.","scanFail":"Scannen mislukt","nearby":"{n} in de buurt"},"zh":{"lang":"语言","network":"网络","scanning":"正在扫描…","rescan":"重新扫描","manual":"手动输入 SSID","ssidPh":"网络名称（SSID）","pass":"密码","host":"主机名","hostPh":"例如 living-room","slave":"将设备名称用作主机名","dname":"显示名称","snapOpt":"（可选，主机或 主机:端口）","usb":"默认保持 USB 声卡启用；当 Snapcast、AirPlay 2、DLNA 或 Spotify 播放时将 USB 静音","save":"验证并保存","noNets":"未找到网络","pickErr":"请先选择或输入网络名称。","hostErr":"主机名须为 1–31 个字符 [a-z0-9-]，且不能以连字符开头或结尾。","valOk":"凭据已验证。正在保存并重启…","valFail":"验证失败：{msg}","title":"Pareto Amp — Wi-Fi 设置","h1":"Wi-Fi 与设备设置","sub":"连接 Wi-Fi，设置功放名称 / .local 地址，并配置 Snapserver 与 USB 自动切换。","snap":"Snapserver","checking":"正在检查凭据…","reconnect":"正在重新连接到 {ssid} — {n} 秒后打开 {url}。","yourNet":"您的网络","device":"设备","alsoAt":"也可访问：{url}","copy":"复制地址","copied":"已复制：{url}","cna":"在 Android/iOS 上，长按复制或点按 {copy}；如果此 Wi-Fi 弹窗关闭，请在 Chrome/Safari 中打开。","openFull":"打开完整控制","foot":"{full} — 音量、EQ、音频路由以及功放界面的其余功能位于 192.168.4.1。","scanFail":"扫描失败","nearby":"附近 {n} 个"}};
+  var LANG_IDS={};
+  LANGS.forEach(function(item){LANG_IDS[item.id]=1});
+  var lang='en';
+  var lastScan=null;
+  var lastNearby=0;
+  var scanState='idle';
+  var copyUrl='';
+  var copyTimer=null;
+  var currentSsid='';
+  var currentUrl='';
+  var currentAlt='';
+  var countdown=8;
+  function norm(tag){
+    if(!tag)return '';
+    var t=String(tag).toLowerCase().replace(/_/g,'-');
+    if(LANG_IDS[t])return t;
+    var base=t.split('-')[0];
+    if(base==='zh')return 'zh';
+    return LANG_IDS[base]?base:'';
+  }
+  function detect(){
+    try{
+      var saved=localStorage.getItem('ga-lang');
+      if(LANG_IDS[saved])return saved;
+    }catch(e){}
+    var list=(navigator.languages&&navigator.languages.length)?navigator.languages:[navigator.language];
+    for(var i=0;i<list.length;i++){
+      var hit=norm(list[i]);
+      if(hit)return hit;
+    }
+    return 'en';
+  }
+  function t(key,vars){
+    var pack=I18N[lang]||I18N.en;
+    var str=(pack&&pack[key])||(I18N.en&&I18N.en[key])||key;
+    if(vars)str=str.replace(/\{(\w+)\}/g,function(_,k){return vars[k]!=null?String(vars[k]):''});
+    return str;
+  }
+  function fill(el,key,nodes){
+    if(!el)return;
+    var str=t(key);
+    el.textContent='';
+    var re=/\{(\w+)\}/g,last=0,m;
+    while((m=re.exec(str))){
+      if(m.index>last)el.appendChild(document.createTextNode(str.slice(last,m.index)));
+      var n=nodes?nodes[m[1]]:'';
+      if(typeof n==='string'||typeof n==='number')el.appendChild(document.createTextNode(String(n)));
+      else if(n)el.appendChild(n);
+      last=m.index+m[0].length;
+    }
+    if(last<str.length)el.appendChild(document.createTextNode(str.slice(last)));
+  }
   var sel=document.getElementById('ssid'),text=document.getElementById('ssid_text'),
       pass=document.getElementById('pass'),err=document.getElementById('err'),
       st=document.getElementById('status'),f=document.getElementById('f'),
       busy=document.getElementById('busy'),save=document.getElementById('save'),
-      cd=document.getElementById('cd'),tg=document.getElementById('targetssid'),
       rescan=document.getElementById('rescan'),manual=document.getElementById('manual'),
       host=document.getElementById('host'),hosthint=document.getElementById('hosthint'),
       slave=document.getElementById('slave'),dname=document.getElementById('dname'),
       snap=document.getElementById('snap'),usbAsw=document.getElementById('usb_asw'),
-      usbRow=document.getElementById('usb_asw_row'),redir=document.getElementById('redir'),
+      usbRow=document.getElementById('usb_asw_row'),
+      langSel=document.getElementById('lang'),page=document.getElementById('page'),
+      busymsg=document.getElementById('busymsg'),reconnect=document.getElementById('reconnect'),
+      altwrap=document.getElementById('altwrap'),copyBtn=document.getElementById('copybtn'),
+      cnaHint=document.getElementById('cna_hint'),foot=document.getElementById('foot'),
       manualOn=false;
+  function applyStatic(){
+    document.documentElement.lang=lang;
+    document.title=t('title');
+    langSel.value=lang;
+    langSel.setAttribute('aria-label',t('lang'));
+    document.querySelectorAll('[data-i18n]').forEach(function(el){
+      el.textContent=t(el.getAttribute('data-i18n'));
+    });
+    rescan.title=t('rescan');
+    manual.title=t('manual');
+    text.placeholder=t('ssidPh');
+    host.placeholder=t('hostPh');
+    copyBtn.textContent=t('copy');
+    renderScan();
+    renderBusyCopy();
+    renderFoot();
+  }
+  function setLang(next,persist){
+    lang=LANG_IDS[next]?next:'en';
+    if(persist){try{localStorage.setItem('ga-lang',lang)}catch(e){}}
+    applyStatic();
+  }
+  langSel.onchange=function(){setLang(langSel.value,true)};
+  function renderScan(){
+    if(scanState==='scanning'){
+      st.textContent=t('scanning');
+      if(!sel.options.length||!sel.value)sel.innerHTML='<option value="">'+t('scanning')+'</option>';
+      return;
+    }
+    if(scanState==='empty'){
+      sel.innerHTML='<option value="">'+t('noNets')+'</option>';
+      st.textContent='';
+      return;
+    }
+    if(scanState==='fail'){
+      sel.innerHTML='<option value="">'+t('scanFail')+'</option>';
+      st.textContent='';
+      return;
+    }
+    if(scanState==='ok'&&lastScan){
+      var keep=sel.value;
+      sel.innerHTML=lastScan.map(function(n){
+        return '<option value="'+(n.ssid||'').replace(/"/g,'&quot;')+'">'+
+          (n.ssid||'').replace(/</g,'&lt;')+' ('+n.rssi+' dBm'+lockIcon(n.auth)+')</option>'
+      }).join('');
+      if(keep)sel.value=keep;
+      st.textContent=t('nearby',{n:lastNearby});
+    }
+  }
+  function renderBusyCopy(){
+    if(!busy.classList.contains('show')){
+      busymsg.textContent=t('checking');
+      return;
+    }
+    var urlLink=document.createElement('a');
+    urlLink.id='redir';
+    urlLink.href=currentUrl||'/';
+    urlLink.style.cssText='color:#8aa890;word-break:break-all;font-weight:600';
+    urlLink.textContent=currentUrl||t('device');
+    fill(reconnect,'reconnect',{
+      ssid:currentSsid||t('yourNet'),
+      url:urlLink,
+      n:String(Math.max(0,countdown))
+    });
+    if(currentAlt&&currentAlt!==currentUrl){
+      var altLink=document.createElement('a');
+      altLink.id='redir_alt';
+      altLink.href=currentAlt;
+      altLink.style.cssText='color:#8aa890;word-break:break-all';
+      altLink.textContent=currentAlt;
+      fill(altwrap,'alsoAt',{url:altLink});
+      altwrap.style.display='';
+    }
+    var copyStrong=document.createElement('strong');
+    copyStrong.textContent=t('copy');
+    fill(cnaHint,'cna',{copy:copyStrong});
+  }
+  function renderFoot(){
+    var full=document.createElement('a');
+    full.href='/index.html#/overview';
+    full.style.color='#8aa890';
+    full.textContent=t('openFull');
+    fill(foot,'foot',{full:full});
+  }
   function normHost(v){return (v||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,31)}
   function validHost(v){return /^[a-z0-9](?:[a-z0-9-]{0,29}[a-z0-9])?$/.test(v)}
   function syncSlave(){
@@ -210,34 +358,48 @@ input[readonly]{opacity:.7}
   manual.onclick=function(){setManual(!manualOn)};
   function lockIcon(auth){return auth>0?' \u{1F512}':''}
   function refresh(){
-    st.textContent='Scanning…';
-    sel.innerHTML='<option value="">Scanning…</option>';
+    scanState='scanning';
+    renderScan();
     fetch('/api/wifi/scan').then(function(r){return r.json()}).then(function(j){
       var nets=(j&&j.networks)||[];
-      if(!nets.length){sel.innerHTML='<option value="">No networks found</option>';st.textContent='';setManual(true);return}
-      sel.innerHTML=nets.map(function(n){
-        return '<option value="'+(n.ssid||'').replace(/"/g,'&quot;')+'">'+
-          (n.ssid||'').replace(/</g,'&lt;')+' ('+n.rssi+' dBm'+lockIcon(n.auth)+')</option>'
-      }).join('');
-      st.textContent=nets.length+' nearby';
+      if(!nets.length){scanState='empty';lastScan=[];renderScan();setManual(true);return}
+      lastScan=nets;lastNearby=nets.length;scanState='ok';
+      renderScan();
     }).catch(function(){
-      sel.innerHTML='<option value="">Scan failed</option>';
-      st.textContent='';
+      scanState='fail';lastScan=[];
+      renderScan();
       setManual(true);
     });
   }
   rescan.onclick=function(e){e.preventDefault();refresh()};
-  refresh();
+  function copyText(txt){
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(txt).catch(function(){});
+    }
+    var ta=document.createElement('textarea');
+    ta.value=txt;ta.setAttribute('readonly','');
+    ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy')}catch(_e){}
+    document.body.removeChild(ta);
+  }
+  copyBtn.onclick=function(){
+    if(!copyUrl)return;
+    copyText(copyUrl);
+    copyBtn.textContent=t('copied',{url:copyUrl});
+    if(copyTimer)clearTimeout(copyTimer);
+    copyTimer=setTimeout(function(){copyBtn.textContent=t('copy')},2000);
+  };
   f.onsubmit=function(e){
     e.preventDefault();
     var ssid=manualOn?text.value.trim():sel.value;
-    if(!ssid){err.textContent='Pick or type a network name.';return}
+    if(!ssid){err.textContent=t('pickErr');return}
     var hVal=normHost(host.value);
-    if(!validHost(hVal)){err.textContent='Hostname must be 1-31 chars [a-z0-9-], no leading/trailing hyphen.';return}
+    if(!validHost(hVal)){err.textContent=t('hostErr');return}
     var nVal=slave.checked?hVal:(dname.value.trim()||hVal);
     err.textContent='';
     save.disabled=true;
-    var busymsg=document.getElementById('busymsg');
+    busymsg.textContent=t('checking');
     fetch('/api/wifi/validate',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({ssid:ssid,pass:pass.value})})
       .then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
@@ -249,41 +411,24 @@ input[readonly]{opacity:.7}
           save.disabled=false;
           return;
         }
-        busymsg.textContent='Wi-Fi credentials validated. Saving and rebooting…';
+        busymsg.textContent=t('valOk');
         var isWin=/Windows/i.test(navigator.userAgent||'');
         var mdnsUrl='http://'+hVal+'.local/';
         var ipUrl=(x.j&&x.j.ip)?('http://'+x.j.ip+'/'):'';
-        var url=(!isWin&&ipUrl)?ipUrl:mdnsUrl;
-        var altUrl=(!isWin&&ipUrl)?mdnsUrl:ipUrl;
-        var altWrap=document.getElementById('altwrap'),redirAlt=document.getElementById('redir_alt'),
-            foot=document.getElementById('foot'),cnaHint=document.getElementById('cna_hint'),
-            copyBtn=document.getElementById('copybtn');
+        currentUrl=(!isWin&&ipUrl)?ipUrl:mdnsUrl;
+        currentAlt=(!isWin&&ipUrl)?mdnsUrl:ipUrl;
+        currentSsid=ssid;
+        copyUrl=currentUrl;
+        countdown=8;
         function setUrls(u,a){
-          redir.href=u;redir.textContent=u;
-          if(a&&a!==u){redirAlt.href=a;redirAlt.textContent=a;altWrap.style.display=''}
+          currentUrl=u;currentAlt=a||'';copyUrl=u;
+          renderBusyCopy();
         }
-        function copyText(txt){
-          if(navigator.clipboard&&navigator.clipboard.writeText){
-            navigator.clipboard.writeText(txt).catch(function(){});
-          }
-          var ta=document.createElement('textarea');
-          ta.value=txt;ta.setAttribute('readonly','');
-          ta.style.position='fixed';ta.style.opacity='0';
-          document.body.appendChild(ta);ta.select();
-          try{document.execCommand('copy')}catch(_e){}
-          document.body.removeChild(ta);
-        }
-        if(copyBtn){
-          copyBtn.onclick=function(){
-            copyText(url);
-            copyBtn.textContent='Copied: '+url;
-            setTimeout(function(){copyBtn.textContent='Copy address'},2000);
-          };
-        }
-        setUrls(url,altUrl);
-        if(!isWin&&cnaHint)cnaHint.style.display='';
-        if(foot)foot.style.display='none';
-        f.style.display='none';busy.classList.add('show');tg.textContent=ssid;
+        setUrls(currentUrl,currentAlt);
+        if(!isWin)cnaHint.style.display='';
+        foot.style.display='none';
+        f.style.display='none';busy.classList.add('show');
+        renderBusyCopy();
         var payload={hostname:hVal,device_name:nVal,snapcast_host:snap.value.trim()};
         if(usbRow.style.display!=='none')payload.usb_auto_switch=!!usbAsw.checked;
         return fetch('/api/wifi/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
@@ -292,28 +437,30 @@ input[readonly]{opacity:.7}
             if(c){
               if(c.redirect_url)mdnsUrl=c.redirect_url;
               if(c.ip_url)ipUrl=c.ip_url;
-              url=(!isWin&&ipUrl)?ipUrl:mdnsUrl;
-              altUrl=(!isWin&&ipUrl)?mdnsUrl:ipUrl;
-              setUrls(url,altUrl);
+              setUrls((!isWin&&ipUrl)?ipUrl:mdnsUrl,(!isWin&&ipUrl)?mdnsUrl:ipUrl);
             }
-            var n=8,done=false;cd.textContent=n;
-            function go(){if(done)return;done=true;window.location.href=url}
+            var n=8,done=false;countdown=n;
+            function go(){if(done)return;done=true;window.location.href=currentUrl}
             function probeOne(u){
               var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
               var to=ctrl?setTimeout(function(){ctrl.abort()},900):null;
               return fetch(u+'api/status',{mode:'no-cors',cache:'no-store',signal:ctrl?ctrl.signal:undefined})
-                .then(function(){if(to)clearTimeout(to);clearInterval(t);url=u;go()})
+                .then(function(){if(to)clearTimeout(to);clearInterval(tm);currentUrl=u;copyUrl=u;go()})
                 .catch(function(){if(to)clearTimeout(to)});
             }
-            var t=setInterval(function(){
-              n--;cd.textContent=Math.max(0,n);
-              if(n<=4&&n>0)probeOne(url);
-              if(n<=0){clearInterval(t);go()}
+            var tm=setInterval(function(){
+              n--;countdown=Math.max(0,n);
+              renderBusyCopy();
+              if(n<=4&&n>0)probeOne(currentUrl);
+              if(n<=0){clearInterval(tm);go()}
             },1000);
           });
       })
-      .catch(function(e2){err.textContent='Validate failed: '+e2;save.disabled=false});
+      .catch(function(e2){err.textContent=t('valFail',{msg:String(e2)});save.disabled=false});
   };
+  setLang(detect(),false);
+  page.classList.add('ready');
+  refresh();
 })();
 </script>
 </body></html>)raw";

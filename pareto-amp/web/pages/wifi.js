@@ -15,7 +15,7 @@
 // is reflected immediately.
 
 import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
-import { t, useLang } from "/i18n.js";
+import { t, tParts, useLang } from "/i18n.js";
 
 // Wi-Fi power-save options. `value` matches the firmware's wire format
 // (POST /api/wifi/power-save accepts these strings); `label` is what the
@@ -440,7 +440,7 @@ export default function Wifi({ api, toast }) {
             : ((WIFI_PS_OPTIONS.find((o) => o.value === ps) || {}).hintKey ? t(WIFI_PS_OPTIONS.find((o) => o.value === ps).hintKey) : "")}
         </div>
         <div class="page__subtitle" style="margin-top:6px">
-          ${t("wifi.psNote1")} <strong>${t("wifi.ps.none")}</strong> ${t("wifi.psNote2")}
+          ${tParts("wifi.psNote", { def: html`<strong>${t("wifi.ps.none")}</strong>` })}
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 // Audio test bench: signal generators + guided checks (POST /api/test-tone).
 
 import { html, useEffect, useState, useRef } from "/vendor/htm-preact.mjs";
-import { t, useLang } from "/i18n.js";
+import { t, tParts, useLang } from "/i18n.js";
 
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
@@ -158,12 +158,15 @@ export default function TestTone({ api, toast }) {
   return html`
     <h1 class="page__title">${t("test.title")}</h1>
     <p class="page__subtitle">
-      ${t("test.subtitle1")} <strong>${t("ov.mode.test")}</strong> ${t("test.subtitle2")} <a href="/mode">${t("nav.mode")}</a> ${t("test.subtitle3")}
+      ${tParts("test.subtitle", {
+        bench: html`<strong>${t("ov.mode.test")}</strong>`,
+        mode: html`<a href="/mode">${t("nav.mode")}</a>`,
+      })}
     </p>
 
     ${!active
       ? html`<div class="banner banner--warn" style="margin-bottom: var(--sp-4)">
-          ${t("test.notActive1")} <code>${state.mode || "?"}</code>. ${t("test.notActive2")}
+          ${tParts("test.notActive", { mode: html`<code>${state.mode || "?"}</code>` })}
         </div>`
       : ""}
 
@@ -171,8 +174,9 @@ export default function TestTone({ api, toast }) {
       class="banner banner--warn"
       style="margin-bottom: var(--sp-4); border-left: 3px solid var(--accent-warn, #e8a849)"
     >
-      <strong>${t("test.warnStrong")}</strong> ${t("test.warnBody1")}
-      <strong>−30 dB</strong> ${t("test.warnBody2")}
+      <strong>${t("test.warnStrong")}</strong> ${tParts("test.warnBody", {
+        level: html`<strong>−30 dB</strong>`,
+      })}
     </div>
 
     ${active
