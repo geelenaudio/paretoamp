@@ -32,8 +32,9 @@
 //      Transitions between Stopped / Playing / Paused / Transitioning
 //      triggered by SOAP actions. The only "loaded" content is a
 //      currentURI + metadata blob; the actual bytes are pulled by the
-//      MP3 streamer (idf_mp3_streamer) which is started from `play()`
-//      and stopped from `stop()` / `pause()`.
+//      MP3 streamer (idf_mp3_streamer) which is started from `play()`,
+//      paused (keeping byte offset and position) from `pause()`,
+//      resumed from `resume()`, and stopped from `stop()`.
 //
 // Thread model:
 //   - SSDP runs in its own LWIP-safe task (prio 4 on core 0, tied to the

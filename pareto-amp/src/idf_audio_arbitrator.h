@@ -6,7 +6,8 @@
 // Coordinates AudioEngine ownership among a default fallback owner (Snapclient
 // in Network mode, or Usb soundcard in USB + Auto-Switch mode) and active
 // network sources (AirPlay 1, DLNA, Spotify Connect, or non-silent Snapclient)
-// without rebooting, including an 8-second grace timer after direct casts stop.
+// without rebooting, including a default 4-second grace timer after direct
+// casts stop (configurable via arb_grace_ms).
 
 #pragma once
 
@@ -62,11 +63,19 @@ class AudioArbitrator {
   bool isEnabled() const;
   void applyMixer(bool airplay, bool dlna, bool spotify, bool snapclient);
 
-  bool requestOwnership(ArbOwner requester);
+  /** Take engine ownership. When `requester` already owns the engine, the
+   *  ring is left intact unless `flush_if_same` is true. DLNA Play re-requests
+   *  while already owner, so a same-owner DLNA request always flushes. */
+  bool requestOwnership(ArbOwner requester, bool flush_if_same = false);
   void releaseOwnership(ArbOwner releaser);
   void onProtocolMuteChanged(ArbOwner owner, bool muted);
   bool isInMuteGrace(ArbOwner owner) const;
 
+  /** Snapshot of whether `caller` currently owns the engine.
+   *  This is racy versus a later `feedPCM()`: ownership can change between
+   *  the check and the write. USB closes that window with `feedEpoch()` +
+   *  `feedPCMIfEpoch()`. Other producers should treat a true result as
+   *  advisory and re-check, or feed through the epoch helper. */
   bool canFeed(ArbOwner caller) const;
   bool isSnapclientPaused() const;
 
@@ -88,7 +97,7 @@ class AudioArbitrator {
   void setEnabled(bool) {}
   bool isEnabled() const { return false; }
   void applyMixer(bool, bool, bool, bool) {}
-  bool requestOwnership(ArbOwner r) { return r == ArbOwner::Snapclient; }
+  bool requestOwnership(ArbOwner r, bool = false) { return r == ArbOwner::Snapclient; }
   void releaseOwnership(ArbOwner) {}
   void onProtocolMuteChanged(ArbOwner, bool) {}
   bool isInMuteGrace(ArbOwner) const { return false; }

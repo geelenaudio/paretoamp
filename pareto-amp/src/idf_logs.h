@@ -5,10 +5,13 @@
 //   2. a FreeRTOS ring buffer consumed by the SSE handler.
 //
 // The ring buffer holds N most-recent formatted lines. On SSE connect the
-// handler replays the snapshot, then blocks on the ring for new entries.
-// A single-subscriber rule is enforced by CAS on a flag so an accidental
-// second EventSource doesn't fan out logs to both (which would split the
-// buffer unpredictably).
+// handler replays the current ring contents, then blocks on the ring for
+// new entries.
+//
+// Only one subscriber is active at a time. A new `/api/logs/stream`
+// connection bumps a monotonic epoch; the previous streaming task sees
+// the drift and exits (last-writer-wins). That lets a fresh reload take
+// over even if a stale tab is still holding a half-dead socket.
 //
 // Storage shape is "raw lines" rather than parsed {level, tag, msg}
 // structs: we hand the client everything the UART saw and let the JS

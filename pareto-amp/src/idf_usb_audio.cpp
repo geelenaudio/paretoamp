@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Geelen Audio contributors
 //
 // USB Audio Class playback producer. Host PCM → StreamBuffer → usb_pump
-// (Core 1 prio 12) → resample to 44.1 kHz → AudioEngine::feedPCM.
+// (Core 1 prio 16) → resample to 44.1 kHz → AudioEngine::feedPCM.
 //
 // UAC is implemented with espressif/usb_device_uac (TinyUSB). esp_tinyusb
 // does not expose the AUDIO class; mixing it with usb_device_uac is
@@ -27,6 +27,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "driver/usb_serial_jtag.h"
 #include "soc/soc.h"
@@ -71,6 +72,7 @@ int16_t s_resample_out[280 * 2];
 uint8_t s_dump_buf[256];
 
 std::atomic<bool> s_up{false};
+std::atomic<bool> s_mounted{false};
 std::atomic<bool> s_streaming{false};
 std::atomic<bool> s_streaming_evt_pending{false};
 std::atomic<uint64_t> s_last_pcm_us{0};
@@ -99,6 +101,7 @@ uint32_t s_active_frames = 0;
 size_t s_stat_fill_min = SIZE_MAX;
 size_t s_stat_fill_max = 0;
 uint32_t s_stat_sb_drops = 0;
+uint64_t s_last_overflow_log_us = 0;
 
 // HID Consumer Control host volume/mute/media sync (runs off audio/encoder path via esp_timer).
 constexpr uint16_t kHidUsageNone      = 0x0000;
@@ -302,6 +305,40 @@ void releaseUsbSerialJtag() {
 #endif
   ESP_LOGI(TAG, "released USB-Serial-JTAG pad for TinyUSB OTG");
 #endif
+}
+
+void restoreUsbSerialJtag() {
+#ifdef CONFIG_SOC_USB_SERIAL_JTAG_SUPPORTED
+  // esp_restart() does not reset USB PHY / pad state. Re-enable the pad and
+  // driver so /dev/ttyACM0 comes back without a cable reseat.
+#if defined(USB_SERIAL_JTAG_CONF0_REG) && defined(USB_SERIAL_JTAG_USB_PAD_ENABLE)
+  SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_USB_PAD_ENABLE);
+#endif
+  if (!usb_serial_jtag_is_driver_installed()) {
+    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    const esp_err_t err = usb_serial_jtag_driver_install(&cfg);
+    if (err != ESP_OK) {
+      ESP_LOGW(TAG, "USB-Serial-JTAG driver restore failed: %s", esp_err_to_name(err));
+    }
+  }
+  ESP_LOGI(TAG, "restored USB-Serial-JTAG pad");
+#endif
+}
+
+void onUsbMountChanged(bool mounted) {
+  const bool was = s_mounted.exchange(mounted, std::memory_order_acq_rel);
+  if (mounted && !was) {
+    eventPost(EV_USB_MOUNTED, nullptr, 0);
+    ESP_LOGI(TAG, "USB host enumerated the UAC gadget");
+  } else if (!mounted && was) {
+    s_pcm_flush.store(true, std::memory_order_release);
+    s_streaming.store(false, std::memory_order_relaxed);
+    ESP_LOGI(TAG, "USB host unmounted the UAC gadget");
+  }
+}
+
+void usbShutdownRestore(void) {
+  usbAudioEnd();
 }
 
 esp_err_t uacOutputCb(uint8_t* buf, size_t len, void* /*ctx*/) {
@@ -642,7 +679,11 @@ void pumpTask(void* /*arg*/) {
     const uint32_t drops = s_sb_drops.exchange(0, std::memory_order_relaxed);
     if (drops > 0) {
       s_stat_sb_drops += drops;
-      ESP_LOGW(TAG, "pcm StreamBuffer overflow drops=%lu", (unsigned long)drops);
+      const uint64_t t_drop = (uint64_t)esp_timer_get_time();
+      if (s_last_overflow_log_us == 0 || (t_drop - s_last_overflow_log_us) >= 1000000ULL) {
+        s_last_overflow_log_us = t_drop;
+        ESP_LOGW(TAG, "pcm StreamBuffer overflow drops=%lu", (unsigned long)drops);
+      }
     }
     const size_t total = prefix + n;
     const size_t aligned = total & ~(size_t)3;
@@ -681,11 +722,7 @@ void pumpTask(void* /*arg*/) {
 
 }  // namespace
 
-bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* device_name) {
-  if (s_up.load(std::memory_order_relaxed)) return true;
-  if (!engine) return false;
-  s_engine = engine;
-  s_cfg = cfg;
+void applyUsbIdentity(const char* device_name) {
   const char* prod_name = (device_name && device_name[0]) ? device_name : kDefaultDeviceName;
   char host[HOSTNAME_MAX] = {0};
   if (s_cfg) s_cfg->getHostname(host, sizeof(host));
@@ -712,7 +749,16 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
   char serial_hex[20] = {0};
   snprintf(serial_hex, sizeof(serial_hex), "%016llX", (unsigned long long)fnv);
   uac_device_set_identity(prod_name, serial_hex);
+}
 
+bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* device_name) {
+  if (s_up.load(std::memory_order_relaxed)) return true;
+  if (!engine) return false;
+  s_engine = engine;
+  s_cfg = cfg;
+  applyUsbIdentity(device_name);
+
+  uac_device_set_mount_cb(&onUsbMountChanged);
   releaseUsbSerialJtag();
 
   if (!s_pcm_sb) {
@@ -721,11 +767,13 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
     }
     if (!s_pcm_sb_storage) {
       ESP_LOGE(TAG, "StreamBuffer storage alloc failed");
+      restoreUsbSerialJtag();
       return false;
     }
     s_pcm_sb = xStreamBufferCreateStatic(kPcmSbBytes, 192, s_pcm_sb_storage, &s_pcm_sb_struct);
     if (!s_pcm_sb) {
       ESP_LOGE(TAG, "StreamBuffer create failed");
+      restoreUsbSerialJtag();
       return false;
     }
   }
@@ -736,6 +784,7 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
 
   if (xTaskCreatePinnedToCore(pumpTask, "usb_pump", 4096, nullptr, 16, nullptr, 1) != pdPASS) {
     ESP_LOGE(TAG, "usb_pump task create failed");
+    restoreUsbSerialJtag();
     return false;
   }
 
@@ -750,6 +799,8 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
   esp_err_t err = uac_device_init(&uac_cfg);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "uac_device_init failed: %s", esp_err_to_name(err));
+    (void)uac_device_deinit();
+    restoreUsbSerialJtag();
     return false;
   }
 
@@ -762,10 +813,48 @@ bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* 
   }
 
   s_up.store(true, std::memory_order_relaxed);
-  eventPost(EV_USB_MOUNTED, nullptr, 0);
-  ESP_LOGI(TAG, "UAC speaker up (%u Hz 16-bit stereo, identity '%s', serial '%s')",
-           (unsigned)kHostRateHz, prod_name, serial_hex);
+  s_mounted.store(uac_device_mounted(), std::memory_order_relaxed);
+  if (s_mounted.load(std::memory_order_relaxed)) {
+    eventPost(EV_USB_MOUNTED, nullptr, 0);
+  }
+  static bool s_shutdown_registered = false;
+  if (!s_shutdown_registered) {
+    if (esp_register_shutdown_handler(&usbShutdownRestore) == ESP_OK) {
+      s_shutdown_registered = true;
+    } else {
+      ESP_LOGW(TAG, "failed to register USB shutdown restore handler");
+    }
+  }
+  char name_now[DEV_NAME_MAX] = {0};
+  if (s_cfg) s_cfg->getDeviceName(name_now, sizeof(name_now));
+  ESP_LOGI(TAG, "UAC speaker stack up (%u Hz 16-bit stereo, identity '%s'); waiting for host mount",
+           (unsigned)kHostRateHz, name_now[0] ? name_now : kDefaultDeviceName);
   return true;
+}
+
+void usbAudioEnd() {
+  if (!s_up.load(std::memory_order_relaxed) && !s_mounted.load(std::memory_order_relaxed)) {
+    restoreUsbSerialJtag();
+    return;
+  }
+  s_up.store(false, std::memory_order_relaxed);
+  s_mounted.store(false, std::memory_order_relaxed);
+  s_streaming.store(false, std::memory_order_relaxed);
+  s_pcm_flush.store(true, std::memory_order_release);
+  if (s_hid_timer) {
+    (void)esp_timer_stop(s_hid_timer);
+  }
+  uac_device_set_mount_cb(nullptr);
+  (void)uac_device_deinit();
+  restoreUsbSerialJtag();
+}
+
+void usbAudioRefreshIdentity() {
+  if (!s_up.load(std::memory_order_relaxed) || !s_cfg) return;
+  char name[DEV_NAME_MAX] = {0};
+  s_cfg->getDeviceName(name, sizeof(name));
+  applyUsbIdentity(name[0] ? name : kDefaultDeviceName);
+  ESP_LOGI(TAG, "refreshed UAC identity strings to '%s'", name[0] ? name : kDefaultDeviceName);
 }
 
 void usbAudioSetHostVolumePct(uint8_t pct, bool muted) {
@@ -883,7 +972,7 @@ bool usbAudioStop() {
   return queueHidMediaUsage(kHidUsageStop, "stop");
 }
 
-bool usbAudioMounted() { return s_up.load(std::memory_order_relaxed); }
+bool usbAudioMounted() { return s_mounted.load(std::memory_order_relaxed); }
 bool usbAudioStreaming() { return s_streaming.load(std::memory_order_relaxed); }
 uint32_t usbAudioHostRateHz() { return kHostRateHz; }
 

@@ -25,14 +25,18 @@
 
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+#include "cJSON.h"
 
 #include <atomic>
 #include <cstring>
 #include <strings.h>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -300,6 +304,9 @@ input[readonly]{opacity:.7}
       altLink.textContent=currentAlt;
       fill(altwrap,'alsoAt',{url:altLink});
       altwrap.style.display='';
+    }else{
+      altwrap.textContent='';
+      altwrap.style.display='none';
     }
     var copyStrong=document.createElement('strong');
     copyStrong.textContent=t('copy');
@@ -432,13 +439,21 @@ input[readonly]{opacity:.7}
         var payload={hostname:hVal,device_name:nVal,snapcast_host:snap.value.trim()};
         if(usbRow.style.display!=='none')payload.usb_auto_switch=!!usbAsw.checked;
         return fetch('/api/wifi/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-          .then(function(r2){return r2.json().catch(function(){return {}})})
-          .then(function(c){
-            if(c){
-              if(c.redirect_url)mdnsUrl=c.redirect_url;
-              if(c.ip_url)ipUrl=c.ip_url;
-              setUrls((!isWin&&ipUrl)?ipUrl:mdnsUrl,(!isWin&&ipUrl)?mdnsUrl:ipUrl);
+          .then(function(r2){return r2.json().catch(function(){return {}}).then(function(c){return {ok:r2.ok,c:c}})})
+          .then(function(x){
+            var c=x&&x.c;
+            if(!x||!x.ok||!c||c.ok!==true){
+              busy.classList.remove('show');
+              f.style.display='';
+              foot.style.display='';
+              save.disabled=false;
+              var msg=(c&&(c.error||c.detail||c.reason))||'commit failed';
+              err.textContent=t('valFail',{msg:String(msg)});
+              return;
             }
+            if(c.redirect_url)mdnsUrl=c.redirect_url;
+            if(c.ip_url)ipUrl=c.ip_url;
+            setUrls((!isWin&&ipUrl)?ipUrl:mdnsUrl,(!isWin&&ipUrl)?mdnsUrl:ipUrl);
             var n=8,done=false;countdown=n;
             function go(){if(done)return;done=true;window.location.href=currentUrl}
             function probeOne(u){
@@ -456,7 +471,13 @@ input[readonly]{opacity:.7}
             },1000);
           });
       })
-      .catch(function(e2){err.textContent=t('valFail',{msg:String(e2)});save.disabled=false});
+      .catch(function(e2){
+        busy.classList.remove('show');
+        f.style.display='';
+        foot.style.display='';
+        err.textContent=t('valFail',{msg:String(e2)});
+        save.disabled=false;
+      });
   };
   setLang(detect(),false);
   page.classList.add('ready');
@@ -466,7 +487,7 @@ input[readonly]{opacity:.7}
 </body></html>)raw";
 
 void scheduleRestart(unsigned delay_ms) {
-  xTaskCreate(
+  const BaseType_t ok = xTaskCreate(
     [](void* arg) {
       unsigned ms = (unsigned)(uintptr_t)arg;
       vTaskDelay(pdMS_TO_TICKS(ms));
@@ -474,10 +495,14 @@ void scheduleRestart(unsigned delay_ms) {
     },
     "restart",
     2048,
-    (void*)delay_ms,
+    (void*)(uintptr_t)delay_ms,
     1,
     nullptr
   );
+  if (ok != pdPASS) {
+    ESP_LOGE(TAG, "restart task create failed; restarting immediately");
+    esp_restart();
+  }
 }
 
 // ---- Static asset serving --------------------------------------------------
@@ -528,12 +553,15 @@ static const char* mime_for(const char* path) {
 // so lwip's TX path drains between chunks.
 //
 // Cap: at most kAsyncMaxWorkers concurrent async sends. Beyond that we
-// fall back to inline streaming (which still works for the *first* couple
-// of large requests; this just prevents a request flood from spawning
-// arbitrarily many tasks). 2 is enough for one browser tab refreshing
-// the Swagger page while the SPA is also loading.
+// refuse large bodies with 503 so the single httpd worker is never pinned
+// on a multi-tens-of-KiB SPIFFS read. 2 is enough for one browser tab
+// refreshing the Swagger page while the SPA is also loading.
+// Threshold is 32 KiB so SPA fonts (~13–24 KiB) stay on the yielded inline
+// path and do not occupy both async slots. /i18n.js (~88 KiB gzipped,
+// ~242 KiB plain) and /docs/ui.js still take the async path.
 static constexpr size_t kAsyncThreshold = 32 * 1024;
 static constexpr size_t kAsyncMaxWorkers = 2;
+static constexpr size_t kFileChunkBytes = 1024;
 static std::atomic<size_t> s_async_workers{0};
 
 struct AsyncFileSendArgs {
@@ -542,10 +570,12 @@ struct AsyncFileSendArgs {
   size_t total_bytes;   // for logging
 };
 
-// Drain `fd` to `req` in 4 KiB chunks. Yield every few chunks so lwip can
-// recycle pbufs; retry send_chunk on the 5 s send_wait_timeout instead of
-// aborting (a truncated chunked body hangs the browser). Headers must
-// already have been written before `async_handler_begin`.
+// Drain `fd` to `req` in 1 KiB chunks. Yield every chunk so lwip / IoT
+// Wi-Fi can recycle pbufs; retry send_chunk on the 5 s send_wait_timeout
+// instead of aborting (a truncated chunked body hangs the browser).
+// Headers must already have been written before `async_handler_begin`.
+// A short or failed read after any payload must NOT send the terminating
+// empty chunk — that would complete the response as success.
 static void async_file_send_task(void* arg) {
   auto* a = static_cast<AsyncFileSendArgs*>(arg);
   httpd_req_t* req = a->req;
@@ -553,10 +583,10 @@ static void async_file_send_task(void* arg) {
   const size_t total = a->total_bytes;
   delete a;
 
-  char buf[4096];
+  char buf[kFileChunkBytes];
   size_t sent = 0;
-  int chunks = 0;
-  ssize_t r;
+  ssize_t r = 0;
+  bool ok = true;
   while ((r = read(fd, buf, sizeof(buf))) > 0) {
     esp_err_t rc = ESP_FAIL;
     for (int try_n = 0; try_n < 8; ++try_n) {
@@ -567,23 +597,27 @@ static void async_file_send_task(void* arg) {
     if (rc != ESP_OK) {
       ESP_LOGW(TAG, "async send_chunk failed after %u/%u B (rc=0x%x)",
                (unsigned)sent, (unsigned)total, rc);
-      goto done;
+      ok = false;
+      break;
     }
     sent += (size_t)r;
-    // Every 4 chunks (~16 KiB) yield one tick so Core 1 audio / lwip ACKs
-    // run. Yielding every 2 KiB made `/docs/ui.js` (~400 KiB gz) crawl at
-    // tens of KB/s and trip the browser timeout.
-    if ((++chunks & 3) == 0) vTaskDelay(1);
+    vTaskDelay(1);
   }
 
-  // Terminating empty chunk completes the chunked body.
-  httpd_resp_send_chunk(req, nullptr, 0);
-  if (sent != total) {
+  if (ok && r < 0) {
+    ESP_LOGW(TAG, "async send: read failed after %u/%u B",
+             (unsigned)sent, (unsigned)total);
+    ok = false;
+  }
+  if (ok && sent != total) {
     ESP_LOGW(TAG, "async send: short read %u/%u B",
              (unsigned)sent, (unsigned)total);
+    ok = false;
+  }
+  if (ok) {
+    httpd_resp_send_chunk(req, nullptr, 0);
   }
 
-done:
   close(fd);
   httpd_req_async_handler_complete(req);
   s_async_workers.fetch_sub(1, std::memory_order_relaxed);
@@ -642,20 +676,28 @@ static esp_err_t start_async_file_send(httpd_req_t* req, int fd, size_t total_by
   return ESP_OK;
 }
 
-// Inline streaming — used for small files and for the fallback when the
-// async worker pool is full. Identical to the historical implementation
-// (1 KiB chunks). For small files this is fine: a 7 KiB asset is 7 chunks
-// and the httpd worker is back to the accept loop in milliseconds.
-static esp_err_t inline_file_send(httpd_req_t* req, int fd) {
-  char buf[1024];
-  ssize_t r;
+// Inline streaming — used for small files only. Large files stay on the
+// async worker so the httpd thread is not blocked. 1 KiB chunks with a
+// yield keep even a near-threshold asset from stalling IoT Wi-Fi.
+static esp_err_t inline_file_send(httpd_req_t* req, int fd, size_t total_bytes) {
+  char buf[kFileChunkBytes];
+  size_t sent = 0;
+  ssize_t r = 0;
+  int chunks = 0;
   while ((r = read(fd, buf, sizeof(buf))) > 0) {
     if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) {
       close(fd);
       return ESP_FAIL;
     }
+    sent += (size_t)r;
+    if ((++chunks & 1) == 0) vTaskDelay(1);
   }
   close(fd);
+  if (r < 0 || sent != total_bytes) {
+    ESP_LOGW(TAG, "inline send: short/failed read %u/%u B",
+             (unsigned)sent, (unsigned)total_bytes);
+    return ESP_FAIL;
+  }
   httpd_resp_send_chunk(req, nullptr, 0);
   return ESP_OK;
 }
@@ -668,12 +710,21 @@ static esp_err_t serve_file(httpd_req_t* req, const char* fs_path_no_gz,
   char path[160];
   struct stat st{};
 
-  // Prefer the gzipped variant.
-  snprintf(path, sizeof(path), "%s.gz", fs_path_no_gz);
-  bool gz = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+  // Prefer the gzipped variant. Clamp so a long fs_path cannot overflow
+  // the `.gz` suffix into a truncated / wrong SPIFFS lookup.
+  const size_t base_len = fs_path_no_gz ? std::strlen(fs_path_no_gz) : 0;
+  bool gz = false;
+  if (base_len > 0 && base_len + 3 < sizeof(path)) {
+    std::memcpy(path, fs_path_no_gz, base_len);
+    path[base_len] = '.';
+    path[base_len + 1] = 'g';
+    path[base_len + 2] = 'z';
+    path[base_len + 3] = '\0';
+    gz = (stat(path, &st) == 0 && S_ISREG(st.st_mode));
+  }
   if (!gz) {
-    strncpy(path, fs_path_no_gz, sizeof(path) - 1);
-    path[sizeof(path) - 1] = '\0';
+    if (base_len == 0 || base_len >= sizeof(path)) return ESP_FAIL;
+    std::memcpy(path, fs_path_no_gz, base_len + 1);
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
       return ESP_FAIL;
     }
@@ -736,13 +787,20 @@ static esp_err_t serve_file(httpd_req_t* req, const char* fs_path_no_gz,
       // thread immediately to accept the next request.
       return ESP_OK;
     }
-    // Pool full or async setup failed — fall back to inline send. Better
-    // a slow request than a dropped one. We still own fd at this point.
-    ESP_LOGW(TAG, "async spawn failed, sending %s inline (%u B)",
+    // Pool full or async setup failed. Do not pin the httpd worker on a
+    // large SPIFFS send — the client can retry. Drop gzip so "busy" is
+    // not advertised as a compressed asset body.
+    ESP_LOGW(TAG, "async spawn failed for %s (%u B)",
              path, (unsigned)st.st_size);
+    close(fd);
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_hdr(req, "Retry-After", "1");
+    httpd_resp_set_hdr(req, "Content-Encoding", "identity");
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    return httpd_resp_send(req, "busy", HTTPD_RESP_USE_STRLEN);
   }
 
-  return inline_file_send(req, fd);
+  return inline_file_send(req, fd, (size_t)st.st_size);
 }
 
 // Send the inline Wi-Fi setup page. Used both for the captive `/` redirect
@@ -841,6 +899,64 @@ static esp_err_t handle_captive_probe(httpd_req_t* req, const char* path) {
   return httpd_resp_send(req, kIosSuccess, HTTPD_RESP_USE_STRLEN);
 }
 
+static int hex_nibble_(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// Decode one application/x-www-form-urlencoded or percent-encoded URI pass.
+// `plus_as_space` is true for form bodies. Returns false on truncated %XX
+// or embedded NUL.
+static bool url_decode_once_(const char* in, char* out, size_t out_sz, bool plus_as_space) {
+  if (!in || !out || out_sz == 0) return false;
+  size_t o = 0;
+  for (size_t i = 0; in[i]; ++i) {
+    char c = in[i];
+    if (plus_as_space && c == '+') {
+      c = ' ';
+    } else if (c == '%') {
+      int hi = hex_nibble_(in[i + 1]);
+      int lo = (hi >= 0) ? hex_nibble_(in[i + 2]) : -1;
+      if (hi < 0 || lo < 0) return false;
+      c = (char)((hi << 4) | lo);
+      i += 2;
+      if (c == '\0') return false;
+    }
+    if (o + 1 >= out_sz) return false;
+    out[o++] = c;
+  }
+  out[o] = '\0';
+  return true;
+}
+
+static bool path_has_dotdot_(const char* path) {
+  if (!path) return true;
+  if (std::strstr(path, "..")) return true;
+  if (std::strchr(path, '\\')) return true;
+  return false;
+}
+
+// Copy `uri` (query stripped), percent-decode up to two passes, and reject
+// `..` / encoded `..` / backslash so `/spiffs/web` cannot be escaped.
+static bool normalize_static_path_(const char* uri, char* out, size_t out_sz) {
+  if (!uri || !out || out_sz < 2) return false;
+  char raw[128];
+  size_t i = 0;
+  for (; uri[i] && uri[i] != '?' && i < sizeof(raw) - 1; ++i) raw[i] = uri[i];
+  raw[i] = '\0';
+  if (uri[i] && uri[i] != '?') return false;
+
+  char pass1[128];
+  if (!url_decode_once_(raw, pass1, sizeof(pass1), false)) return false;
+  if (!url_decode_once_(pass1, out, out_sz, false)) return false;
+  if (path_has_dotdot_(raw) || path_has_dotdot_(pass1) || path_has_dotdot_(out)) {
+    return false;
+  }
+  return true;
+}
+
 static bool path_is_captive_probe(const char* path) {
   static const char* const kProbes[] = {
       "/hotspot-detect.html",     // iOS / macOS
@@ -868,16 +984,10 @@ static bool path_is_captive_probe(const char* path) {
 }
 
 static esp_err_t handle_static(httpd_req_t* req) {
-  // `req->uri` includes query string. Strip it first.
-  const char* uri = req->uri;
+  // `req->uri` includes query string. Strip it, percent-decode, and reject
+  // `..` including encoded forms (`%2e%2e`, `%2e.`, `.%2e`).
   char path[128];
-  size_t i = 0;
-  for (; uri[i] && uri[i] != '?' && i < sizeof(path) - 1; ++i) path[i] = uri[i];
-  path[i] = '\0';
-
-  // Reject `..` — no path traversal allowed. We're joining with /spiffs/web/
-  // below; a leading `..` would escape the static root.
-  if (strstr(path, "..")) {
+  if (!normalize_static_path_(req->uri, path, sizeof(path))) {
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "nope");
   }
 
@@ -961,17 +1071,20 @@ static esp_err_t handle_status(httpd_req_t* req) {
   char host[SNAPCAST_HOST_MAX] = {0};
   cfg->getSnapcastHost(host, sizeof(host));
 
-  char out[384];
-  int n = snprintf(out, sizeof(out),
-                   "{\"volume\":%u,\"source\":%u,\"preset\":%u,"
-                   "\"snap_host\":\"%s\",\"snap_port\":%u}",
-                   (unsigned)cfg->getVolume(),
-                   (unsigned)cfg->getAudioSource(),
-                   (unsigned)cfg->getPresetId(),
-                   host,
-                   (unsigned)cfg->getSnapcastPort());
+  cJSON* root = cJSON_CreateObject();
+  if (!root) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+  cJSON_AddNumberToObject(root, "volume", cfg->getVolume());
+  cJSON_AddNumberToObject(root, "source", (double)cfg->getAudioSource());
+  cJSON_AddNumberToObject(root, "preset", cfg->getPresetId());
+  cJSON_AddStringToObject(root, "snap_host", host);
+  cJSON_AddNumberToObject(root, "snap_port", cfg->getSnapcastPort());
+  char* out = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!out) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
   httpd_resp_set_type(req, "application/json");
-  return httpd_resp_send(req, out, n);
+  esp_err_t rc = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+  free(out);
+  return rc;
 }
 
 static esp_err_t handle_source(httpd_req_t* req) {
@@ -1022,37 +1135,85 @@ static esp_err_t handle_source(httpd_req_t* req) {
   return httpd_resp_send(req, out, n);
 }
 
+static esp_err_t send_wifi_json_(httpd_req_t* req, bool ok, const char* reason,
+                               const char* detail, bool bad_request) {
+  cJSON* root = cJSON_CreateObject();
+  if (!root) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+  cJSON_AddBoolToObject(root, "ok", ok);
+  if (!ok) {
+    cJSON_AddStringToObject(root, "reason", reason && reason[0] ? reason : "FAIL");
+    cJSON_AddStringToObject(root, "detail", detail && detail[0] ? detail : "failed");
+  }
+  char* out = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!out) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+  httpd_resp_set_type(req, "application/json");
+  if (bad_request) httpd_resp_set_status(req, "400 Bad Request");
+  esp_err_t rc = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+  free(out);
+  return rc;
+}
+
+static bool form_field_(const char* body, const char* key, char* out, size_t out_sz) {
+  if (!body || !key || !out || out_sz == 0) return false;
+  out[0] = '\0';
+  const size_t klen = std::strlen(key);
+  const char* p = body;
+  while (p && *p) {
+    if ((p == body || p[-1] == '&') && std::strncmp(p, key, klen) == 0) {
+      p += klen;
+      const char* end = std::strchr(p, '&');
+      size_t len = end ? (size_t)(end - p) : std::strlen(p);
+      char raw[WIFI_PASS_MAX * 3 + 4];
+      if (len >= sizeof(raw)) len = sizeof(raw) - 1;
+      std::memcpy(raw, p, len);
+      raw[len] = '\0';
+      if (!url_decode_once_(raw, out, out_sz, true)) {
+        out[0] = '\0';
+        return false;
+      }
+      return true;
+    }
+    p = std::strchr(p, '&');
+    if (p) ++p;
+  }
+  return true;
+}
+
 static esp_err_t handle_wifi(httpd_req_t* req) {
   auto* cfg = (ConfigManager*)req->user_ctx;
   if (!cfg) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
 
-  int total = req->content_len;
-  if (total <= 0 || total > 512) total = 512;
+  const int total = req->content_len;
+  if (total <= 0 || total > 512) {
+    return send_wifi_json_(req, false, "FAIL", "invalid Content-Length", true);
+  }
   char body[513];
-  int r = httpd_req_recv(req, body, total);
-  if (r < 0) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv");
-  body[r] = '\0';
-
-  auto getField = [&](const char* key, char* out, size_t out_sz) {
-    const char* p = strstr(body, key);
-    if (!p) { out[0] = '\0'; return; }
-    p += strlen(key);
-    const char* end = strchr(p, '&');
-    size_t len = end ? (size_t)(end - p) : strlen(p);
-    if (len >= out_sz) len = out_sz - 1;
-    memcpy(out, p, len);
-    out[len] = '\0';
-  };
+  int got = 0;
+  int timeouts = 0;
+  while (got < total) {
+    int r = httpd_req_recv(req, body + got, total - got);
+    if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (++timeouts > 3) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv");
+      }
+      continue;
+    }
+    if (r <= 0) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "recv");
+    timeouts = 0;
+    got += r;
+  }
+  body[got] = '\0';
 
   char ssid[WIFI_SSID_MAX];
   char pass[WIFI_PASS_MAX];
-  getField("ssid=", ssid, sizeof(ssid));
-  getField("pass=", pass, sizeof(pass));
+  if (!form_field_(body, "ssid=", ssid, sizeof(ssid)) ||
+      !form_field_(body, "pass=", pass, sizeof(pass))) {
+    return send_wifi_json_(req, false, "FAIL", "invalid form encoding", true);
+  }
 
-  httpd_resp_set_type(req, "application/json");
   if (ssid[0] == '\0') {
-    return httpd_resp_send(req, "{\"ok\":false,\"reason\":\"FAIL\",\"detail\":\"missing ssid\"}",
-                           HTTPD_RESP_USE_STRLEN);
+    return send_wifi_json_(req, false, "FAIL", "missing ssid", false);
   }
   if (!s_wifi) {
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no wifi");
@@ -1061,19 +1222,17 @@ static esp_err_t handle_wifi(httpd_req_t* req) {
   WifiProbeResult pr{};
   bool ok = s_wifi->probeCredentials(ssid, pass, 12000, &pr);
   if (!ok) {
-    char out[256];
-    int n = snprintf(out, sizeof(out),
-                     "{\"ok\":false,\"reason\":\"%s\",\"detail\":\"%s\"}",
-                     pr.reason[0] ? pr.reason : "FAIL",
-                     pr.detail[0] ? pr.detail : "probe failed");
-    return httpd_resp_send(req, out, n);
+    return send_wifi_json_(req, false,
+                           pr.reason[0] ? pr.reason : "FAIL",
+                           pr.detail[0] ? pr.detail : "probe failed",
+                           false);
   }
   if (!s_wifi->commitValidated()) {
-    return httpd_resp_send(req, "{\"ok\":false,\"reason\":\"FAIL\",\"detail\":\"commit failed\"}",
-                           HTTPD_RESP_USE_STRLEN);
+    return send_wifi_json_(req, false, "FAIL", "commit failed", false);
   }
   ESP_LOGI(TAG, "WiFi credentials validated and saved; rebooting.");
   scheduleRestart(800);
+  httpd_resp_set_type(req, "application/json");
   return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
@@ -1156,12 +1315,20 @@ bool HttpServer::begin(ConfigManager* cfg, WifiManager* wifi) {
   //   POST /api/source?s=N    — old Bluetooth/Network toggle
   //   POST /api/wifi          — form-encoded creds (also driven by the new
   //                             /wifi SPA page and the inline AP-mode portal)
+  auto fail_begin = [&](const char* why) -> bool {
+    ESP_LOGE(TAG, "HTTP begin failed: %s", why ? why : "unknown");
+    httpd_stop(h);
+    server_ = nullptr;
+    s_wifi = nullptr;
+    return false;
+  };
+
   httpd_uri_t status_uri{ .uri="/api/status",   .method=HTTP_GET,  .handler=handle_status,   .user_ctx=cfg_ };
   httpd_uri_t src_uri{    .uri="/api/source",   .method=HTTP_POST, .handler=handle_source,   .user_ctx=cfg_ };
   httpd_uri_t wifi_uri{   .uri="/api/wifi",     .method=HTTP_POST, .handler=handle_wifi,     .user_ctx=cfg_ };
-  httpd_register_uri_handler(h, &status_uri);
-  httpd_register_uri_handler(h, &src_uri);
-  httpd_register_uri_handler(h, &wifi_uri);
+  if (httpd_register_uri_handler(h, &status_uri) != ESP_OK) return fail_begin("/api/status");
+  if (httpd_register_uri_handler(h, &src_uri) != ESP_OK) return fail_begin("/api/source");
+  if (httpd_register_uri_handler(h, &wifi_uri) != ESP_OK) return fail_begin("/api/wifi");
 
   // Phase 1 JSON API (POST /api/state, POST /api/volume JSON, /api/mode,
   // /api/channels, /api/eq, /api/reset, …). Lives in idf_api.cpp.
@@ -1186,10 +1353,11 @@ bool HttpServer::begin(ConfigManager* cfg, WifiManager* wifi) {
 
   // Catch-all static handler, registered last so the /api/* URIs win by
   // prefix-specificity above it. Captive probes are handled inside
-  // handle_static (no extra URI slots).
+  // handle_static (no extra URI slots). A missing `/*` leaves the SPA
+  // and captive portal unreachable, so treat it as fatal.
   httpd_uri_t static_uri{ .uri="/*", .method=HTTP_GET, .handler=handle_static, .user_ctx=cfg_ };
   if (httpd_register_uri_handler(h, &static_uri) != ESP_OK) {
-    ESP_LOGE(TAG, "failed to register static /* — raise max_uri_handlers");
+    return fail_begin("static /* — raise max_uri_handlers");
   }
 
   ESP_LOGI(TAG, "HTTP server started (static from /spiffs/web/, JSON API on /api/*)");

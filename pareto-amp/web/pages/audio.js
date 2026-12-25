@@ -658,9 +658,16 @@ export default function Audio({ api, toast }) {
   const [phoneVol, setPhoneVol] = useState(null);
 
   const commitT = useRef(null);
+  const pendingVol = useRef({ l: 80, r: 80, muted: false });
   const dragging = useRef(false);
   const seeded = useRef(false);
   const echoUntil = useRef(0);
+  const channelsEchoUntil = useRef(0);
+  const lRef = useRef(80);
+  const rRef = useRef(80);
+  const mutedRef = useRef(false);
+  const masterRef = useRef(80);
+  const balanceRef = useRef(0);
   const modeEchoUntil = useRef(0);
   const draggingGrace = useRef(false);
   const echoGraceUntil = useRef(0);
@@ -675,6 +682,10 @@ export default function Audio({ api, toast }) {
 
   useEffect(() => {
     const stop = api.subscribeState((s) => {
+      if (s && s._state_error) {
+        setState(s);
+        return;
+      }
       setState(s);
       if (typeof s.arb_grace_ms === "number" &&
           !draggingGrace.current &&
@@ -704,33 +715,44 @@ export default function Audio({ api, toast }) {
       if (seeded.current && Date.now() < echoUntil.current) return;
       setL(vol.l); setR(vol.r);
       setMuted(vol.muted);
+      lRef.current = vol.l; rRef.current = vol.r; mutedRef.current = vol.muted;
       setPhoneVol(typeof vol.live === "number" ? vol.live : null);
       const [m, b] = lrToGanged(vol.l, vol.r);
       setMaster(m); setBalance(b);
+      masterRef.current = m; balanceRef.current = b;
       if (!seeded.current) {
         seeded.current = true;
+        if (Math.abs(vol.l - vol.r) > 2) setMode("split");
+      }
+      if (Date.now() >= channelsEchoUntil.current) {
         setLon(s.channels?.l_on !== false);
         setRon(s.channels?.r_on !== false);
         setStereo(s.channels?.stereo_mono !== "mono");
-        if (Math.abs(vol.l - vol.r) > 2) setMode("split");
       }
     });
     return stop;
   }, []);
 
   async function commitVolume(nextL, nextR, nextMuted) {
+    pendingVol.current = { l: nextL, r: nextR, muted: nextMuted };
+    lRef.current = nextL; rRef.current = nextR; mutedRef.current = nextMuted;
     echoUntil.current = Date.now() + 300;
     clearTimeout(commitT.current);
     commitT.current = setTimeout(async () => {
-      try { await api.setVolume(nextL, nextR, nextMuted); }
+      const p = pendingVol.current;
+      try { await api.setVolume(p.l, p.r, p.muted); }
       catch (e) { toast(String(e), "err"); }
     }, 40);
   }
-  async function commitChannels(patch) {
+  async function commitChannels(patch, rollback) {
     try { await api.setChannels(patch); }
-    catch (e) { toast(String(e), "err"); }
+    catch (e) {
+      if (rollback) rollback();
+      toast(String(e), "err");
+    }
   }
   async function changeVolMode(nextMode) {
+    const prev = volMode;
     modeEchoUntil.current = Date.now() + 400;
     setVolMode(nextMode);
     try {
@@ -740,6 +762,7 @@ export default function Audio({ api, toast }) {
         "ok",
       );
     } catch (e) {
+      setVolMode(prev);
       toast(String(e), "err");
     }
   }
@@ -766,12 +789,14 @@ export default function Audio({ api, toast }) {
     }, 40);
   }
   async function commitTapAction(slot, action) {
+    const prev = tapActs;
     const next = { ...tapActs, [slot]: action };
     echoTapUntil.current = Date.now() + 500;
     setTapActs(next);
     try {
       await api.setVolumeSettings({ enc_tap_actions: { [slot]: action } });
     } catch (e) {
+      setTapActs(prev);
       toast(String(e), "err");
     }
   }
@@ -779,61 +804,74 @@ export default function Audio({ api, toast }) {
   function onMasterInput(v) {
     dragging.current = true;
     setMaster(v);
-    const [nl, nr] = gangedToLR(v, balance);
+    masterRef.current = v;
+    const [nl, nr] = gangedToLR(v, balanceRef.current);
     setL(nl); setR(nr);
+    lRef.current = nl; rRef.current = nr;
   }
   function onBalanceInput(v) {
     dragging.current = true;
     setBalance(v);
-    const [nl, nr] = gangedToLR(master, v);
+    balanceRef.current = v;
+    const [nl, nr] = gangedToLR(masterRef.current, v);
     setL(nl); setR(nr);
+    lRef.current = nl; rRef.current = nr;
   }
   function onGangedCommit() {
     dragging.current = false;
-    commitVolume(l, r, muted);
+    commitVolume(lRef.current, rRef.current, mutedRef.current);
   }
 
   function onSplitInput(channel, v) {
     dragging.current = true;
-    if (channel === "l") setL(v); else setR(v);
+    if (channel === "l") { setL(v); lRef.current = v; }
+    else { setR(v); rRef.current = v; }
   }
   function onSplitCommit() {
     dragging.current = false;
-    commitVolume(l, r, muted);
-    const [m, b] = lrToGanged(l, r);
+    commitVolume(lRef.current, rRef.current, mutedRef.current);
+    const [m, b] = lrToGanged(lRef.current, rRef.current);
     setMaster(m); setBalance(b);
+    masterRef.current = m; balanceRef.current = b;
   }
 
   function toggleMute() {
-    const next = !muted;
+    const next = !mutedRef.current;
     setMuted(next);
-    commitVolume(l, r, next);
+    mutedRef.current = next;
+    commitVolume(lRef.current, rRef.current, next);
   }
   function toggleChannel(which) {
     const nlon = which === "l" ? !lon : lon;
     const nron = which === "r" ? !ron : ron;
+    channelsEchoUntil.current = Date.now() + 500;
     setLon(nlon); setRon(nron);
     commitChannels({
       stereo_mono: stereo ? "stereo" : "mono",
       l_on: nlon, r_on: nron,
-    });
+    }, () => { setLon(lon); setRon(ron); });
   }
   function toggleStereo() {
     const next = !stereo;
+    channelsEchoUntil.current = Date.now() + 500;
     setStereo(next);
     commitChannels({
       stereo_mono: next ? "stereo" : "mono",
       l_on: lon, r_on: ron,
-    });
+    }, () => { setStereo(stereo); });
   }
 
+  if (state && state._state_error) {
+    return html`<div class="stub">${t("shell.stateErr", { err: state._state_error })}</div>`;
+  }
   if (!state) return html`<div class="stub">${t("shell.loading")}</div>`;
 
   const headline = mode === "ganged" ? master : Math.max(l, r);
   const isHw = volMode === "hardware";
   const activeEntry = protos[activeProto];
   const activeProtoPct = typeof activeEntry?.v === "number" ? (activeEntry.muted ? 0 : activeEntry.v) : 100;
-  const effectivePct = Math.round(((muted ? 0 : headline) * activeProtoPct) / 100);
+  const masterForEff = phoneVol != null ? phoneVol : headline;
+  const effectivePct = Math.round(((muted ? 0 : masterForEff) * activeProtoPct) / 100);
 
   const visibleProtos = PROTO_DEFS.filter((d) => {
     if (d.requiresAirplay && !state.supports_airplay) return false;
@@ -858,7 +896,7 @@ export default function Audio({ api, toast }) {
             ${headline}%
             <span class="vol-big__sub">
               ${t("aud.outSub", { l, r, proto: activeProto, pv: activeProtoPct, eff: effectivePct })}
-              ${phoneVol != null ? html` · live ${phoneVol}%` : ""}
+              ${phoneVol != null ? html` · ${t("aud.live", { v: phoneVol })}` : ""}
             </span>
           </div>
         </div>

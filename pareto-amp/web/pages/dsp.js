@@ -560,6 +560,10 @@ export default function Dsp({ api, toast }) {
   useEffect(() => {
     let seeded = false;
     const stop = api.subscribeState((s) => {
+      if (s && s._state_error) {
+        setState(s);
+        return;
+      }
       if (seeded) return;
       seeded = true;
       setState({ ...s, eq: normalizeEqState(s.eq || {}) });
@@ -576,6 +580,7 @@ export default function Dsp({ api, toast }) {
     } catch (e) { toast(String(e), "err"); }
   }
 
+  if (state && state._state_error) return html`<div class="stub">${t("shell.stateErr", { err: state._state_error })}</div>`;
   if (!state || !state.eq) return html`<div class="stub">${t("dsp.loading")}</div>`;
 
   const eq = state.eq;

@@ -1,7 +1,7 @@
 # Audio modes
 
 The device runs in exactly one **audio source** at a time. The choice is
-persisted in NVS (`audio_source` key) and surfaced via the API as a string
+persisted in NVS (`src` key) and surfaced via the API as a string
 (`bluetooth`, `snapclient`, `dlna`, `usb`, `airplay`, `spotify`,
 `test_tone`). Fresh-flash default is USB on S3 and Bluetooth on WROVER.
 Mode-specific tasks are
@@ -13,7 +13,7 @@ cleanly (see "Why mode changes reboot" below).
 
 | Mode | Enum | API string | Producer / behaviour | Auto-Switch? |
 |---|---|---|---|---|
-| USB *(S3 default)* | `AudioSource::Usb` | `usb` | `usb_pump` (Core 1 `prio 16`, `TinyUSB` Core 0 `prio 19`, `48 kHz` → `44.1 kHz`, `~34.4 ms`) | Optional (`usb_auto_sw`): Snap/AP2/Spotify/DLNA preempt USB |
+| USB *(S3 default)* | `AudioSource::Usb` | `usb` | `usb_pump` (Core 1 `prio 16`, `TinyUSB` Core 0 `prio 19`, `48 kHz` → `44.1 kHz`, prefill `62/3 ms`, target `2205` frames) | Optional (`usb_auto_sw`): Snap/AP2/Spotify/DLNA preempt USB |
 | Snapcast | `AudioSource::Network` | `snapclient` | `Snapclient::tick` (TCP WireChunk → `feedPCM`, `750/150 ms`, `10 s` `kTime` heartbeat) | Yes (`auto_sw`): AP2/Spotify/DLNA preempt with `MuteWait` / idle release |
 | AirPlay 2 / 1 | `AudioSource::AirPlay` | `airplay` | S3: `airplay` task prio 9, AirPlay 2 `:7000`, `240/40 ms`. WROVER: AirPlay 1 / RAOP `:5000`, prio 5 | Standalone (or via Auto-Switch) |
 | Spotify Connect | `AudioSource::Spotify` | `spotify` | `cspot` (`_spotify-connect._tcp`, `/spotify_info`, `300/60 ms`) | Standalone (or via Auto-Switch) |
@@ -160,7 +160,15 @@ mode clip:
 
 `HAL_HAS_USB_AUDIO` is `1` on Amped-S3 and Louder-S3 (native USB PHY on GPIO 19/20), and `AudioSource::Usb` is the fresh-flash default on S3 (`supports_usb: true`, `usb_auto_switch: true`).
 
-USB enumerates as a **UAC2 + HID Consumer Control speaker** (`CONFIG_UAC_MIC_CHANNEL_NUM=0`, `CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=0`, `TUSB_ISO_EP_ATT_ADAPTIVE`, self-powered `2 mA`, `48 kHz` 16-bit stereo with `.bcdDevice = 0x0103`, linear Windows taper `bRes = 32`, and custom **Friendly name** + MAC serial string descriptors) compatible with **Windows**, **macOS**, **iOS**, and **Android**. `init_i2s()` selects `6 × 128` DMA (`~17.4 ms`) and `AudioEngine` keeps prefill at `35/5 ms` (`kUsbTargetFrames = 750`, `~34.4 ms` total, `16`-packet OUT FIFO, `usb_pump` PI clock-drift tracker pinned to Core 1 `prio 16`, `TinyUSB` on Core 0 `prio 19`). When **USB Auto-Switch** (`usb_auto_sw`) is ON, `AudioArbitrator` keeps enabled protocols (`Snapclient`, `AirPlay`, `Spotify Connect`, `DLNA`) armed in-place, decoupling **Encoder mute to disconnect** (`MuteWait`, `1 s – 20 m`, default `4 s`) from per-protocol **Stop track to disconnect** (`Snapclient` `1 s – 10 m`, `Spotify` `1 s – 10 m`, `AirPlay` `Off` or `30 s – 60 m`, default `120 s`, none for DLNA), with a per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) flag at the bottom of each protocol block. See [encoder_steering.md](encoder_steering.md).
+USB enumerates as a **UAC2 + HID Consumer Control speaker** (`CONFIG_UAC_MIC_CHANNEL_NUM=0`, `CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP=0`, `TUSB_ISO_EP_ATT_ADAPTIVE`, self-powered `2 mA`, `48 kHz` 16-bit stereo with `.bcdDevice = 0x0103`, linear Windows taper `bRes = 32`, and custom **Friendly name** + MAC serial string descriptors) compatible with **Windows**, **macOS**, **iOS**, and **Android**. `init_i2s()` selects `6 × 128` DMA (`~17.4 ms`) and `AudioEngine` keeps prefill at **`62/3 ms`** (`setPrefillConfig(62, 3)`, `kUsbTargetFrames = 2205`, ~67 ms total with DMA, `16`-packet OUT FIFO, `usb_pump` PI clock-drift tracker pinned to Core 1 `prio 16`, `TinyUSB` on Core 0 `prio 19`). When **USB Auto-Switch** (`usb_auto_sw`) is ON, `AudioArbitrator` keeps enabled protocols (`Snapclient`, `AirPlay`, `Spotify Connect`, `DLNA`) armed in-place, decoupling **Encoder mute to disconnect** (`MuteWait`, `1 s – 20 m`, default `4 s`) from per-protocol **Stop track to disconnect** (`Snapclient` `1 s – 10 m`, `Spotify` `1 s – 10 m`, `AirPlay` `Off` or `30 s – 60 m`, default `120 s`, none for DLNA), with a per-protocol **At 0% volume** (`Keep unmuted` / `Mute`) flag at the bottom of each protocol block. See [encoder_steering.md](encoder_steering.md).
+
+### AirPlay
+
+S3 boards run AirPlay 2 on `:7000` (`supports_airplay`, `airplay_version: 2`). Regular ESP32 / WROVER run AirPlay 1 / RAOP on `:5000` (`airplay_version: 1`). Dedicated AirPlay mode starts the receiver at boot. With Auto-Switch, AirPlay can preempt Snapcast or USB without a reboot; idle disconnect defaults to `120 s`.
+
+### Spotify Connect
+
+On-device `cspot` advertises `_spotify-connect._tcp` and serves `/spotify_info`. Dedicated Spotify mode starts the stack at boot. With Auto-Switch, Spotify can preempt Snapcast or USB; idle disconnect defaults to `5 s`.
 
 ### Test tone
 
@@ -183,31 +191,28 @@ waveform from the Web UI.
 
 ## Why mode changes reboot
 
-```47:62:pareto-amp/src/idf_main.cpp
-// Hook invoked by the HTTP server after POST /api/mode persists a new
-// source selection. Until the runtime source manager lands (Phase 9 wires
-// DLNA on top of it), there is no clean way to stop the Snap task or
-// start DLNA in-place — tasks pinned at boot stick around. A brief reboot
-// is the simplest correct answer: the on-disk NVS already reflects the
-// new source, so app_main picks the right task graph after restart.
-```
+`POST /api/mode` persists the new source, then hands prev/next to
+`modeManager().requestChange(...)`. Today `decideTransition` returns
+`RebootRequired` for every real change (Bluetooth or USB on either side,
+and Snap ↔ DLNA ↔ AirPlay ↔ Spotify ↔ TestTone until `IProducer` hot-swap
+lands). The API handler then `scheduleRestart(500)`. The NVS write happens
+before the restart so `app_main` boots straight into the new mode.
 
 Tasks created in `app_main` are pinned for the lifetime of the firmware:
 the snap task is in an infinite loop, the BT controller / Bluedroid stack
 allocates substantial RAM that is hard to release cleanly, USB TinyUSB
 cannot share the PHY with USB-Serial-JTAG, and the test
 tone has its own producer thread. A teardown path that handles every
-combination is much riskier than a 500 ms restart, especially since the
-NVS write happens BEFORE the restart so the device boots straight into
-the new mode.
+combination is much riskier than a brief restart.
 
 The boot sequence (Wi-Fi clip + new mode clip) gives the user audible
 confirmation that the mode change took effect.
 
 ## Mode hooks
 
-- `extern "C" void on_audio_source_changed(unsigned prev, unsigned next)` —
-  fired by the API after the new mode is persisted, schedules the reboot.
+- `ModeManager::requestChange` — fired by `POST /api/mode` after the new
+  mode is persisted; posts `EV_MODE_CHANGE_REQUESTED` and returns
+  `RebootRequired` so the API handler schedules the reboot.
 - `extern "C" void on_snapcast_config_changed()` — fired after a host/port
   edit; calls `g_snap.disconnect()` so the snap task picks up the new
   config on its next iteration. No reboot needed.

@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"           // MALLOC_CAP_SPIRAM
 #include "esp_log.h"
 #include "driver/i2s_std.h"
+#include "driver/i2s_common.h"
 #include "driver/gpio.h"
 #include "cJSON.h"
 #include <atomic>
@@ -42,6 +43,7 @@
 #include "idf_volume.h"
 #include "idf_identity.h"
 #include "idf_mdns.h"
+#include "idf_events.h"
 #include "hal/hal_board.h"
 #include "hal/dac.h"
 
@@ -240,6 +242,62 @@ extern "C" void on_eq_changed() { apply_eq_from_cfg(); }
 
 extern "C" float compute_eq_peak_db() { return peak_from_cfg(); }
 
+static void release_i2s() {
+  if (!g_i2s_tx) return;
+  (void)i2s_channel_disable(g_i2s_tx);
+  (void)i2s_del_channel(g_i2s_tx);
+  g_i2s_tx = nullptr;
+}
+
+static void fatal_audio_halt(const char* why) {
+  ESP_LOGE("geelen", "%s — treating as fatal; HTTP/Wi-Fi will not stay up without audio", why);
+  geelen_hal::dacAmpEnable(false);
+  release_i2s();
+  geelen_idf::scheduleRestart(1500);
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+static bool sta_has_ip() {
+  const auto st = g_wifi.status();
+  return st.sta_connected && st.sta_ip != 0;
+}
+
+static std::atomic<bool> g_dlna_wanted{false};
+
+static void maybe_start_dlna() {
+  if (!g_dlna_wanted.load(std::memory_order_acquire)) return;
+  if (!sta_has_ip()) {
+    ESP_LOGI("geelen", "DLNA deferred until STA has an IP");
+    return;
+  }
+  if (!geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg)) {
+    ESP_LOGW("geelen", "DLNA start failed");
+  }
+}
+
+namespace geelen_idf {
+
+// POST /api/dlna uses the same STA-IP gate as boot. Dedicated DLNA mode
+// still sets wanted=true even when advertise is off; EV_WIFI_UP starts
+// the renderer once the STA address exists.
+void dlnaSetWanted(bool wanted) {
+  g_dlna_wanted.store(wanted, std::memory_order_release);
+  if (wanted) {
+    maybe_start_dlna();
+  } else {
+    dlna::stopPlayback();
+    dlna::stop();
+  }
+}
+
+}  // namespace geelen_idf
+
+static void on_wifi_up_dlna(void* /*arg*/, esp_event_base_t /*base*/, int32_t /*id*/, void* /*data*/) {
+  maybe_start_dlna();
+}
+
 static bool init_i2s() {
   i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   // Increase DMA buffering to tolerate bursty A2DP delivery + WiFi/BT coexist jitter.
@@ -268,7 +326,10 @@ static bool init_i2s() {
   // device is unplugged" bug. With auto_clear=true, the driver zero-fills
   // the DMA buffers on TX underrun so the amp goes silent automatically.
   chan_cfg.auto_clear = true;
-  if (i2s_new_channel(&chan_cfg, &g_i2s_tx, nullptr) != ESP_OK) return false;
+  if (i2s_new_channel(&chan_cfg, &g_i2s_tx, nullptr) != ESP_OK) {
+    g_i2s_tx = nullptr;
+    return false;
+  }
 
   i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(geelen::SAMPLE_RATE);
   // Force APLL for accurate audio clocks on ESP32. If the I2S clock runs slow, audio
@@ -298,8 +359,14 @@ static bool init_i2s() {
     },
   };
 
-  if (i2s_channel_init_std_mode(g_i2s_tx, &std_cfg) != ESP_OK) return false;
-  if (i2s_channel_enable(g_i2s_tx) != ESP_OK) return false;
+  if (i2s_channel_init_std_mode(g_i2s_tx, &std_cfg) != ESP_OK) {
+    release_i2s();
+    return false;
+  }
+  if (i2s_channel_enable(g_i2s_tx) != ESP_OK) {
+    release_i2s();
+    return false;
+  }
   return true;
 }
 
@@ -436,8 +503,13 @@ extern "C" void app_main(void) {
   // only logs events; Phases 1–4 migrate Wi-Fi / voice / mode / state-diff
   // onto this bus. Failures are non-fatal — existing orchestration paths
   // still drive the firmware.
-  geelen_idf::supervisorBegin();
+  if (!geelen_idf::supervisorBegin()) {
+    ESP_LOGE("geelen", "supervisorBegin failed — event bus unavailable; continuing with degraded orchestration");
+  }
   g_cfg.begin();
+  if (geelen_idf::eventRegister(EV_WIFI_UP, &on_wifi_up_dlna, nullptr) != ESP_OK) {
+    ESP_LOGW("geelen", "failed to register DLNA EV_WIFI_UP handler");
+  }
   geelen_idf::logsSetUartEnabled(g_cfg.getUartLogsEnabled());
   geelen_idf::logsSetKnobEnabled(g_cfg.getKnobLogsEnabled());
   geelen_idf::usbAudioSetKnobLogsEnabled(g_cfg.getKnobLogsEnabled());
@@ -454,10 +526,14 @@ extern "C" void app_main(void) {
   // the per-prompt Helix decode + streamer-singleton borrow with a small
   // read-only PCM table; see idf_voice_cache.h for the rationale.
   geelen_idf::voiceCacheInit();
-  geelen_idf::configStartDebouncedSaveTask(&g_cfg);
+  if (!geelen_idf::configStartDebouncedSaveTask(&g_cfg)) {
+    ESP_LOGE("geelen", "cfg_save task failed — NVS writes only happen on explicit save()");
+  }
   // Start the CPU sampler early so its calibration baseline has seconds of
   // mostly-idle time to settle before WiFi/BT/audio kick in.
-  geelen_idf::cpuSamplerStart();
+  if (!geelen_idf::cpuSamplerStart()) {
+    ESP_LOGW("geelen", "CPU sampler failed to start — overview CPU%% will stay at 0");
+  }
   geelen_idf::mdnsBegin(&g_cfg);
   g_wifi.begin(&g_cfg);
   geelen_idf::identitySetWifi(&g_wifi);
@@ -484,12 +560,10 @@ extern "C" void app_main(void) {
            geelen_hal::dacSupportsHwPeq() ? "yes" : "no");
 
   if (!g_engine.begin()) {
-    ESP_LOGE("geelen", "AudioEngine begin failed");
-    return;
+    fatal_audio_halt("AudioEngine begin failed");
   }
   if (!init_i2s()) {
-    ESP_LOGE("geelen", "I2S init failed");
-    return;
+    fatal_audio_halt("I2S init failed");
   }
   g_engine.setI2SChannel((void*)g_i2s_tx);
   g_engine.setStatsLogEnabled(g_cfg.getAudioStatsLogEnabled());
@@ -506,12 +580,27 @@ extern "C" void app_main(void) {
   apply_eq_from_cfg();
   geelen_hal::dacLogStatus();
 
+  // Stack sized for: process() locals (process_buf 512 B, work[] 1 KB) +
+  // ESP_LOGI vsnprintf 256 B + i2s_channel_write internal frames + FreeRTOS
+  // overhead. 4 KB was the historical value but left zero margin once voice
+  // prompts started feeding the engine; 6 KB adds headroom without measurable
+  // RAM cost. (The IirDelaySnapshot rollback that used to cost ~1.5 KB is gone.)
+  // NOTE: stack stays in internal DRAM. PSRAM stack was attempted to free
+  // ~6 KiB DRAM but the runtime heap actually got *more* fragmented (the
+  // saved DRAM was eaten back by BT host + LwIP small allocs), so the move
+  // didn't translate into useful headroom. Audio task perf is also more
+  // sensitive to stack-access latency than other tasks; keep it internal.
+  if (xTaskCreatePinnedToCore(audio_task, "audio", 6144, nullptr, 20, nullptr, 1) != pdPASS) {
+    fatal_audio_halt("audio task create failed");
+  }
+
   geelen_idf::mp3::streamer()->setEngine(&g_engine);
   geelen_idf::voiceFeedbackSetContext(&g_cfg, &g_wifi, &g_engine);
   // Schedules the boot prompts and spawns the voice task. PCM comes
   // straight from `voiceCacheInit()` — the prior 3.5 s "boot settle" wait
   // existed only to let the Helix decoder + MP3 streamer race finish
   // before the first prompt; with the cache there is nothing to race.
+  // audio_task is already running so the engine can drain boot clips.
   geelen_idf::voiceFeedbackScheduleBoot();
 
   const geelen_idf::AudioSource src = g_cfg.getAudioSource();
@@ -520,10 +609,8 @@ extern "C" void app_main(void) {
   // Native DLNA renderer. Dedicated DLNA mode always starts the renderer.
   // `dlna_on` is the "advertise while in other modes" switch. Snap/USB
   // auto-switch can also start it when the mixer includes DLNA.
-  // TODO(phase9b): gate SSDP on WiFi IP acquisition event rather than
-  // waiting here — on cold boot without saved credentials this runs
-  // before netif has an IP and send_alive_burst() then spews a useless
-  // 0.0.0.0 LOCATION until the next announce interval.
+  // SSDP LOCATION needs a real STA address, so start is gated on EV_WIFI_UP
+  // (and on the current STA IP if it is already acquired).
 #if HAL_HAS_AIRPLAY || HAL_HAS_SPOTIFY
   const bool usb_autoswitch =
       HAL_HAS_USB_AUDIO && (src == geelen_idf::AudioSource::Usb) && g_cfg.getUsbAutoSwitchEnabled();
@@ -539,20 +626,9 @@ extern "C" void app_main(void) {
   if ((src == geelen_idf::AudioSource::Dlna ||
        (!arb_mode && g_cfg.getDlnaEnabled()) || auto_dlna) &&
       src != geelen_idf::AudioSource::TestTone) {
-    geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
+    g_dlna_wanted.store(true, std::memory_order_release);
+    maybe_start_dlna();
   }
-
-  // Stack sized for: process() locals (process_buf 512 B, work[] 1 KB) +
-  // ESP_LOGI vsnprintf 256 B + i2s_channel_write internal frames + FreeRTOS
-  // overhead. 4 KB was the historical value but left zero margin once voice
-  // prompts started feeding the engine; 6 KB adds headroom without measurable
-  // RAM cost. (The IirDelaySnapshot rollback that used to cost ~1.5 KB is gone.)
-  // NOTE: stack stays in internal DRAM. PSRAM stack was attempted to free
-  // ~6 KiB DRAM but the runtime heap actually got *more* fragmented (the
-  // saved DRAM was eaten back by BT host + LwIP small allocs), so the move
-  // didn't translate into useful headroom. Audio task perf is also more
-  // sensitive to stack-access latency than other tasks; keep it internal.
-  xTaskCreatePinnedToCore(audio_task, "audio", 6144, nullptr, 20, nullptr, 1);
 
   // Start BT Classic A2DP sink only when BT is selected. Defer if we are
   // still in captive APSTA onboarding — see deferred_a2dp_start_task.
@@ -566,7 +642,10 @@ extern "C" void app_main(void) {
                "AP-only Wi-Fi onboarding: deferring Bluetooth ~%u s (or until STA "
                "gets an IP) to avoid Bluedroid init OOM; then A2DP starts anyway",
                (unsigned)((kBtDeferMaxPolls * kBtDeferPollMs) / 1000));
-      xTaskCreate(deferred_a2dp_start_task, "bt_defer", 4096, nullptr, 5, nullptr);
+      if (xTaskCreate(deferred_a2dp_start_task, "bt_defer", 4096, nullptr, 5, nullptr) != pdPASS) {
+        ESP_LOGE("geelen", "bt_defer task create failed — starting Bluetooth immediately");
+        g_a2dp.begin(a2dp_name_from_cfg());
+      }
     }
   }
 #else
@@ -628,8 +707,10 @@ extern "C" void app_main(void) {
     arb_hooks.stop_dlna_playback = &geelen_idf::dlna::stopPlayback;
     arb_hooks.set_dlna_enabled = [](bool en) {
       if (en) {
-        geelen_idf::dlna::start((httpd_handle_t)g_http.nativeHandle(), &g_cfg);
+        g_dlna_wanted.store(true, std::memory_order_release);
+        maybe_start_dlna();
       } else {
+        g_dlna_wanted.store(false, std::memory_order_release);
         geelen_idf::dlna::stopPlayback();
         geelen_idf::dlna::stop();
       }
@@ -663,7 +744,7 @@ extern "C" void app_main(void) {
     g_snap.setConfig(&g_cfg);
     g_snap.setSilenceArbitration(def_owner == geelen_idf::ArbOwner::Usb);
 
-    xTaskCreatePinnedToCore(
+    if (xTaskCreatePinnedToCore(
         [](void*) {
           char h[geelen_idf::SNAPCAST_HOST_MAX];
           bool was_connected = false;
@@ -733,7 +814,9 @@ extern "C" void app_main(void) {
             g_snap.tick();
           }
         },
-        "snap", 4096, nullptr, 5, nullptr, 1);
+        "snap", 4096, nullptr, 5, nullptr, 1) != pdPASS) {
+      ESP_LOGE("geelen", "snap task create failed — Snapclient will not run this boot");
+    }
   };
 
   if (src == geelen_idf::AudioSource::TestTone) {

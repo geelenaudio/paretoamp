@@ -32,6 +32,16 @@ def load_setup_html() -> bytes:
     end = cpp.index(')raw";', start)
     return cpp[start:end].encode("utf-8")
 
+
+DEFAULT_LED_PROTO_COLORS = {
+    "spotify": "#2b9800",
+    "airplay": "#004bbe",
+    "dlna": "#6300c6",
+    "snapclient": "#c55000",
+    "usb": "#c09800",
+    "muted": "#c40000",
+}
+
 DEFAULT_BANDS = [
     {"freq": 60, "gain_db": 3.0, "q": 1.00, "type": "bell", "slope_db_oct": 12},
     {"freq": 200, "gain_db": -1.5, "q": 1.20, "type": "bell", "slope_db_oct": 12},
@@ -59,8 +69,28 @@ class MockDevice:
         self.presets = [
             {"index": i, "name": f"Preset {i + 1}", "saved": False} for i in range(10)
         ]
-        self.presets[0] = {"index": 0, "name": "Living room", "saved": True}
-        self.presets[1] = {"index": 1, "name": "Late night", "saved": True}
+        living = deepcopy(DEFAULT_BANDS)
+        living[0]["gain_db"] = 4.0
+        night = deepcopy(DEFAULT_BANDS)
+        night[0]["gain_db"] = -2.0
+        night[4]["gain_db"] = 0.0
+        self.presets[0] = {
+            "index": 0,
+            "name": "Living room",
+            "saved": True,
+            "bands": living,
+            "band_count": 6,
+            "channel_mode": "ganged",
+        }
+        self.presets[1] = {
+            "index": 1,
+            "name": "Late night",
+            "saved": True,
+            "bands": night,
+            "band_count": 6,
+            "channel_mode": "ganged",
+        }
+        self.last_wifi_validate = None
         self.state = self._fresh_state()
         self.logs = [
             {"t": 1200, "line": "I (1200) wifi: connected to home-5g"},
@@ -98,7 +128,7 @@ class MockDevice:
             "arb_grace_ms": 4000,
             "voice_feedback": True,
             "audio_stats_log": False,
-            "uart_logs": True,
+            "uart_logs": False,
             "knob_logs": False,
             "_v": 1,
             "volume": {
@@ -130,15 +160,7 @@ class MockDevice:
                 "brightness": 40,
                 "active_state": "usb",
                 "active_color": "#3aa0ff",
-                "protocol_colors": {
-                    "bluetooth": "#2b6cff",
-                    "snapcast": "#ff8800",
-                    "dlna": "#c050ff",
-                    "airplay": "#f0f0f0",
-                    "spotify": "#2bff00",
-                    "usb": "#3aa0ff",
-                    "muted": "#ff3030",
-                },
+                "protocol_colors": deepcopy(DEFAULT_LED_PROTO_COLORS),
             },
             "snapcast": {"host": "10.0.80.34", "port": 1704, "connected": True},
             "dlna": {"enabled": True, "name": "Living Room Amp"},
@@ -231,9 +253,29 @@ class MockDevice:
             ident["mac"] = {
                 "sta": {"current": "24:6f:28:11:22:33", "factory": "24:6f:28:11:22:33", "overridden": False},
                 "ap": {"current": "24:6f:28:11:22:34", "factory": "24:6f:28:11:22:34", "overridden": False},
-                "bt": {"current": "24:6f:28:11:22:35", "factory": "24:6f:28:11:22:35", "overridden": False},
             }
+            if self.state.get("supports_bt"):
+                ident["mac"]["bt"] = {
+                    "current": "24:6f:28:11:22:35",
+                    "factory": "24:6f:28:11:22:35",
+                    "overridden": False,
+                }
         return ident
+
+    def volume_get(self) -> dict:
+        vol = deepcopy(self.state["volume"])
+        vol["volume"] = max(int(vol.get("l", 0)), int(vol.get("r", 0)))
+        return vol
+
+    def system_tasks(self) -> dict:
+        tasks = [
+            {"name": "IDLE0", "prio": 0, "stack_hwm": 1024, "runtime": 120000, "runtime_pct": 62.0, "core": 0},
+            {"name": "IDLE1", "prio": 0, "stack_hwm": 980, "runtime": 88000, "runtime_pct": 45.0, "core": 1},
+            {"name": "httpd", "prio": 10, "stack_hwm": 2048, "runtime": 4200, "runtime_pct": 2.1, "core": 0},
+            {"name": "usb_pump", "prio": 16, "stack_hwm": 1536, "runtime": 9100, "runtime_pct": 4.6, "core": 1},
+            {"name": "audio", "prio": 18, "stack_hwm": 1800, "runtime": 14000, "runtime_pct": 7.2, "core": 1},
+        ]
+        return {"count": len(tasks), "tasks": tasks}
 
     def system_identity(self) -> dict:
         return {
@@ -348,8 +390,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/system/identity":
             self.send_json(DEVICE.system_identity())
             return
+        if path == "/api/system/tasks":
+            self.send_json(DEVICE.system_tasks())
+            return
         if path == "/api/identity":
             self.send_json(DEVICE.identity(True))
+            return
+        if path == "/api/volume":
+            qs = parse_qs(urlparse(self.path).query)
+            if "v" in qs and qs["v"]:
+                try:
+                    v = int(qs["v"][0])
+                except ValueError:
+                    v = DEVICE.state["volume"]["l"]
+                v = max(0, min(100, v))
+                with DEVICE.lock:
+                    DEVICE.state["volume"]["l"] = DEVICE.state["volume"]["r"] = v
+                    DEVICE.bump()
+            self.send_json(DEVICE.volume_get())
             return
         if path == "/api/bluetooth":
             self.send_json({"pin": DEVICE.pin, **DEVICE.snapshot()["bluetooth"]})
@@ -369,7 +427,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/eq/presets":
             self.send_json({
                 "active": DEVICE.state["eq"]["active_slot"] if DEVICE.state["eq"]["active_slot"] != 255 else None,
-                "slots": deepcopy(DEVICE.presets),
+                "slots": [
+                    {"index": p["index"], "name": p["name"], "saved": p["saved"]}
+                    for p in DEVICE.presets
+                ],
                 "factory": [{"name": n} for n in ("Flat", "Bass Boost", "Vocals", "Treble Clarity")],
             })
             return
@@ -407,7 +468,9 @@ class Handler(BaseHTTPRequestHandler):
                     DEVICE.state["volume"]["l"] = DEVICE.state["volume"]["r"] = int(body["v"])
                 if "muted" in body:
                     DEVICE.state["volume"]["muted"] = bool(body["muted"])
-                self.send_json(DEVICE.bump()["volume"])
+                DEVICE.bump()
+                vol = DEVICE.state["volume"]
+                self.send_json({"l": vol["l"], "r": vol["r"], "muted": vol["muted"]})
                 return
             if path == "/api/volume/protocol":
                 proto_name = body.get("protocol")
@@ -419,7 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                     slot["v"] = int(body["volume"])
                 if "muted" in body:
                     slot["muted"] = bool(body["muted"])
-                self.send_json(DEVICE.bump())
+                DEVICE.bump()
+                self.send_json({"protocol": proto_name, "v": slot["v"], "muted": slot["muted"]})
                 return
             if path == "/api/volume/settings":
                 vol = DEVICE.state["volume"]
@@ -474,18 +538,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(DEVICE.bump()["dlna"])
                 return
             if path == "/api/autoswitch":
+                reboot = False
                 if "enabled" in body:
                     DEVICE.state["auto_switch"] = bool(body["enabled"])
                 if "usb_auto_switch" in body:
+                    prev = DEVICE.state["usb_auto_switch"]
                     DEVICE.state["usb_auto_switch"] = bool(body["usb_auto_switch"])
+                    if DEVICE.state["mode"] == "usb" and prev != DEVICE.state["usb_auto_switch"]:
+                        reboot = False  # mock applies immediately
                 if "mixer" in body and isinstance(body["mixer"], dict):
                     DEVICE.state["mixer"].update(body["mixer"])
+                DEVICE.bump()
                 self.send_json({
                     "enabled": DEVICE.state["auto_switch"],
                     "usb_auto_switch": DEVICE.state["usb_auto_switch"],
                     "mixer": DEVICE.state["mixer"],
+                    "reboot": reboot,
+                    "active_owner": DEVICE.state.get("active_owner") or DEVICE.state["mode"],
                 })
-                DEVICE.bump()
                 return
             if path == "/api/voice-feedback":
                 DEVICE.state["voice_feedback"] = bool(body.get("enabled"))
@@ -549,12 +619,12 @@ class Handler(BaseHTTPRequestHandler):
                 for src, dst in mapping.items():
                     if src in body:
                         led[dst] = body[src]
-                if "protocol_colors" in body:
-                    led["protocol_colors"].update(body["protocol_colors"])
                 if body.get("reset_protocol_colors"):
-                    pass
-                self.send_json(led)
+                    led["protocol_colors"] = deepcopy(DEFAULT_LED_PROTO_COLORS)
+                if "protocol_colors" in body and isinstance(body["protocol_colors"], dict):
+                    led["protocol_colors"].update(body["protocol_colors"])
                 DEVICE.bump()
+                self.send_json(deepcopy(led))
                 return
             if path == "/api/eq":
                 eq = DEVICE.state["eq"]
@@ -592,16 +662,63 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/wifi/validate":
                 ssid = body.get("ssid") or ""
+                password = body.get("pass") or ""
                 if not ssid:
+                    DEVICE.last_wifi_validate = None
                     self.send_json({"ok": False, "reason": "NO_AP_FOUND", "detail": "empty ssid"})
                     return
-                if (body.get("pass") or "") == "wrong":
+                if password == "" and ssid == "home-5g":
+                    password = "saved-pass"
+                if password == "wrong":
+                    DEVICE.last_wifi_validate = None
                     self.send_json({"ok": False, "reason": "AUTH_FAIL", "detail": "mock password rejected"})
                     return
+                DEVICE.last_wifi_validate = {"ssid": ssid, "pass": password, "ip": "10.0.80.41"}
                 self.send_json({"ok": True, "reason": "OK", "ip": "10.0.80.41"})
                 return
             if path == "/api/wifi/commit":
-                self.send_json({"ok": True, "reboot": False})
+                if not DEVICE.last_wifi_validate:
+                    self.send_json({"error": "no successful validate in this session"}, 400)
+                    return
+                if "device_name" in body and body["device_name"]:
+                    name = str(body["device_name"])[:31]
+                    DEVICE.state["device_name"] = name
+                    DEVICE.state["identity"]["device_name"] = name
+                    DEVICE.state["identity"]["mdns"]["instance"] = name
+                    DEVICE.state["dlna"]["name"] = name
+                if "hostname" in body:
+                    host = body["hostname"]
+                    if host:
+                        DEVICE.state["identity"]["hostname"] = str(host)
+                        DEVICE.state["identity"]["hostname_custom"] = True
+                        DEVICE.state["identity"]["mdns"]["hostname"] = str(host)
+                        DEVICE.state["identity"]["mdns"]["url"] = f"http://{host}.local/"
+                if "snapcast_host" in body and body["snapcast_host"]:
+                    host = str(body["snapcast_host"]).strip()
+                    port = DEVICE.state["snapcast"]["port"]
+                    if ":" in host:
+                        maybe_host, maybe_port = host.rsplit(":", 1)
+                        if maybe_port.isdigit():
+                            host, port = maybe_host, int(maybe_port)
+                    DEVICE.state["snapcast"]["host"] = host
+                    DEVICE.state["snapcast"]["port"] = port
+                if "snapcast_port" in body:
+                    DEVICE.state["snapcast"]["port"] = int(body["snapcast_port"])
+                if "usb_auto_switch" in body:
+                    DEVICE.state["usb_auto_switch"] = bool(body["usb_auto_switch"])
+                    if DEVICE.state["usb_auto_switch"]:
+                        DEVICE.state["mode"] = "usb"
+                hostname = DEVICE.state["identity"]["hostname"]
+                ip = DEVICE.last_wifi_validate["ip"]
+                DEVICE.bump()
+                self.send_json({
+                    "ok": True,
+                    "reboot": True,
+                    "hostname": hostname,
+                    "redirect_url": f"http://{hostname}.local/",
+                    "ip": ip,
+                    "ip_url": f"http://{ip}/",
+                })
                 return
             if path == "/api/wifi":
                 self.send_json({"ok": True})
@@ -631,7 +748,7 @@ class Handler(BaseHTTPRequestHandler):
                 DEVICE.presets[idx] = {"index": idx, "name": f"Preset {idx + 1}", "saved": False}
                 if DEVICE.state["eq"]["active_slot"] == idx:
                     DEVICE.state["eq"]["active_slot"] = 255
-                self.send_json({"ok": True})
+                self.send_json({"index": idx, "deleted": True})
                 DEVICE.bump()
                 return
         self.send_json({"error": "not found"}, 404)
@@ -652,19 +769,43 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "bad index"}, 400)
             return
         if action == "save":
-            DEVICE.presets[idx] = {"index": idx, "name": str(body.get("name") or f"Preset {idx + 1}")[:32], "saved": True}
+            name = str(body.get("name") or f"Preset {idx + 1}")[:32]
+            DEVICE.presets[idx] = {
+                "index": idx,
+                "name": name,
+                "saved": True,
+                "bands": deepcopy(DEVICE.state["eq"]["bands"]),
+                "band_count": DEVICE.state["eq"]["band_count"],
+                "channel_mode": DEVICE.state["eq"]["channel_mode"],
+            }
             DEVICE.state["eq"]["active_slot"] = idx
+            DEVICE.bump()
+            self.send_json({"index": idx, "name": name, "saved": True})
+            return
         elif action == "load":
+            slot = DEVICE.presets[idx]
+            if not slot.get("saved") or "bands" not in slot:
+                self.send_json({"error": "slot empty"}, 404)
+                return
+            DEVICE.state["eq"]["bands"] = deepcopy(slot["bands"])
+            DEVICE.state["eq"]["band_count"] = int(slot.get("band_count") or len(slot["bands"]))
+            DEVICE.state["eq"]["channel_mode"] = slot.get("channel_mode") or "ganged"
             DEVICE.state["eq"]["active_slot"] = idx
             DEVICE.state["eq"]["enabled"] = True
+            DEVICE.bump()
+            self.send_json({"index": idx, "name": slot["name"], "eq": deepcopy(DEVICE.state["eq"])})
+            return
         elif action == "rename":
+            if not DEVICE.presets[idx].get("saved"):
+                self.send_json({"error": "slot empty"}, 404)
+                return
             DEVICE.presets[idx]["name"] = str(body.get("name") or DEVICE.presets[idx]["name"])[:32]
-            DEVICE.presets[idx]["saved"] = True
+            DEVICE.bump()
+            self.send_json({"index": idx, "name": DEVICE.presets[idx]["name"]})
+            return
         else:
             self.send_json({"error": "unknown action"}, 400)
             return
-        self.send_json({"ok": True, "index": idx})
-        DEVICE.bump()
 
     def stream_state(self) -> None:
         queue: list = []
@@ -728,8 +869,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if candidate.is_dir():
             candidate = candidate / "index.html"
+        if path.startswith("/api/"):
+            self.send_json({"error": "not found"}, 404)
+            return
         if not candidate.is_file():
             # SPA fallback for client routes such as /mode, /audio, /dsp.
+            # Firmware refuses this fallback for /api/* so a missing handler
+            # 404s instead of returning index.html.
             if "." not in Path(rel).name:
                 candidate = WEB / "index.html"
             else:

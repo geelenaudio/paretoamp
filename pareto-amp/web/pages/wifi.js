@@ -5,14 +5,13 @@
 //     for the status header.
 //   - /api/wifi/scan   — list of nearby SSIDs, used to populate the dropdown.
 //
-// Submitting the form posts form-encoded creds to POST /api/wifi (same
-// endpoint the inline AP-mode portal uses) and shows a 15 s reboot
-// countdown so the user knows when to expect the device back online.
+// Submitting the form first POSTs JSON to /api/wifi/validate, then
+// /api/wifi/commit. On success the page shows a short reboot countdown
+// and redirects to the new STA address (or mDNS on Windows).
 //
 // The Settings card at the bottom hosts power-user knobs (Wi-Fi power-save
-// today; pencil in further radio toggles here as they land). It subscribes
-// to the SSE state stream rather than polling so a flip from another tab
-// is reflected immediately.
+// and fallback auto-reconnect). It subscribes to the SSE state stream
+// rather than polling so a flip from another tab is reflected immediately.
 
 import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { t, tParts, useLang } from "/i18n.js";
@@ -130,7 +129,7 @@ export default function Wifi({ api, toast }) {
       toast && toast(t("wifi.apReconnSaved"), "ok");
     } catch (e) {
       setApReconn(prev);
-      toast && toast(t("wifi.psFail", { msg: e.message || e }), "err", 5000);
+      toast && toast(t("wifi.apReconnFail", { msg: e.message || e }), "err", 5000);
     } finally {
       setApReconnBusy(false);
     }
@@ -153,6 +152,7 @@ export default function Wifi({ api, toast }) {
   }
 
   async function rescan() {
+    if (validating || busy) return;
     setScanning(true);
     setScanErr(null);
     try {
@@ -183,10 +183,16 @@ export default function Wifi({ api, toast }) {
       return;
     }
     const effName = slaveName ? effHost : ((deviceName || "").trim() || effHost);
+    // Blank password on the current STA network means "keep the saved PSK".
+    // Firmware now requires keep_password for that refill; a typed password
+    // must not send the flag. A different SSID with a blank password is a
+    // new/open network, not a keep.
+    const keepPassword = pass === ""
+      && !!(state && !state.ap_only && state.ssid && target === state.ssid);
     setValidating(true);
     let startedCountdown = false;
     try {
-      const r = await api.validateWifi(target, pass);
+      const r = await api.validateWifi(target, pass, keepPassword);
       if (!r || !r.ok) {
         const reason = (r && r.reason) || "FAIL";
         const detail = (r && r.detail) ? ` — ${r.detail}` : "";
@@ -238,6 +244,14 @@ export default function Wifi({ api, toast }) {
 
   if (countdown != null) {
     const url = redirectUrl || `http://${normHostname(hostname || "geelen-audio") || "geelen-audio"}.local/`;
+    async function copyAddress() {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast && toast(t("wifi.copied", { url }), "ok");
+      } catch {
+        toast && toast(t("log.clipErr"), "err");
+      }
+    }
     return html`
       <h1 class="page__title">${t("wifi.rebotTitle")}</h1>
       <p class="page__subtitle">${t("wifi.rebotSub", { ssid: ssid || t("wifi.yourNet") })}</p>
@@ -246,6 +260,9 @@ export default function Wifi({ api, toast }) {
         <div class="page__subtitle">
           ${t("wifi.redir")} <a href=${url} style="color:var(--accent)">${url}</a>…
         </div>
+        <button type="button" class="btn" style="margin-top:12px" onClick=${copyAddress}>
+          ${t("wifi.copy")}
+        </button>
         <p class="page__subtitle" style="margin-top:16px">
           ${t("wifi.apHint")}
         </p>
@@ -274,9 +291,9 @@ export default function Wifi({ api, toast }) {
                     : html`<span class="pill pill--err">${t("common.disconnected")}</span>`}
               </dd>
               ${state.sta_connected ? html`
-                <dt>SSID</dt><dd style="font-family:var(--font-mono)">${state.ssid || "—"}</dd>
-                <dt>IP</dt><dd style="font-family:var(--font-mono)">${state.ip || "—"}</dd>
-                <dt>RSSI</dt><dd>${state.rssi} dBm (${rssiPct(state.rssi)}%)</dd>
+                <dt>${t("wifi.ssid")}</dt><dd style="font-family:var(--font-mono)">${state.ssid || "—"}</dd>
+                <dt>${t("wifi.ip")}</dt><dd style="font-family:var(--font-mono)">${state.ip || "—"}</dd>
+                <dt>${t("wifi.rssi")}</dt><dd>${state.rssi} dBm (${rssiPct(state.rssi)}%)</dd>
               ` : ""}
               ${state.ap_only ? html`
                 <dt>${t("wifi.hsSsid")}</dt><dd style="font-family:var(--font-mono)">${state.ap_ssid || "Geelen-Audio"}</dd>
@@ -288,21 +305,24 @@ export default function Wifi({ api, toast }) {
     <form class="card" onSubmit=${onSubmit}>
       <div class="card__title" style="display:flex;justify-content:space-between;align-items:center">
         <span>${t("wifi.connect")}</span>
-        <button type="button" class="btn btn--ghost" onClick=${rescan} disabled=${scanning}>
+        <button type="button" class="btn btn--ghost" onClick=${rescan} disabled=${scanning || validating || busy}>
           ${t(scanning ? "wifi.scanning" : "wifi.rescan")}
         </button>
       </div>
 
-      <label style="display:block;margin-top:var(--sp-3)">
+      <label style="display:block;margin-top:var(--sp-3)" for="wifi-ssid">
         <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.netLabel")}</div>
         ${manual
           ? html`<input
+              id="wifi-ssid"
               type="text"
               value=${ssid}
               onInput=${(e) => setSsid(e.target.value)}
               placeholder=${t("wifi.ssidPh")}
+              autocomplete="off"
               style="width:100%" />`
           : html`<select
+              id="wifi-ssid"
               value=${ssid}
               onChange=${(e) => setSsid(e.target.value)}
               style="width:100%">
@@ -323,9 +343,10 @@ export default function Wifi({ api, toast }) {
         ${scanErr ? html`<div class="page__subtitle" style="color:var(--err);margin-top:4px">${scanErr}</div>` : ""}
       </label>
 
-      <label style="display:block;margin-top:var(--sp-3)">
+      <label style="display:block;margin-top:var(--sp-3)" for="wifi-pass">
         <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.pass")}</div>
         <input
+          id="wifi-pass"
           type="password"
           value=${pass}
           onInput=${(e) => setPass(e.target.value)}
@@ -334,11 +355,12 @@ export default function Wifi({ api, toast }) {
           style="width:100%" />
       </label>
 
-      <label style="display:block;margin-top:var(--sp-3)">
+      <label style="display:block;margin-top:var(--sp-3)" for="wifi-host">
         <div class="page__subtitle" style="margin-bottom:4px">
           ${t("wifi.hostname")} <span style="opacity:.75">${hostname ? `(${hostname}.local/)` : ""}</span>
         </div>
         <input
+          id="wifi-host"
           type="text"
           maxlength="31"
           value=${hostname}
@@ -351,9 +373,10 @@ export default function Wifi({ api, toast }) {
           style="width:100%" />
       </label>
 
-      <label style="display:flex;align-items:center;gap:var(--sp-3);margin-top:var(--sp-3);cursor:pointer">
+      <label style="display:flex;align-items:center;gap:var(--sp-3);margin-top:var(--sp-3);cursor:pointer" for="wifi-slave">
         <span class="switch">
           <input
+            id="wifi-slave"
             type="checkbox"
             checked=${slaveName}
             onChange=${(e) => {
@@ -366,9 +389,10 @@ export default function Wifi({ api, toast }) {
         <span>${t("wifi.slaveName")}</span>
       </label>
 
-      <label style="display:block;margin-top:var(--sp-3)">
+      <label style="display:block;margin-top:var(--sp-3)" for="wifi-dname">
         <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.friendlyName")}</div>
         <input
+          id="wifi-dname"
           type="text"
           maxlength="31"
           value=${slaveName ? (hostname || "geelen-audio") : deviceName}
@@ -378,9 +402,10 @@ export default function Wifi({ api, toast }) {
           style=${"width:100%" + (slaveName ? ";opacity:0.7" : "")} />
       </label>
 
-      <label style="display:block;margin-top:var(--sp-3)">
-        <div class="page__subtitle" style="margin-bottom:4px">Snapserver <span style="opacity:.75">${t("wifi.snapOpt")}</span></div>
+      <label style="display:block;margin-top:var(--sp-3)" for="wifi-snap">
+        <div class="page__subtitle" style="margin-bottom:4px">${t("wifi.snap")} <span style="opacity:.75">${t("wifi.snapOpt")}</span></div>
         <input
+          id="wifi-snap"
           type="text"
           maxlength="63"
           value=${snapHost}
@@ -390,9 +415,10 @@ export default function Wifi({ api, toast }) {
       </label>
 
       ${supportsUsb ? html`
-        <label style="display:flex;align-items:center;gap:var(--sp-3);margin-top:var(--sp-3);cursor:pointer">
+        <label style="display:flex;align-items:center;gap:var(--sp-3);margin-top:var(--sp-3);cursor:pointer" for="wifi-usb-asw">
           <span class="switch">
             <input
+              id="wifi-usb-asw"
               type="checkbox"
               checked=${usbAutoSwitch}
               onChange=${(e) => setUsbAutoSwitch(e.target.checked)} />
@@ -445,9 +471,10 @@ export default function Wifi({ api, toast }) {
       </div>
 
       <div style="margin-top:var(--sp-4);padding-top:var(--sp-3);border-top:1px solid var(--line)">
-        <label style="display:flex;align-items:center;gap:var(--sp-3);cursor:pointer">
+        <label style="display:flex;align-items:center;gap:var(--sp-3);cursor:pointer" for="wifi-ap-reconn">
           <span class="switch">
             <input
+              id="wifi-ap-reconn"
               type="checkbox"
               checked=${apReconn}
               disabled=${apReconnBusy}

@@ -176,7 +176,19 @@ bool WifiManager::begin(ConfigManager* cfg) {
       ESP_LOGI(TAG, "STA up, AP not started");
       return true;
     }
+    // GOT_IP can land in the same window the wait timed out. Re-check
+    // before tearing STA down for the captive AP.
+    EventBits_t late = xEventGroupGetBits((EventGroupHandle_t)event_group_);
+    if ((late & WIFI_GOT_IP_BIT) != 0 || status_.sta_connected) {
+      status_.sta_connected = true;
+      status_.ap_running = false;
+      cfg_->setWifiEverConnectedOk(true);
+      cfg_->save();
+      ESP_LOGI(TAG, "STA up after wait timeout, AP not started");
+      return true;
+    }
     ESP_LOGW(TAG, "STA failed, falling back to AP");
+    cancelStaReconnectTimer_();
   }
 
   startApFallback_();
@@ -187,7 +199,9 @@ void WifiManager::startSta_(const char* ssid, const char* pass) {
   wifi_config_t wifi_config{};
   std::strncpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid) - 1);
   std::strncpy((char*)wifi_config.sta.password, pass ? pass : "", sizeof(wifi_config.sta.password) - 1);
-  wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+  // Match probeCredentials(): open / WPA / WPA2 networks that validated
+  // during onboarding must also be joinable on the next boot.
+  wifi_config.sta.threshold.authmode = WIFI_AUTH_OPEN;
   wifi_config.sta.pmf_cfg.capable = true;
   wifi_config.sta.pmf_cfg.required = false;
 
@@ -377,6 +391,10 @@ void WifiManager::startApFallback_() {
     ESP_LOGD(TAG, "startApFallback_: soft AP already running");
     return;
   }
+
+  // Drop any pending STA ladder step so a reconnect callback cannot race
+  // the APSTA bring-up (boot timeout and runtime ladder both land here).
+  cancelStaReconnectTimer_();
 
   enableSoftApPhy_();
 

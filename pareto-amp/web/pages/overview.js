@@ -122,6 +122,7 @@ export default function Overview({ api, navigate, toast }) {
   const [state, setState] = useState(null);
   const [sys, setSys] = useState(null);
   const [err, setErr] = useState(null);
+  const [metricsErr, setMetricsErr] = useState(null);
   const inflight = useRef(false);
   const [ledColorMode, setLedColorMode] = useState("off");
   const [ledPattern, setLedPattern] = useState("static");
@@ -142,6 +143,11 @@ export default function Overview({ api, navigate, toast }) {
   // bumps stateVersion.
   useEffect(() => {
     const stop = api.subscribeState((s) => {
+      if (s && s._state_error) {
+        setErr(s._state_error);
+        return;
+      }
+      setErr(null);
       setState(s);
       if (s.led && !ledDraggingBri.current && Date.now() >= ledEchoUntil.current) {
         if (s.led.color_mode) setLedColorMode(s.led.color_mode);
@@ -176,9 +182,15 @@ export default function Overview({ api, navigate, toast }) {
       inflight.current = true;
       try {
         const data = await api.getSystemSummary();
-        if (!cancelled && !data._unimplemented) setSys(data);
-      } catch {
-        // Swallow transient errors; next tick will retry.
+        if (cancelled) return;
+        if (data && data._unimplemented) {
+          setMetricsErr(t("ov.metricsUnimpl"));
+        } else {
+          setSys(data);
+          setMetricsErr(null);
+        }
+      } catch (e) {
+        if (!cancelled) setMetricsErr(String(e.message || e));
       } finally {
         inflight.current = false;
       }
@@ -204,10 +216,11 @@ export default function Overview({ api, navigate, toast }) {
     return () => clearInterval(t);
   }, [bt.discoverable, bt.window_ms_left, bt.connected]);
 
-  if (err) return html`<div class="card">${err}</div>`;
+  if (err && !state) return html`<div class="card">${t("shell.stateErr", { err })}</div>`;
   if (!state) return html`<div class="stub">${t("ov.loading")}</div>`;
 
-  const mode = state.mode || (state.source === 0 ? "bluetooth" : "snapclient");
+  const SOURCE_FROM_ORD = ["bluetooth", "snapclient", "dlna", "test_tone", "usb", "airplay", "spotify"];
+  const mode = state.mode || SOURCE_FROM_ORD[state.source] || "snapclient";
   const effMuted = !!(state.volume?.muted || state.volume?.protocols?.[state.volume?.active_protocol]?.muted);
 
   // Derived metrics.
@@ -253,6 +266,7 @@ export default function Overview({ api, navigate, toast }) {
   return html`
     <h1 class="page__title">${t("ov.title")}</h1>
     <p class="page__subtitle">${t("ov.subtitle", { name: state.device_name || t("ov.thisDev") })}</p>
+    ${metricsErr ? html`<p class="banner banner--warn" style="margin-bottom:var(--sp-4)">${t("ov.metricsErr", { err: metricsErr })}</p>` : ""}
 
     <div class="grid">
       <div class="card card--metric">
@@ -505,7 +519,7 @@ export default function Overview({ api, navigate, toast }) {
     ${state.supports_bt !== false && mode === "bluetooth"
       ? html`
         <div class="card" style="margin-top:var(--sp-4)">
-          <div class="card__title">Bluetooth</div>
+            <div class="card__title">${t("ov.mode.bt")}</div>
           <div class="card__value" style="font-size:18px">
             ${bt.connected
               ? t("common.connected")
@@ -550,7 +564,7 @@ export default function Overview({ api, navigate, toast }) {
           <dl class="kv" style="margin-top:var(--sp-3)">
             <dt>${t("ov.usb.host")}</dt><dd>${state.usb?.connected ? t("common.connected") : t("ov.usb.waiting")}</dd>
             <dt>${t("ov.usb.playback")}</dt><dd>${state.usb?.streaming ? t("ov.usb.streaming") : t("ov.usb.idle")}</dd>
-            <dt>${t("ov.usb.rate")}</dt><dd>${state.usb?.rate_hz ? `${(state.usb.rate_hz / 1000).toFixed(0)} kHz` : "48 kHz"} stereo</dd>
+            <dt>${t("ov.usb.rate")}</dt><dd>${state.usb?.rate_hz ? `${(state.usb.rate_hz / 1000).toFixed(0)} kHz` : "48 kHz"} ${t("ov.stereo")}</dd>
           </dl>
           <label style="display:flex; align-items:center; gap: var(--sp-3); margin-top: var(--sp-4); padding-top: var(--sp-3); border-top: 1px solid var(--line);">
             <span class="switch">
@@ -585,11 +599,11 @@ export default function Overview({ api, navigate, toast }) {
       ? html`
         <div class="card" style="margin-top:var(--sp-4)">
           <div style="display:flex; align-items:center; justify-content:space-between; gap: var(--sp-3);">
-            <div class="card__title">Snapcast</div>
+            <div class="card__title">${t("ov.mode.snap")}</div>
             ${(state.supports_airplay || state.supports_spotify) && state.active_owner
               ? html`<span class=${"pill " + (state.active_owner === "airplay" || state.active_owner === "dlna" || state.active_owner === "spotify" ? "pill--ok" : state.active_owner === "grace" ? "pill--warn" : "")}>
                   ${state.active_owner === "snapclient"
-                    ? "Snapcast"
+                    ? t("ov.arb.snapActive")
                     : state.active_owner === "airplay"
                       ? t("ov.arb.airplayActive", { ver: airplayVer(state) })
                       : state.active_owner === "dlna"
@@ -601,8 +615,8 @@ export default function Overview({ api, navigate, toast }) {
               : ""}
           </div>
           <dl class="kv" style="margin-top:var(--sp-3)">
-            <dt>Host</dt><dd>${state.snapcast?.host || t("ov.snap.notSet")}</dd>
-            <dt>Port</dt><dd>${state.snapcast?.port ?? 1704}</dd>
+            <dt>${t("ov.snap.host")}</dt><dd>${state.snapcast?.host || t("ov.snap.notSet")}</dd>
+            <dt>${t("ov.snap.port")}</dt><dd>${state.snapcast?.port ?? 1704}</dd>
           </dl>
           ${(state.supports_airplay || state.supports_spotify)
             ? html`

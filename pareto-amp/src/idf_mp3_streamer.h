@@ -59,11 +59,23 @@ class Streamer {
   /** SPIFFS / local file (path must start with `/`). */
   bool playFile(const char* path);
 
-  // Pause/resume. Pause closes the socket but keeps `url_` so resume
-  // can reopen at the cached byte offset via a Range: header. Not all
-  // DLNA servers honour Range, in which case resume starts from zero.
+  // Pause/resume. Pause closes the socket but keeps `url_`, the byte
+  // offset, and the playback position so resume can reopen at the
+  // cached offset via a Range: header. Not all DLNA servers honour
+  // Range, in which case resume discards `offset` bytes from a 200
+  // response so playback still continues from the paused point.
   void pause();
   void resume();
+
+  /** Seek to `ms` from the start of the current URI. Maps time to a
+   *  byte offset using duration + Content-Length, then reopens with
+   *  HTTP Range (or fseek for a local file). Returns false if nothing
+   *  is loaded or duration/length are unknown. */
+  bool seekMs(uint32_t ms);
+
+  /** Drop any PCM already queued in the engine ring. Used by DLNA Play
+   *  so a new URI does not start behind the previous track's tail. */
+  void flushEngine();
 
   // Cancel current playback. Drops URL + closes socket + kills the
   // decoder state. The task stays alive, waiting for the next play().

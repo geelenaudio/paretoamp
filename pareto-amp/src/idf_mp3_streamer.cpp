@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
@@ -28,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <strings.h>
 #include <cctype>
 
 extern "C" {
@@ -50,9 +52,10 @@ constexpr size_t kInBufBytes = 8 * 1024;
 constexpr size_t kOutBufSamples = 2304;
 
 struct Command {
-  enum class Kind { None, Play, Pause, Resume, Stop };
+  enum class Kind { None, Play, Pause, Resume, Stop, Seek };
   Kind kind{Kind::None};
   char url[256]{};
+  uint32_t seek_ms{0};
 };
 
 class StreamerImpl : public Streamer {
@@ -65,8 +68,11 @@ class StreamerImpl : public Streamer {
 
   void ensureTask() {
     if (task_started_.exchange(true)) return;
-    xTaskCreatePinnedToCore(&StreamerImpl::taskTrampoline, "dlna-mp3",
-                            8192, this, 5, nullptr, 1);
+    if (xTaskCreatePinnedToCore(&StreamerImpl::taskTrampoline, "dlna-mp3",
+                                8192, this, 5, nullptr, 1) != pdPASS) {
+      task_started_.store(false);
+      ESP_LOGE(TAG, "failed to create mp3 task");
+    }
   }
 
   bool playImpl(const char* url) {
@@ -79,6 +85,7 @@ class StreamerImpl : public Streamer {
     xSemaphoreTake(mutex_, portMAX_DELAY);
     cmd_.kind = Command::Kind::Play;
     strlcpy(cmd_.url, url, sizeof(cmd_.url));
+    strlcpy(current_url_, url, sizeof(current_url_));
     playing_.store(true);
     position_ms_.store(0);
     xSemaphoreGive(mutex_);
@@ -105,6 +112,22 @@ class StreamerImpl : public Streamer {
     cmd_.url[0] = 0;
     xSemaphoreGive(mutex_);
   }
+  bool seekImpl(uint32_t ms) {
+    if (duration_ms_.load() == 0) return false;
+    ensureTask();
+    xSemaphoreTake(mutex_, portMAX_DELAY);
+    if (!current_url_[0] && cmd_.kind != Command::Kind::Play) {
+      xSemaphoreGive(mutex_);
+      return false;
+    }
+    cmd_.kind = Command::Kind::Seek;
+    cmd_.seek_ms = ms;
+    xSemaphoreGive(mutex_);
+    return true;
+  }
+  void flushEngineImpl() {
+    if (engine_) engine_->flush();
+  }
 
   bool isPlayingImpl() const { return playing_.load(); }
   uint32_t positionMsImpl() const { return position_ms_.load(); }
@@ -120,8 +143,9 @@ class StreamerImpl : public Streamer {
     static_cast<StreamerImpl*>(arg)->taskLoop();
   }
 
-  // Closes socket / file and resets per-stream state.
-  void closeStream() {
+  // Close the transport and decoder. `reset_offset` is false on Pause so
+  // resume/seek can reopen at the cached byte position.
+  void closeStream(bool reset_offset) {
     if (sock_ >= 0) {
       close(sock_);
       sock_ = -1;
@@ -131,12 +155,23 @@ class StreamerImpl : public Streamer {
       file_ = nullptr;
     }
     in_fill_ = 0;
-    byte_offset_ = 0;
+    if (reset_offset) byte_offset_ = 0;
     eof_ = false;
     if (decoder_) {
       MP3FreeDecoder(decoder_);
       decoder_ = nullptr;
     }
+  }
+
+  // Keep the unread tail of `in_buf_` addressable after a pause: the next
+  // Range request should start at the first byte we have not consumed.
+  void rewindUnreadBytes() {
+    if (byte_offset_ >= (uint32_t)in_fill_) {
+      byte_offset_ -= (uint32_t)in_fill_;
+    } else {
+      byte_offset_ = 0;
+    }
+    in_fill_ = 0;
   }
 
   // Open HTTP connection. URL shape: http://host[:port]/path. On return
@@ -198,7 +233,7 @@ class StreamerImpl : public Streamer {
                    "Connection: close\r\n\r\n",
                    path, host);
     }
-    if (send(sock_, req, n, 0) != n) {
+    if (n < 0 || n >= (int)sizeof(req) || send(sock_, req, n, 0) != n) {
       close(sock_); sock_ = -1; return false;
     }
 
@@ -212,12 +247,40 @@ class StreamerImpl : public Streamer {
       if (hlen >= 4 && memcmp(hdr + hlen - 4, "\r\n\r\n", 4) == 0) break;
     }
     hdr[hlen] = 0;
-    // Loosely parse Content-Length so we can log duration estimates.
+
+    int status = 0;
+    if (sscanf(hdr, "HTTP/%*s %d", &status) != 1) status = 0;
+    if (status != 200 && status != 206) {
+      ESP_LOGW(TAG, "HTTP status %d for %s", status, url);
+      close(sock_); sock_ = -1; return false;
+    }
+
     const char* cl = strcasestr(hdr, "Content-Length:");
-    if (cl) {
-      content_length_ = strtoul(cl + 15, nullptr, 10) + start_offset;
+    const char* cr = strcasestr(hdr, "Content-Range:");
+    uint32_t body_len = cl ? (uint32_t)strtoul(cl + 15, nullptr, 10) : 0;
+    if (cr) {
+      const char* slash = strrchr(cr, '/');
+      if (slash && slash[1] && slash[1] != '*') {
+        content_length_ = (uint32_t)strtoul(slash + 1, nullptr, 10);
+      } else if (body_len) {
+        content_length_ = body_len + start_offset;
+      }
+    } else if (body_len) {
+      content_length_ = (status == 206) ? body_len + start_offset : body_len;
     } else {
       content_length_ = 0;
+    }
+
+    // Server ignored Range and sent the whole file: skip to start_offset.
+    if (start_offset > 0 && status == 200) {
+      uint32_t skip = start_offset;
+      char dump[256];
+      while (skip > 0) {
+        int want = skip > sizeof(dump) ? (int)sizeof(dump) : (int)skip;
+        int r = recv(sock_, dump, want, 0);
+        if (r <= 0) { close(sock_); sock_ = -1; return false; }
+        skip -= (uint32_t)r;
+      }
     }
     byte_offset_ = start_offset;
     return true;
@@ -230,6 +293,11 @@ class StreamerImpl : public Streamer {
       return false;
     }
     content_length_ = 0;
+    if (fseek(file_, 0, SEEK_END) == 0) {
+      long sz = ftell(file_);
+      if (sz > 0) content_length_ = (uint32_t)sz;
+      fseek(file_, 0, SEEK_SET);
+    }
     if (byte_offset_ > 0) {
       if (fseek(file_, (long)byte_offset_, SEEK_SET) != 0) {
         ESP_LOGW(TAG, "fseek failed offset=%lu", (unsigned long)byte_offset_);
@@ -239,6 +307,24 @@ class StreamerImpl : public Streamer {
       }
     }
     return true;
+  }
+
+  bool reopenAtOffset(uint32_t offset) {
+    byte_offset_ = offset;
+    if (strncmp(current_url_, "http://", 7) == 0) {
+      return openUrl(current_url_, offset);
+    }
+    if (current_url_[0] == '/') {
+      return openFile(current_url_);
+    }
+    return false;
+  }
+
+  uint32_t byteOffsetForMs(uint32_t ms) const {
+    const uint32_t dur = duration_ms_.load();
+    if (dur == 0 || content_length_ == 0) return 0;
+    if (ms >= dur) return content_length_ > 0 ? content_length_ - 1 : 0;
+    return (uint32_t)(((uint64_t)ms * content_length_) / dur);
   }
 
   // Drive one decode cycle: fill buffer from socket if needed, decode
@@ -355,13 +441,20 @@ class StreamerImpl : public Streamer {
     MP3GetLastFrameInfo(decoder_, &info);
     if (info.outputSamps <= 0 || info.nChans < 1 || info.nChans > 2) return true;
 
-    // Advance position timeline (samples → ms at source sample rate).
-    uint32_t frame_ms = (uint32_t)((info.outputSamps / info.nChans) * 1000ULL /
-                                   (info.samprate ? info.samprate : 44100));
-    position_ms_.fetch_add(frame_ms);
+    const int src_sr = info.samprate > 0 ? info.samprate : 44100;
+    const int src_frames = info.outputSamps / info.nChans;
+    // Position follows the engine clock: output frames at 44.1 kHz after
+    // resample, not the source MP3 sample rate.
+    const int dst_frames = (src_sr == 44100)
+                               ? src_frames
+                               : (int)(((uint64_t)src_frames * 44100) / src_sr);
+    const bool can_feed = !can_feed_cb_ || can_feed_cb_();
+    if (can_feed && dst_frames > 0) {
+      position_ms_.fetch_add((uint32_t)((dst_frames * 1000ULL) / 44100));
+    }
 
     // Stereoize mono and resample to 44.1 k (linear, fixed ratio).
-    feedFrame(out_buf_, info);
+    if (can_feed) feedFrame(out_buf_, info);
     return true;
   }
 
@@ -433,7 +526,17 @@ class StreamerImpl : public Streamer {
                                           MALLOC_CAP_8BIT);
     if (!in_buf_ || !out_buf_) {
       ESP_LOGE(TAG, "out of memory for buffers");
+      if (in_buf_) {
+        heap_caps_free(in_buf_);
+        in_buf_ = nullptr;
+      }
+      if (out_buf_) {
+        heap_caps_free(out_buf_);
+        out_buf_ = nullptr;
+      }
+      task_started_.store(false);
       vTaskDelete(nullptr);
+      return;
     }
 
     while (true) {
@@ -445,12 +548,14 @@ class StreamerImpl : public Streamer {
 
       switch (c.kind) {
         case Command::Kind::Play: {
-          closeStream();
+          closeStream(true);
           strlcpy(current_url_, c.url, sizeof(current_url_));
+          position_ms_.store(0);
           bool opened = false;
           if (strncmp(c.url, "http://", 7) == 0) {
             opened = openUrl(current_url_, 0);
           } else if (c.url[0] == '/') {
+            byte_offset_ = 0;
             opened = openFile(current_url_);
           }
           if (!opened) {
@@ -463,12 +568,7 @@ class StreamerImpl : public Streamer {
         }
         case Command::Kind::Resume: {
           if (!decoder_ && current_url_[0]) {
-            bool opened = false;
-            if (strncmp(current_url_, "http://", 7) == 0) {
-              opened = openUrl(current_url_, byte_offset_);
-            } else if (current_url_[0] == '/') {
-              opened = openFile(current_url_);
-            }
+            bool opened = reopenAtOffset(byte_offset_);
             if (!opened) {
               playing_.store(false);
               if (on_ended_cb_) on_ended_cb_();
@@ -478,22 +578,44 @@ class StreamerImpl : public Streamer {
           }
           break;
         }
-        case Command::Kind::Pause:
-        case Command::Kind::Stop: {
-          closeStream();
-          if (c.kind == Command::Kind::Stop) {
-            current_url_[0] = 0;
-            position_ms_.store(0);
+        case Command::Kind::Seek: {
+          if (!current_url_[0]) break;
+          const uint32_t offset = byteOffsetForMs(c.seek_ms);
+          closeStream(false);
+          byte_offset_ = offset;
+          in_fill_ = 0;
+          eof_ = false;
+          if (!reopenAtOffset(offset)) {
+            playing_.store(false);
+            if (on_ended_cb_) on_ended_cb_();
+            break;
           }
+          decoder_ = MP3InitDecoder();
+          position_ms_.store(c.seek_ms);
+          break;
+        }
+        case Command::Kind::Pause: {
+          rewindUnreadBytes();
+          closeStream(false);
+          break;
+        }
+        case Command::Kind::Stop: {
+          closeStream(true);
+          current_url_[0] = 0;
+          position_ms_.store(0);
           break;
         }
         case Command::Kind::None: break;
       }
 
       if (playing_.load() && decoder_ && (sock_ >= 0 || file_)) {
-        if (!pumpOnce()) {
+        if (can_feed_cb_ && !can_feed_cb_()) {
+          // Preempted: do not decode or advance the timeline as if audio
+          // were still reaching the engine.
+          vTaskDelay(pdMS_TO_TICKS(20));
+        } else if (!pumpOnce()) {
           ESP_LOGI(TAG, "stream ended");
-          closeStream();
+          closeStream(true);
           playing_.store(false);
           position_ms_.store(0);
           if (on_ended_cb_) on_ended_cb_();
@@ -548,6 +670,8 @@ bool Streamer::playFile(const char* path) {
 }
 void Streamer::pause()                     { static_cast<StreamerImpl*>(this)->pauseImpl(); }
 void Streamer::resume()                    { static_cast<StreamerImpl*>(this)->resumeImpl(); }
+bool Streamer::seekMs(uint32_t ms)         { return static_cast<StreamerImpl*>(this)->seekImpl(ms); }
+void Streamer::flushEngine()               { static_cast<StreamerImpl*>(this)->flushEngineImpl(); }
 void Streamer::stop()                      { static_cast<StreamerImpl*>(this)->stopImpl(); }
 bool Streamer::isPlaying() const           { return static_cast<const StreamerImpl*>(this)->isPlayingImpl(); }
 uint32_t Streamer::positionMs() const      { return static_cast<const StreamerImpl*>(this)->positionMsImpl(); }

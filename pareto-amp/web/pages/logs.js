@@ -56,7 +56,7 @@ export default function Logs({ api, toast }) {
   const [paused, setPaused] = useState(false);
   const [audioStatsLog, setAudioStatsLog] = useState(false);
   const [statsBusy, setStatsBusy] = useState(false);
-  const [uartLogs, setUartLogs] = useState(true);
+  const [uartLogs, setUartLogs] = useState(false);
   const [uartBusy, setUartBusy] = useState(false);
   const [knobLogs, setKnobLogs] = useState(false);
   const [knobBusy, setKnobBusy] = useState(false);
@@ -66,6 +66,8 @@ export default function Logs({ api, toast }) {
   const seqRef = useRef(0);
   const esRef = useRef(null);
   const pausedRef = useRef(false);
+  const reconnectTimer = useRef(null);
+  const unmounted = useRef(false);
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -108,26 +110,45 @@ export default function Logs({ api, toast }) {
 
   // Open / tear down the SSE connection once per mount (pause only gates UI updates).
   useEffect(() => {
-    const es = new EventSource("/api/logs/stream");
-    esRef.current = es;
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        const parsed = parseLine(data.line);
-        const entry = { id: ++seqRef.current, wall: Date.now(), boot_ms: data.t, ...parsed };
-        bufferRef.current.push(entry);
-        if (bufferRef.current.length > MAX_BUFFER) {
-          bufferRef.current.splice(0, bufferRef.current.length - MAX_BUFFER);
-        }
-        if (!pausedRef.current) setEntries(bufferRef.current.slice());
-      } catch {
-        // Drop malformed frame silently; the SSE heartbeat comments end up here too.
+    unmounted.current = false;
+
+    function connect() {
+      if (unmounted.current) return;
+      if (esRef.current) {
+        esRef.current.close();
+        esRef.current = null;
       }
-    };
+      const es = new EventSource("/api/logs/stream");
+      esRef.current = es;
+      es.onopen = () => setConnected(true);
+      es.onerror = () => {
+        setConnected(false);
+        if (es.readyState === EventSource.CLOSED && !unmounted.current) {
+          if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
+          reconnectTimer.current = setTimeout(connect, 1500);
+        }
+      };
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          const parsed = parseLine(data.line);
+          const entry = { id: ++seqRef.current, wall: Date.now(), boot_ms: data.t, ...parsed };
+          bufferRef.current.push(entry);
+          if (bufferRef.current.length > MAX_BUFFER) {
+            bufferRef.current.splice(0, bufferRef.current.length - MAX_BUFFER);
+          }
+          if (!pausedRef.current) setEntries(bufferRef.current.slice());
+        } catch {
+          // Drop malformed frame silently; the SSE heartbeat comments end up here too.
+        }
+      };
+    }
+
+    connect();
     return () => {
-      es.close();
+      unmounted.current = true;
+      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
+      if (esRef.current) esRef.current.close();
       esRef.current = null;
     };
   }, []);
@@ -143,18 +164,6 @@ export default function Logs({ api, toast }) {
     setEntries([]);
   }
 
-  async function copyAll() {
-    const text = entries.map((e) =>
-      `${formatWallClock(e.wall)} ${e.level} ${e.tag}: ${e.msg}`
-    ).join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(t("log.copied", { n: entries.length }), "ok");
-    } catch (e) {
-      toast(t("log.clipErr"), "err");
-    }
-  }
-
   const minRank = LEVEL_RANK[minLevel] ?? 2;
   const tagQuery = tagFilter.trim().toLowerCase();
   const filtered = entries.filter((e) => {
@@ -162,6 +171,18 @@ export default function Logs({ api, toast }) {
     if (tagQuery && !e.tag.toLowerCase().includes(tagQuery)) return false;
     return true;
   });
+
+  async function copyAll() {
+    const text = filtered.map((e) =>
+      `${formatWallClock(e.wall)} ${e.level} ${e.tag}: ${e.msg}`
+    ).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t("log.copied", { n: filtered.length }), "ok");
+    } catch (e) {
+      toast(t("log.clipErr"), "err");
+    }
+  }
 
   return html`
     <h1 class="page__title">${t("log.title")}</h1>
@@ -220,7 +241,7 @@ export default function Logs({ api, toast }) {
                    })} />
             <span class="switch__slider"></span>
           </span>
-          [Audio] 1s log
+          ${t("log.statsLabel")}
         </label>
         <label style="display:flex; align-items:center; gap: var(--sp-2); color:var(--fg-1); font-size: 13px; cursor:pointer;"
                title=${t("log.uartTitle")}>

@@ -5,6 +5,7 @@
  */
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
@@ -61,7 +62,7 @@ typedef struct {
     uint8_t mic_resolution;
     uint32_t current_sample_rate;                                // Current resolution, update on format change
     TaskHandle_t mic_task_handle;
-    TaskHandle_t spk_task_handle;
+    TaskHandle_t tusb_task_handle;
     size_t spk_bytes_per_ms;
     size_t mic_bytes_per_ms;
     bool spk_active;
@@ -70,6 +71,8 @@ typedef struct {
 
 static uac_device_t *s_uac_device = NULL;
 static volatile bool s_uac_knob_logs = false;
+static volatile bool s_tusb_run = false;
+static uac_device_mount_cb_t s_mount_cb = NULL;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define UAC_ENTER_CRITICAL()    portENTER_CRITICAL(&s_mux)
 #define UAC_EXIT_CRITICAL()     portEXIT_CRITICAL(&s_mux)
@@ -90,24 +93,34 @@ static void usb_phy_init(void)
 
 static void tusb_device_task(void *arg)
 {
-    while (1) {
+    (void)arg;
+    while (s_tusb_run) {
         tud_task();
     }
+    vTaskDelete(NULL);
 }
 
 #if !CONFIG_USB_DEVICE_UAC_AS_PART
 // Invoked when device is mounted
 void tud_mount_cb(void)
 {
-    s_uac_device->spk_active = false;
-    s_uac_device->mic_active = false;
+    if (s_uac_device) {
+        s_uac_device->spk_active = false;
+        s_uac_device->mic_active = false;
+    }
     ESP_LOGI(TAG, "USB mounted");
+    if (s_mount_cb) {
+        s_mount_cb(true);
+    }
 }
 
 // Invoked when device is unmounted
 void tud_umount_cb(void)
 {
     ESP_LOGI(TAG, "USB unmounted");
+    if (s_mount_cb) {
+        s_mount_cb(false);
+    }
 }
 
 // Invoked when usb bus is suspended
@@ -389,7 +402,6 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         s_uac_device->spk_resolution = spk_resolutions_per_format[alt - 1];
         s_uac_device->spk_active = true;
         s_uac_device->spk_bytes_per_ms = s_uac_device->current_sample_rate / 1000 * SPEAK_CHANNEL_NUM * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX;
-        xTaskNotifyGive(s_uac_device->spk_task_handle);
         ESP_LOGI(TAG, "UAC spk opened itf=%d alt=%d bytes_per_ms=%u",
                  itf, alt, (unsigned)s_uac_device->spk_bytes_per_ms);
     }
@@ -489,28 +501,6 @@ bool tud_audio_tx_done_isr(uint8_t rhport, uint16_t n_bytes_sent, uint8_t func_i
     return true;
 }
 
-#if SPEAK_CHANNEL_NUM
-static void usb_spk_task(void *pvParam)
-{
-    while (1) {
-        if (s_uac_device->spk_active == false) {
-            ulTaskNotifyTake(pdFAIL, portMAX_DELAY);
-            continue;
-        }
-        // clear the notification
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (s_uac_device->spk_data_size == 0) {
-            continue;
-        }
-        // playback the data from the ring buffer chunk by chunk
-        if (s_uac_device->user_cfg.output_cb) {
-            s_uac_device->user_cfg.output_cb((uint8_t *)s_uac_device->spk_buf, s_uac_device->spk_data_size, s_uac_device->user_cfg.cb_ctx);
-        }
-        s_uac_device->spk_data_size = 0;
-    }
-}
-#endif
-
 #if MIC_CHANNEL_NUM
 static void usb_mic_task(void *pvParam)
 {
@@ -583,8 +573,9 @@ esp_err_t uac_device_init(uac_device_config_t *config)
             ESP_LOGE(TAG, "USB Device Stack Init Fail");
             return ESP_FAIL;
         }
+        s_tusb_run = true;
         ret_val = xTaskCreatePinnedToCore(tusb_device_task, "TinyUSB", 4096, NULL, CONFIG_UAC_TINYUSB_TASK_PRIORITY,
-                                          NULL, CONFIG_UAC_TINYUSB_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_TINYUSB_TASK_CORE);
+                                          &s_uac_device->tusb_task_handle, CONFIG_UAC_TINYUSB_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_TINYUSB_TASK_CORE);
         ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create TinyUSB task");
     }
 
@@ -594,14 +585,61 @@ esp_err_t uac_device_init(uac_device_config_t *config)
     ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create usb_mic task");
 #endif
 
-#if SPEAK_CHANNEL_NUM
-    ret_val = xTaskCreatePinnedToCore(usb_spk_task, "usb_spk_task", 4096, NULL, CONFIG_UAC_SPK_TASK_PRIORITY,
-                                      &s_uac_device->spk_task_handle, CONFIG_UAC_SPK_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_SPK_TASK_CORE);
-    ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create usb_spk task");
-#endif
-
     ESP_LOGI(TAG, "UAC Device Start, Version: %d.%d.%d", USB_DEVICE_UAC_VER_MAJOR, USB_DEVICE_UAC_VER_MINOR, USB_DEVICE_UAC_VER_PATCH);
     return ESP_OK;
+}
+
+esp_err_t uac_device_deinit(void)
+{
+    if (s_uac_device == NULL) {
+        return ESP_OK;
+    }
+    if (s_mount_cb) {
+        s_mount_cb(false);
+    }
+    s_uac_device->spk_active = false;
+    s_uac_device->mic_active = false;
+    if (tusb_inited()) {
+        (void)tud_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    s_tusb_run = false;
+    if (s_uac_device->tusb_task_handle) {
+        for (int i = 0; i < 20 && eTaskGetState(s_uac_device->tusb_task_handle) != eDeleted; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (eTaskGetState(s_uac_device->tusb_task_handle) != eDeleted) {
+            vTaskDelete(s_uac_device->tusb_task_handle);
+        }
+        s_uac_device->tusb_task_handle = NULL;
+    }
+#if MIC_CHANNEL_NUM
+    if (s_uac_device->mic_task_handle) {
+        vTaskDelete(s_uac_device->mic_task_handle);
+        s_uac_device->mic_task_handle = NULL;
+    }
+#endif
+    if (tusb_inited()) {
+        (void)tusb_deinit(0);
+    }
+    if (s_uac_device->phy_hdl) {
+        (void)usb_del_phy(s_uac_device->phy_hdl);
+        s_uac_device->phy_hdl = NULL;
+    }
+    free(s_uac_device);
+    s_uac_device = NULL;
+    ESP_LOGI(TAG, "UAC Device stopped");
+    return ESP_OK;
+}
+
+void uac_device_set_mount_cb(uac_device_mount_cb_t cb)
+{
+    s_mount_cb = cb;
+}
+
+bool uac_device_mounted(void)
+{
+    return tusb_inited() && tud_mounted();
 }
 
 bool uac_device_hid_consumer_report(uint16_t usage_code)

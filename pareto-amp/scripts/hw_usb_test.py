@@ -130,7 +130,7 @@ def snap_rpc(host: str, method: str, params: dict | None = None) -> Any:
     return body.get("result")
 
 
-def assign_usb_amps_to_desktop(host: str) -> str:
+def assign_usb_amps_to_desktop(host: str, allow_all_groups: bool = False) -> str:
     status = snap_rpc(host, "Server.GetStatus") or {}
     server = status.get("server") or status
     groups = server.get("groups") or []
@@ -147,12 +147,15 @@ def assign_usb_amps_to_desktop(host: str) -> str:
             snap_rpc(host, "Group.SetStream", {"id": gid, "stream_id": "Desktop"})
             assigned.append(gid)
     if not assigned:
-        # Fall back to every group so a newly joined client still hears Desktop.
+        if not allow_all_groups:
+            raise Fail("no Snapcast group matched a USB-amp MAC; pass --allow-snap-assign-all to assign every group")
         for group in groups:
             gid = group.get("id")
             if gid:
                 snap_rpc(host, "Group.SetStream", {"id": gid, "stream_id": "Desktop"})
                 assigned.append(gid)
+        if not assigned:
+            raise Fail("Snapcast has no groups to assign")
     return ",".join(str(x) for x in assigned)
 
 
@@ -169,13 +172,23 @@ def write_snap_fifo(seconds: float = 3.0) -> None:
         while written < target and time.time() < deadline:
             try:
                 n = os.write(fd, chunk)
+                if n <= 0:
+                    time.sleep(0.01)
+                    continue
                 written += n
             except BlockingIOError:
                 time.sleep(0.01)
-        if written <= 0:
-            raise Fail(f"no PCM written to {SNAP_FIFO}")
+        if written < target:
+            raise Fail(f"short PCM write to {SNAP_FIFO}: {written}/{target} bytes")
     finally:
         os.close(fd)
+
+
+def post_ok(ip: str, path: str, body: Any, timeout: float = 8.0) -> tuple[int, Any]:
+    st, resp = http("POST", f"http://{ip}{path}", body, timeout=timeout)
+    if st not in (200, 202):
+        raise Fail(f"POST {path} HTTP {st}: {resp}")
+    return st, resp
 
 
 class Report:
@@ -222,10 +235,10 @@ def set_mode(ip: str, mode: str) -> None:
     raise Fail(f"{ip} did not enter mode {mode}")
 
 
-def test_tone_audio(rep: Report, ip: str) -> None:
+def test_tone_audio(rep: Report, ip: str, soak_s: float = 20.0) -> None:
     set_mode(ip, "test_tone")
-    http("POST", f"http://{ip}/api/volume", {"l": 80, "r": 80, "muted": False})
-    http("POST", f"http://{ip}/api/test-tone", {"freq_hz": 1000, "amp_db": -12, "mode": 0, "pan": 0})
+    post_ok(ip, "/api/volume", {"l": 80, "r": 80, "muted": False})
+    post_ok(ip, "/api/test-tone", {"freq_hz": 1000, "amp_db": -12, "mode": 0, "pan": 0})
     time.sleep(3)
     m = metrics(ip)
     pl, pr = peaks(m)
@@ -237,7 +250,7 @@ def test_tone_audio(rep: Report, ip: str) -> None:
         f"peak L/R {pl:.1f}/{pr:.1f} dB engine={eng}",
     )
     before = engine(metrics(ip))
-    time.sleep(12)
+    time.sleep(soak_s)
     after_m = metrics(ip)
     after = engine(after_m)
     pl2, pr2 = peaks(after_m)
@@ -258,17 +271,32 @@ def test_tone_audio(rep: Report, ip: str) -> None:
     else:
         rep.fail("test_tone_engine_fields", f"metrics missing audio.engine: {after_m.get('audio')}")
 
-    http("POST", f"http://{ip}/api/volume", {"muted": True})
+    post_ok(ip, "/api/volume", {"muted": True})
     time.sleep(1.5)
     mpl, mpr = peaks(metrics(ip))
     expect(rep, "mute_silences_meters", mpl < -50 and mpr < -50, f"muted peaks {mpl:.1f}/{mpr:.1f}")
-    http("POST", f"http://{ip}/api/volume", {"muted": False, "l": 80, "r": 80})
+    post_ok(ip, "/api/volume", {"muted": False, "l": 80, "r": 80})
     time.sleep(1.5)
     upl, upr = peaks(metrics(ip))
     expect(rep, "unmute_restores_meters", upl > -40 and upr > -40, f"unmuted peaks {upl:.1f}/{upr:.1f}")
 
 
-def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
+def restore_quiet(ip: str) -> None:
+    try:
+        http("POST", f"http://{ip}/api/audio-stats-log", {"enabled": False})
+    except Exception:
+        pass
+    try:
+        http("POST", f"http://{ip}/api/uart-logs", {"enabled": False})
+    except Exception:
+        pass
+    try:
+        http("POST", f"http://{ip}/api/volume", {"muted": True})
+    except Exception:
+        pass
+
+
+def test_board(ip: str, expect_mac: str, kind: str, snap: str, soak_s: float = 20.0) -> Report:
     if ip in IGNORE_IPS:
         raise Fail(f"refusing ignored IP {ip}")
     mac = mac_of(ip)
@@ -280,9 +308,18 @@ def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
     expect(rep, "identity", ident_st == 200, json.dumps(ident.get("chip", {})))
     expect(rep, "mac", mac == expect_mac.lower(), mac)
 
-    for path in ("/", "/api/status", "/api/system/metrics", "/api/system/summary", "/api/system/tasks", "/api/identity", "/docs"):
+    for path in ("/", "/api/status", "/api/system/metrics", "/api/system/summary", "/api/identity", "/docs"):
         st, _ = http("GET", f"http://{ip}{path}", raw=True)
         expect(rep, f"GET {path}", st == 200, f"HTTP {st}")
+    st, tasks = http("GET", f"http://{ip}/api/system/tasks")
+    tasks_ok = (
+        st == 200
+        and isinstance(tasks, dict)
+        and "error" not in tasks
+        and isinstance(tasks.get("tasks"), list)
+        and int(tasks.get("count") or 0) > 0
+    )
+    expect(rep, "GET /api/system/tasks", tasks_ok, str(tasks)[:240])
 
     if kind == "amped":
         expect(rep, "supports_bt", state.get("supports_bt") is True, str(state.get("supports_bt")))
@@ -310,16 +347,18 @@ def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
     for v in (0, 50, 100, 80):
         st, body = http("GET", f"http://{ip}/api/volume?v={v}")
         expect(rep, f"volume_{v}", st == 200 and int(body.get("volume", -1)) == v, str(body))
-    st, body = http("POST", f"http://{ip}/api/volume", {"l": 70, "r": 60, "muted": False})
+        st, body = http("POST", f"http://{ip}/api/volume", {"l": 70, "r": 60, "muted": False})
+    expect(rep, "volume_post", st == 200, f"HTTP {st} {body}")
     st2, state2 = http("GET", f"http://{ip}/api/state")
     vol = (state2 or {}).get("volume") or {}
-    expect(rep, "volume_lr", vol.get("l") == 70 and vol.get("r") == 60, str(vol))
-    http("POST", f"http://{ip}/api/volume", {"l": 80, "r": 80, "muted": False})
+    expect(rep, "volume_lr", st2 == 200 and vol.get("l") == 70 and vol.get("r") == 60, str(vol))
+    st, body = http("POST", f"http://{ip}/api/volume", {"l": 80, "r": 80, "muted": False})
+    expect(rep, "volume_restore", st == 200, f"HTTP {st} {body}")
 
     # LED
     led = state.get("led") or {}
     if led.get("present"):
-        st, body = http("POST", f"http://{ip}/api/led", {"color": "#112233", "brightness": 20, "mode": "solid"})
+        st, body = http("POST", f"http://{ip}/api/led", {"color": "#112233", "brightness": 20, "color_mode": "solid"})
         expect(rep, "led_set", st == 200, str(body)[:200])
     else:
         st, body = http("POST", f"http://{ip}/api/led", {"color": "#112233", "brightness": 20})
@@ -330,7 +369,8 @@ def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
     st, body = http("POST", f"http://{ip}/api/device-name", {"name": "HWTest Amp"})
     st2, ident2 = http("GET", f"http://{ip}/api/identity")
     expect(rep, "rename", st == 200 and (ident2 or {}).get("device_name") == "HWTest Amp", str(ident2)[:200])
-    http("POST", f"http://{ip}/api/device-name", {"name": old_name})
+    st, body = http("POST", f"http://{ip}/api/device-name", {"name": old_name})
+    expect(rep, "rename_restore", st == 200, f"HTTP {st} {body}")
 
     # EQ tweak / restore
     eq = state.get("eq") or {}
@@ -340,7 +380,8 @@ def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
 
     # Wi-Fi scan/state
     st, wifi = http("GET", f"http://{ip}/api/wifi/state")
-    expect(rep, "wifi_state", st == 200 and (wifi or {}).get("sta_connected", wifi.get("connected", True)), str(wifi)[:240])
+    wifi_ok = st == 200 and isinstance(wifi, dict) and wifi.get("sta_connected") is True
+    expect(rep, "wifi_state", wifi_ok, str(wifi)[:240])
     st, scan = http("GET", f"http://{ip}/api/wifi/scan", timeout=20)
     expect(rep, "wifi_scan", st == 200, f"HTTP {st}")
 
@@ -356,8 +397,9 @@ def test_board(ip: str, expect_mac: str, kind: str, snap: str) -> Report:
     st, body = http("POST", f"http://{ip}/api/snapcast", {"host": snap, "port": 1704})
     expect(rep, "snapcast_config", st == 200, str(body))
 
-    http("POST", f"http://{ip}/api/audio-stats-log", {"enabled": True})
-    test_tone_audio(rep, ip)
+    st, body = http("POST", f"http://{ip}/api/audio-stats-log", {"enabled": True})
+    expect(rep, "audio_stats_log", st == 200, f"HTTP {st} {body}")
+    test_tone_audio(rep, ip, soak_s=soak_s)
     return rep
 
 
@@ -405,7 +447,7 @@ def soap_post(ip: str, action: str, timeout: float = 6.0):
         return e.code, e.read().decode("utf-8", "replace")
 
 
-def test_sources(ip: str, kind: str, rep: Report, snap: str) -> None:
+def test_sources(ip: str, kind: str, rep: Report, snap: str, allow_snap_assign_all: bool = False) -> None:
     if kind == "amped":
         try:
             set_mode(ip, "bluetooth")
@@ -413,14 +455,15 @@ def test_sources(ip: str, kind: str, rep: Report, snap: str) -> None:
             expect(rep, "mode_bluetooth", st == 200, str(bt))
             st, bt2 = http("POST", f"http://{ip}/api/bluetooth", {"discoverable": True})
             expect(rep, "bluetooth_pair_window", st == 200, str(bt2))
-            http("POST", f"http://{ip}/api/volume", {"l": 70, "r": 60, "muted": False})
+            st, body = http("POST", f"http://{ip}/api/volume", {"l": 70, "r": 60, "muted": False})
+            expect(rep, "volume_post_bt", st == 200, f"HTTP {st} {body}")
             st, state = http("GET", f"http://{ip}/api/state")
             vol = (state or {}).get("volume") or {}
             expect(rep, "volume_lr_bt", vol.get("l") == 70 and vol.get("r") == 60, str(vol))
-            http("POST", f"http://{ip}/api/volume", {"l": 80, "r": 80, "muted": False})
+            st, body = http("POST", f"http://{ip}/api/volume", {"l": 80, "r": 80, "muted": False})
+            expect(rep, "volume_restore_bt", st == 200, f"HTTP {st} {body}")
         except Exception as e:
             rep.fail("mode_bluetooth", str(e))
-        expect(rep, "airplay1_port_5000", True, "checked after airplay mode")
     else:
         try:
             set_mode(ip, "usb")
@@ -433,7 +476,7 @@ def test_sources(ip: str, kind: str, rep: Report, snap: str) -> None:
         set_mode(ip, "snapclient")
         time.sleep(4)
         try:
-            assigned = assign_usb_amps_to_desktop(snap)
+            assigned = assign_usb_amps_to_desktop(snap, allow_all_groups=allow_snap_assign_all)
             write_snap_fifo(3.0)
             time.sleep(2)
             m = metrics(ip)
@@ -451,7 +494,9 @@ def test_sources(ip: str, kind: str, rep: Report, snap: str) -> None:
         rep.fail("mode_snapclient", str(e))
 
     try:
-        http("POST", f"http://{ip}/api/dlna", {"enabled": False})
+        st, body = http("POST", f"http://{ip}/api/dlna", {"enabled": False})
+        if st != 200:
+            raise Fail(f"POST /api/dlna HTTP {st}: {body}")
         set_mode(ip, "dlna")
         state = wait_http(ip)
         expect(rep, "mode_dlna", state.get("mode") == "dlna", str(state.get("mode")))
@@ -512,6 +557,12 @@ def main() -> int:
     ap.add_argument("--skip-sources", action="store_true")
     ap.add_argument("--only", choices=["amped", "s3", "both"], default="both")
     ap.add_argument("--snap-host", help="Snapcast host; default SNAPCAST_HOST or this machine's 10.0.80.x address")
+    ap.add_argument("--soak-s", type=float, default=20.0, help="Test-tone engine soak seconds (protocol default 20)")
+    ap.add_argument(
+        "--allow-snap-assign-all",
+        action="store_true",
+        help="If no Snapcast group matches a USB-amp MAC, assign every group to Desktop",
+    )
     args = ap.parse_args()
     snap = snap_host(args.snap_host)
     print(f"Snapcast host {snap}:1704")
@@ -526,12 +577,15 @@ def main() -> int:
         try:
             ip = discover(hint, mac)
             print(f"== {kind} {mac} at {ip} ==")
-            rep = test_board(ip, mac, kind, snap)
-            if not args.skip_sources:
-                test_sources(ip, kind, rep, snap)
-            reports.append(rep)
-            if rep.failed():
-                rc = 1
+            try:
+                rep = test_board(ip, mac, kind, snap, soak_s=args.soak_s)
+                if not args.skip_sources:
+                    test_sources(ip, kind, rep, snap, allow_snap_assign_all=args.allow_snap_assign_all)
+                reports.append(rep)
+                if rep.failed():
+                    rc = 1
+            finally:
+                restore_quiet(ip)
         except Exception as e:
             print(f"FAIL  {kind}  setup  {e}")
             rc = 1

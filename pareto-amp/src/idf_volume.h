@@ -30,7 +30,9 @@ enum class VolProto : uint8_t {
   Spotify = 2,
   DLNA = 3,
   Usb = 4,
-  kCount = 5,
+  kCount = 5,  // stored per-protocol slots; Bluetooth/TestTone sit after this
+  Bluetooth = 5,
+  TestTone = 6,
 };
 
 const char* volProtoName(VolProto p);

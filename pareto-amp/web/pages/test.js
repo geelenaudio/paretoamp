@@ -23,7 +23,7 @@ const GUIDED_TESTS = [
   { id: "imd",      listenCount: 2, wrongCount: 1, patch: { mode: 9, freq_hz: 19000, dual_f2_hz: 20000, amp_db: -12, pan: 0 } },
 ];
 
-export default function TestTone({ api, toast }) {
+export default function TestTone({ api, toast, navigate }) {
   useLang();
   const [state, setState] = useState(null);
   const [freq, setFreq] = useState(440);
@@ -37,6 +37,8 @@ export default function TestTone({ api, toast }) {
   const [guidedRunning, setGuidedRunning] = useState(null);
   const [meters, setMeters] = useState({ pl: -90, pr: -90, rl: -90, rr: -90 });
   const pollRef = useRef(null);
+  const applyChain = useRef(Promise.resolve());
+  const [metricsNote, setMetricsNote] = useState(null);
 
   // Seed-once subscription: same rationale as the audio page — the user is
   // editing the test-tone parameters live, so subsequent SSE snapshots
@@ -48,6 +50,7 @@ export default function TestTone({ api, toast }) {
     let seeded = false;
     const stop = api.subscribeState((s) => {
       setState(s);
+      if (s && s._state_error) return;
       if (seeded) return;
       seeded = true;
       const tt = s.test_tone || {};
@@ -74,8 +77,13 @@ export default function TestTone({ api, toast }) {
     const tick = async () => {
       try {
         const m = await api.getSystemMetrics();
+        if (m && m._unimplemented) {
+          setMetricsNote(t("test.metricsUnimpl"));
+          return;
+        }
         const o = m.audio && m.audio.out;
         if (o) {
+          setMetricsNote(null);
           setMeters({
             pl: o.peak_l_db ?? -90,
             pr: o.peak_r_db ?? -90,
@@ -83,8 +91,8 @@ export default function TestTone({ api, toast }) {
             rr: o.rms_r_db ?? -90,
           });
         }
-      } catch {
-        /* ignore */
+      } catch (e) {
+        setMetricsNote(String(e.message || e));
       }
     };
     tick();
@@ -108,7 +116,13 @@ export default function TestTone({ api, toast }) {
     };
   }
 
-  async function apply(patch) {
+  function apply(patch, opts = {}) {
+    const run = applyChain.current.then(() => applyNow(patch, opts));
+    applyChain.current = run.catch(() => {});
+    return run;
+  }
+
+  async function applyNow(patch, opts = {}) {
     try {
       const r = await api.setTestTone({ ...basePatch(), ...patch });
       if (r.freq_hz != null) setFreq(r.freq_hz);
@@ -119,28 +133,38 @@ export default function TestTone({ api, toast }) {
       if (r.sweep_lo_hz != null) setSweepLo(r.sweep_lo_hz);
       if (r.sweep_hi_hz != null) setSweepHi(r.sweep_hi_hz);
       if (r.dual_f2_hz != null) setDualF2(r.dual_f2_hz);
-      toast(t("test.applied"), "ok", 900);
+      if (!opts.silent) toast(t("test.applied"), "ok", 900);
+      return true;
     } catch (e) {
       toast(String(e), "err");
+      return false;
     }
   }
 
   async function runGuided(gt) {
     if (guidedRunning === gt.id) {
-      setGuidedRunning(null);
-      await apply({ mode: 10, amp_db: -60 });
+      const ok = await apply({ mode: 10, amp_db: -60 }, { silent: true });
+      if (ok) {
+        setGuidedRunning(null);
+        toast(t("test.silenced"), "ok", 1200);
+      }
       return;
     }
-    setGuidedRunning(gt.id);
-    await apply(gt.patch);
+    const ok = await apply(gt.patch);
+    setGuidedRunning(ok ? gt.id : null);
   }
 
   async function stopAll() {
-    setGuidedRunning(null);
-    await apply({ mode: 10, amp_db: -60 });
-    toast(t("test.silenced"), "ok", 1200);
+    const ok = await apply({ mode: 10, amp_db: -60 }, { silent: true });
+    if (ok) {
+      setGuidedRunning(null);
+      toast(t("test.silenced"), "ok", 1200);
+    }
   }
 
+  if (state && state._state_error) {
+    return html`<div class="stub">${t("shell.stateErr", { err: state._state_error })}</div>`;
+  }
   if (!state) return html`<div class="stub">${t("shell.loading")}</div>`;
 
   const active = state.mode === "test_tone";
@@ -160,7 +184,11 @@ export default function TestTone({ api, toast }) {
     <p class="page__subtitle">
       ${tParts("test.subtitle", {
         bench: html`<strong>${t("ov.mode.test")}</strong>`,
-        mode: html`<a href="/mode">${t("nav.mode")}</a>`,
+        mode: html`<a href="/mode" onClick=${(e) => {
+          if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          if (navigate) navigate("/mode");
+        }}>${t("nav.mode")}</a>`,
       })}
     </p>
 
@@ -202,6 +230,7 @@ export default function TestTone({ api, toast }) {
                 <div class="field__hint">${t("test.meters.row", { p: meters.pr.toFixed(1), r: meters.rr.toFixed(1) })}</div>
               </div>
             </div>
+            ${metricsNote ? html`<div class="field__hint" style="margin-top: var(--sp-2); color: var(--warn)">${metricsNote}</div>` : ""}
             <div class="field__hint" style="margin-top: var(--sp-2)">${t("test.meters.now", { label: nowLabel })}</div>
           </div>
         `

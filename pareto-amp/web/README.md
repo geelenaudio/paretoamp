@@ -10,7 +10,7 @@ web/
 ├── index.html       — shell page, loaded once
 ├── app.css          — design tokens + base styles
 ├── app.js           — SPA bootstrap (mounts router + page switcher)
-├── router.js        — 40-line hash router
+├── router.js        — History API router (`/mode`, `/dsp`, …)
 ├── api.js           — thin fetch wrappers with legacy fallbacks
 ├── vendor/
 │   └── htm-preact.mjs   — Preact + HTM standalone bundle (~13 kB / ~6 kB gz)
@@ -19,6 +19,8 @@ web/
 │   ├── mode.js
 │   ├── audio.js
 │   ├── dsp.js
+│   ├── test.js
+│   ├── wifi.js
 │   ├── reset.js
 │   ├── logs.js
 │   └── about.js

@@ -96,17 +96,17 @@ void AudioEngine::initBiquads() {
     }
   }
   rebuildCascade();
-  headroom_linear_ = 1.f;
+  headroom_linear_.store(1.f, std::memory_order_relaxed);
   intersample_limiter_gain_ = 1.f;
-  volume_ = 1.f;
-  volume_l_ = 1.f;
-  volume_r_ = 1.f;
-  muted_ = false;
-  soft_volume_ = 1.f;
-  soft_muted_ = false;
-  l_on_ = true;
-  r_on_ = true;
-  mono_ = false;
+  volume_.store(1.f, std::memory_order_relaxed);
+  volume_l_.store(1.f, std::memory_order_relaxed);
+  volume_r_.store(1.f, std::memory_order_relaxed);
+  muted_.store(false, std::memory_order_relaxed);
+  soft_volume_.store(1.f, std::memory_order_relaxed);
+  soft_muted_.store(false, std::memory_order_relaxed);
+  l_on_.store(true, std::memory_order_relaxed);
+  r_on_.store(true, std::memory_order_relaxed);
+  mono_.store(false, std::memory_order_relaxed);
 }
 
 void AudioEngine::rebuildCascade() {
@@ -135,9 +135,6 @@ AudioEngine::AudioEngine()
     running_(false),
     i2s_tx_handle_(nullptr),
     playing_(false),
-    underruns_(0),
-    overflows_(0),
-    i2s_tx_errors_(0),
     i2s_blocked_us_total_(0),
     last_stats_blocked_us_(0),
     last_stats_ms_(0),
@@ -193,8 +190,9 @@ bool AudioEngine::begin() {
   ring_head_.store(0, std::memory_order_relaxed);
   ring_tail_.store(0, std::memory_order_relaxed);
   playing_ = false;
-  underruns_ = 0;
-  overflows_ = 0;
+  underruns_.store(0, std::memory_order_relaxed);
+  overflows_.store(0, std::memory_order_relaxed);
+  i2s_tx_errors_.store(0, std::memory_order_relaxed);
   last_stats_ms_ = nowMs();
   running_ = true;
   return true;
@@ -248,7 +246,7 @@ void AudioEngine::setEqBackend(EqBackend b) {
 void AudioEngine::setHeadroomDb(float db) {
   if (db > 0.f) db = 0.f;
   if (db < -60.f) db = -60.f;
-  headroom_linear_ = powf(10.f, db / 20.f);
+  headroom_linear_.store(powf(10.f, db / 20.f), std::memory_order_relaxed);
 }
 
 float AudioEngine::computeEqPeakGainDbUnlocked() const {
@@ -285,30 +283,34 @@ float AudioEngine::computeEqPeakGainDb() const {
 
 void AudioEngine::setVolume(uint8_t vol_percent) {
   if (vol_percent > 100) vol_percent = 100;
-  volume_ = vol_percent / 100.f;
-  volume_l_ = volume_r_ = volume_;
+  const float v = vol_percent / 100.f;
+  volume_.store(v, std::memory_order_relaxed);
+  volume_l_.store(v, std::memory_order_relaxed);
+  volume_r_.store(v, std::memory_order_relaxed);
 }
 
 void AudioEngine::setVolumeLR(uint8_t l_pct, uint8_t r_pct) {
   if (l_pct > 100) l_pct = 100;
   if (r_pct > 100) r_pct = 100;
-  volume_l_ = l_pct / 100.f;
-  volume_r_ = r_pct / 100.f;
-  volume_ = volume_l_ > volume_r_ ? volume_l_ : volume_r_;
+  const float l = l_pct / 100.f;
+  const float r = r_pct / 100.f;
+  volume_l_.store(l, std::memory_order_relaxed);
+  volume_r_.store(r, std::memory_order_relaxed);
+  volume_.store(l > r ? l : r, std::memory_order_relaxed);
 }
 
-void AudioEngine::setMuted(bool muted) { muted_ = muted; }
+void AudioEngine::setMuted(bool muted) { muted_.store(muted, std::memory_order_relaxed); }
 
 void AudioEngine::setSoftVolume(uint8_t vol_percent, bool muted) {
   if (vol_percent > 100) vol_percent = 100;
-  soft_volume_ = vol_percent / 100.f;
-  soft_muted_ = muted;
+  soft_volume_.store(vol_percent / 100.f, std::memory_order_relaxed);
+  soft_muted_.store(muted, std::memory_order_relaxed);
 }
 
 void AudioEngine::setChannels(bool l_on, bool r_on, bool mono) {
-  l_on_ = l_on;
-  r_on_ = r_on;
-  mono_ = mono;
+  l_on_.store(l_on, std::memory_order_relaxed);
+  r_on_.store(r_on, std::memory_order_relaxed);
+  mono_.store(mono, std::memory_order_relaxed);
 }
 
 void AudioEngine::setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms) {
@@ -353,7 +355,7 @@ void AudioEngine::appendPcmLocked(const uint8_t* data, size_t len_bytes) {
   const size_t free_aligned = free_samples & ~(size_t)1;
   size_t to_copy = num_samples;
   if (to_copy > free_aligned) {
-    overflows_ += (uint32_t)(to_copy - free_aligned);
+    overflows_.fetch_add((uint32_t)(to_copy - free_aligned), std::memory_order_relaxed);
     to_copy = free_aligned;
   }
   if (to_copy > 0) {
@@ -388,13 +390,17 @@ void AudioEngine::feedPCMIfEpoch(const uint8_t* data, size_t len_bytes, uint32_t
 __attribute__((optimize("O2")))
 #endif
 IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
-  const bool mono = mono_;
-  const bool muted = muted_ || soft_muted_;
-  const bool lon = l_on_;
-  const bool ron = r_on_;
-  const float gL = muted ? 0.f : (volume_l_ * soft_volume_);
-  const float gR = muted ? 0.f : (volume_r_ * soft_volume_);
-  const float hr = headroom_linear_;
+  const bool mono = mono_.load(std::memory_order_relaxed);
+  const bool muted = muted_.load(std::memory_order_relaxed) ||
+                     soft_muted_.load(std::memory_order_relaxed);
+  const bool lon = l_on_.load(std::memory_order_relaxed);
+  const bool ron = r_on_.load(std::memory_order_relaxed);
+  const float vol_l = volume_l_.load(std::memory_order_relaxed);
+  const float vol_r = volume_r_.load(std::memory_order_relaxed);
+  const float soft = soft_volume_.load(std::memory_order_relaxed);
+  const float gL = muted ? 0.f : (vol_l * soft);
+  const float gR = muted ? 0.f : (vol_r * soft);
+  const float hr = headroom_linear_.load(std::memory_order_relaxed);
 
   if (num_frames > 128) num_frames = 128;
   float workL[128];
@@ -490,7 +496,10 @@ IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
   // can only be smaller — so the pk scan is guaranteed to produce target=1.f.
   // Skips ~510 abs+compares per 128-frame chunk (~25 % of processSamples in the
   // trivial pass-through case).
-  const bool skip_pk_scan = !eq_active && eq_peak_db_ <= 0.f;
+  // `eq_peak_db_` always includes +EQ_INTERSAMPLE_HEADROOM_DB (1.5 dB), so a
+  // `<= 0` check never fires. Bypass is safe whenever the software cascade is
+  // off: work[] = buf[] * hr with hr <= 1, so the limiter cannot engage.
+  const bool skip_pk_scan = !eq_active;
 
   if (!skip_pk_scan) {
     float pk = 0.f;
@@ -587,10 +596,11 @@ bool AudioEngine::process() {
     } else {
       if (fill_frames < low_water_frames) {
         playing_.store(false, std::memory_order_release);
-        underruns_++;
+        underruns_.fetch_add(1, std::memory_order_relaxed);
         if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
         logf("[Audio] rebuffer (low-water=%lums fill=%u frames) underruns=%lu",
-             (unsigned long)low_water_ms, (unsigned)fill_frames, (unsigned long)underruns_);
+             (unsigned long)low_water_ms, (unsigned)fill_frames,
+             (unsigned long)underruns_.load(std::memory_order_relaxed));
         return false;
       }
     }
@@ -598,7 +608,7 @@ bool AudioEngine::process() {
     rd = (fill_samples < chunk_samples) ? fill_samples : chunk_samples;
 
     if (rd == 0) {
-      underruns_++;
+      underruns_.fetch_add(1, std::memory_order_relaxed);
       playing_.store(false, std::memory_order_release);
       if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
       return false;
@@ -617,7 +627,7 @@ bool AudioEngine::process() {
     if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
 
     if (rd < chunk_samples) {
-      underruns_++;
+      underruns_.fetch_add(1, std::memory_order_relaxed);
       for (size_t i = rd; i < chunk_samples; i++) process_buf[i] = 0;
       rd = chunk_samples;
     }
@@ -673,18 +683,14 @@ bool AudioEngine::process() {
     // Real driver error (or zero bytes despite portMAX_DELAY). Only act on a true hang.
     const uint64_t waited = bw1 - write_start_us;
     if (waited >= kHardStallUs) {
-      i2s_tx_errors_++;
       if (bw1 - last_i2s_backpressure_log_us_ > 10000000ULL) {
         last_i2s_backpressure_log_us_ = bw1;
-        ESP_LOGW("Audio", "I2S TX hard stall: err=%d waited=%llu us; flushing ring + resetting IIR",
+        ESP_LOGW("Audio",
+                 "I2S TX hard stall: err=%d waited=%llu us; retrying remaining PCM (ring already dequeued)",
                  (int)err, (unsigned long long)waited);
       }
-      if (eq_mutex_) xSemaphoreTake((SemaphoreHandle_t)eq_mutex_, portMAX_DELAY);
-      rebuildCascade();
-      eq_peak_db_ = computeEqPeakGainDbUnlocked();
-      eq_peak_valid_ = true;
-      if (eq_mutex_) xSemaphoreGive((SemaphoreHandle_t)eq_mutex_);
-      return true;
+      // Samples were copied out of the ring before processSamples(); dropping
+      // them here would skip already-dequeued PCM. Keep retrying the write.
     }
     // Soft transient (driver returned without writing but we haven't waited long).
     // Never tight-spin here: some builds can return immediately with w==0 and/or a
@@ -692,7 +698,7 @@ bool AudioEngine::process() {
     // starves the MP3/A2DP producers and the BT controller (symptom: BT_APPL Pkt dropped,
     // silence — no `[Audio]` follow-up if we never finish the first chunk).
     if (err != ESP_OK) {
-      i2s_tx_errors_++;
+      i2s_tx_errors_.fetch_add(1, std::memory_order_relaxed);
       if (bw1 - last_i2s_backpressure_log_us_ > 10000000ULL) {
         last_i2s_backpressure_log_us_ = bw1;
         ESP_LOGW("Audio", "I2S TX transient err=%d (waited=%llu us, retrying)", (int)err,
@@ -714,7 +720,7 @@ bool AudioEngine::process() {
                                     &written, portMAX_DELAY);
   i2s_blocked_us_total_ += (esp_timer_get_time() - bw0);
   if (err != ESP_OK) {
-    i2s_tx_errors_++;
+    i2s_tx_errors_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
 #endif
@@ -738,8 +744,10 @@ bool AudioEngine::process() {
     dma_wait_pct_.store((uint8_t)(blocked_pct > 100 ? 100 : blocked_pct), std::memory_order_relaxed);
     if (stats_log_enabled_.load(std::memory_order_relaxed)) {
       logf("[Audio] buf=%u/%u underruns=%lu overflows=%lu i2s_err=%lu dma_wait=%u%%",
-           (unsigned)fill2, (unsigned)RING_BUF_SAMPLES, (unsigned long)underruns_,
-           (unsigned long)overflows_, (unsigned long)i2s_tx_errors_, blocked_pct);
+           (unsigned)fill2, (unsigned)RING_BUF_SAMPLES,
+           (unsigned long)underruns_.load(std::memory_order_relaxed),
+           (unsigned long)overflows_.load(std::memory_order_relaxed),
+           (unsigned long)i2s_tx_errors_.load(std::memory_order_relaxed), blocked_pct);
     }
   }
   return true;
@@ -794,9 +802,9 @@ void AudioEngine::readOutputMeters(float& peak_l_db, float& peak_r_db, float& rm
 void AudioEngine::readEngineStats(uint32_t& underruns, uint32_t& overflows, uint32_t& i2s_tx_errors,
                                   uint32_t& fill_frames, uint32_t& capacity_frames,
                                   uint8_t& dma_wait_pct, bool& output_active) const {
-  underruns = underruns_;
-  overflows = overflows_;
-  i2s_tx_errors = i2s_tx_errors_;
+  underruns = underruns_.load(std::memory_order_relaxed);
+  overflows = overflows_.load(std::memory_order_relaxed);
+  i2s_tx_errors = i2s_tx_errors_.load(std::memory_order_relaxed);
   fill_frames = (uint32_t)bufferedFrames();
   capacity_frames = (uint32_t)RING_BUF_SAMPLES;
   dma_wait_pct = dma_wait_pct_.load(std::memory_order_relaxed);

@@ -111,7 +111,7 @@ function ResetRow({ api, toast, scope }) {
             </button>`
           : html`
             <button class="btn btn--danger" onClick=${() => setConfirming(true)}>
-              Reset
+              ${t("rst.resetBtn")}
             </button>`}
       </div>
     </div>
@@ -122,9 +122,11 @@ export default function Reset({ api, toast }) {
   useLang();
   const [supportsBt, setSupportsBt] = useState(false);
 
-  useEffect(() => api.subscribeState((s) => {
-    if (s) setSupportsBt(s.supports_bt !== false);
-  }), []);
+  useEffect(() => {
+    return api.subscribeState((s) => {
+      if (s && !s._state_error) setSupportsBt(s.supports_bt !== false);
+    });
+  }, []);
 
   const factoryScope = supportsBt
     ? FACTORY

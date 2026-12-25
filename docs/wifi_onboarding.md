@@ -2,8 +2,11 @@
 
 The device wants to be on the user's home Wi-Fi (STA mode). Credentials are
 **validated before they are saved**. Wrong passwords never reboot and never
-tear down the captive AP. The setup hotspot `Geelen-Audio` is **open** (no
-password) so phones can join and pop a captive sheet.
+tear down the captive AP. The setup hotspot is **open** (no password) so
+phones can join and pop a captive sheet. Fresh flash uses SSID
+`Geelen-Audio`. After a later AP fallback the SSID is the friendly name
+when that name is custom or the device has previously joined STA;
+otherwise it stays `Geelen-Audio`.
 
 ## States
 
@@ -50,8 +53,11 @@ instead. The reconnect ladder could still poke STA while APSTA was up.
 ## Validate then commit
 
 - `POST /api/wifi/validate` `{ssid, pass}` does **not** persist. It calls
-  `WifiManager::probeCredentials` (timeout 12 s) while the AP stays up and
-  records `probe_ip_` (`out->ip`) in `WifiManager`.
+  `WifiManager::probeCredentials` (timeout **18 s**) while the AP stays up
+  and records `probe_ip_` (`out->ip`) in `WifiManager`. A blank `pass`
+  keeps the stored password when `ssid` matches the saved STA SSID
+  (`wifi.passKeep` on the `/wifi` page). Legacy form `POST /api/wifi`
+  still probes with a 12 s window.
 - `POST /api/wifi/commit` accepts optional `{ hostname, device_name, snapcast_host, snapcast_port, usb_auto_switch }` (splitting optional `:port` on `snapcast_host`, setting `AudioSource::Usb` when `usb_auto_switch` is true), persists all fields + `wifi_ever_connected_ok` via `commitValidated()`, returns `{ ok, reboot, hostname, redirect_url, ip, ip_url }`, and calls `scheduleRestart(1200)`. 400 if nothing was validated.
 - Legacy `POST /api/wifi` (form-encoded) now probes first and only
   persists+reboots on success, returning `{ok:false, reason, detail}` on
@@ -78,8 +84,17 @@ If an SSID is saved **and** `wifi_ever_connected_ok` is explicitly 0, STA
 is skipped and the device goes straight to AP. A missing flag (upgrade
 from older firmware) still tries STA once; GOT_IP then sets the flag.
 
+Cold boot waits up to **10 s** for STA GOT_IP, then starts AP fallback.
+After STA is up, runtime disconnects use the exponential reconnect ladder
+(500 ms … 30 s, six attempts, about 50 s) before AP fallback. Those two
+timers are separate.
+
 The exponential reconnect ladder still runs in STA-only mode. It does
 **not** run while `ap_running` or while a probe is in progress.
+
+While the fallback AP is up, `ap_auto_reconnect` (default true, NVS
+`wifi_ap_rec`, `POST /api/wifi/auto-reconnect`) retries stored STA every
+**60 s** when no clients are attached to the AP.
 
 `/api/state.wifi.state` is `idle` | `probing` | `ok` | `failed`.
 
@@ -106,5 +121,7 @@ While `Geelen-Audio` is up, the device has no route to the home LAN:
 - mDNS `*.local` (STA-only; use `192.168.4.1`)
 - DLNA from a phone that is still on home Wi-Fi
 
-Steady state is STA **or** AP, not both. `STA_GOT_IP` stops the AP. The
-only APSTA overlap is the short credential probe.
+After STA has an IP the firmware runs STA-only and `STA_GOT_IP` stops the
+AP. Fallback / onboarding uses **APSTA** (not pure AP) so
+`esp_wifi_scan_start` works while the portal is up. The credential probe
+also keeps APSTA so the phone stays on the setup SSID.

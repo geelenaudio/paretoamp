@@ -7,12 +7,13 @@ separate from the audio path itself, which stays a tight producer →
 ring → I2S loop pinned to Core 1 (see
 [architecture.md](architecture.md)).
 
-This doc covers the four pieces that make up the control plane today:
+This doc covers the pieces that make up the control plane today:
 
 1. The Geelen event bus (`idf_events.{h,cpp}`)
 2. The supervisor (`idf_supervisor.{h,cpp}`)
 3. The voice-prompt cache (`idf_voice_cache.{h,cpp}`)
 4. The Mode Manager FSM (`idf_mode_manager.{h,cpp}`)
+5. The Audio Arbitrator (`idf_audio_arbitrator.{h,cpp}`)
 
 Plus the Wi-Fi reconnect ladder, Wi-Fi/BT coex preference, and the
 push-based SPA state stream that hang off them.
@@ -55,6 +56,12 @@ typedef enum {
   EV_COUNT_,
 } geelen_event_id_t;
 ```
+
+Some IDs are reserved in the enum but have **no producer** today:
+`EV_MODE_STARTED`, `EV_MODE_STOPPED`, `EV_VOICE_SCHEDULE_BOOT`,
+`EV_SNAP_CONNECTED`, `EV_SNAP_DISCONNECTED`, `EV_DLNA_PLAY_REQUESTED`,
+and `EV_STATE_DIFF`. The supervisor still names them in the trace table.
+Do not treat those as live signals.
 
 Three properties this gives us for free:
 
@@ -198,6 +205,21 @@ test-tone tasks implement it, the non-Bluetooth diagonal flips to
 `HotSwap` and the FSM orchestrates `prev->stop(); next->start();`
 without touching `app_main`.
 
+## Audio Arbitrator
+
+`AudioArbitrator` owns in-place source switching while the boot mode stays
+Snapcast (Network) or USB + Auto-Switch. It does **not** change
+`AudioSource` / NVS `src`. Ownership is one of Snapclient, AirPlay, DLNA,
+Spotify, or USB. `GET /api/state.active_owner` reports the arbitrator
+state name when the arbitrator is active, otherwise the boot mode string.
+
+A network protocol requests ownership when it starts playing. Mute or
+stop starts the grace / idle timers (`arb_grace_ms`, per-protocol idle).
+When those expire the arbitrator posts `EV_ARB_GRACE_EXPIRED` (or
+`EV_SPOTIFY_IDLE_TIMEOUT`) and returns to the default owner: Snapclient
+in Network mode, USB in USB + Auto-Switch mode. Mixer flags
+(`POST /api/autoswitch` `mixer`) decide which protocols may take over.
+
 ## Wi-Fi reconnect ladder + coex preference
 
 The pre-rewrite `WifiManager` had a flat 8 s "STA still down? start
@@ -265,7 +287,7 @@ httpd was the dominant cause of "the web UI is sluggish". The stream:
 
 - subscribes the tab to a 250 ms-debounced broadcast,
 - replays the last full snapshot to new subscribers,
-- caps concurrent subscribers at 6 (with 503 + Retry-After when full),
+- caps concurrent subscribers at **3** (with 503 + Retry-After when full),
 - uses `buildStateJson()` from `idf_api.cpp` so the payload is
   byte-for-byte identical to a `GET /api/state` response. The SSE
   frame buffer is 8 KiB so Louder-S3 hardware-EQ snapshots still fit.

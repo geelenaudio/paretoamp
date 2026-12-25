@@ -16,6 +16,8 @@
 #include "idf_spotify.h"
 #include "idf_state_stream.h"
 #include "idf_wifi_manager.h"
+#include "idf_usb_audio.h"
+#include "hal/hal_board.h"
 #if CONFIG_BT_ENABLED
 #include "idf_a2dp_sink.h"
 #endif
@@ -209,6 +211,11 @@ void identityApplyLive() {
 #if CONFIG_BT_ENABLED
   a2dpSetAdvertisedName(name[0] ? name : kDefaultDeviceName);
 #endif
+  // POST /api/device-name lands here via identityApplyLive(). If the UAC
+  // gadget is already running, push the new product/serial strings so the
+  // next GET STRING DESCRIPTOR reflects the rename (host caches until
+  // re-enumeration).
+  usbAudioRefreshIdentity();
   stateStreamMarkDirty();
 }
 

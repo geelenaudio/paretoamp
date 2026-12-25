@@ -29,7 +29,7 @@ See [hal.md](hal.md) and [hardware/README.md](hardware/README.md).
   - Dedicated `"encoder"` FreeRTOS task pinned to **Core 0**, priority `4`, **`4096` B** stack allocated strictly in internal DRAM (`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`).
   - Woken every `2 ms` (`kPollUs = 2000`) by a periodic `esp_timer` (`"enc_poll"`) rather than `vTaskDelay`, avoiding `CONFIG_FREERTOS_HZ = 100` tick-0 WDT stalls.
   - Decodes full 4-edge-per-detent Gray-code transitions via `kQuadTable[16]` (`detents` increments once per `±4` quadrature edges).
-  - Writes NVS/volume commits after `kPersistUs = 250 ms` of idle debounce so fast turns never stall audio or flash-wear NVS.
+  - After `kPersistUs = 250 ms` of idle the encoder commits the live level into ConfigManager. ConfigManager then waits `SAVE_DEBOUNCE_MS = 2000` before the NVS write, so fast turns never stall audio or flash-wear NVS.
 
 ---
 

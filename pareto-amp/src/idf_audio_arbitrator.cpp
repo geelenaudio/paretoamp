@@ -384,7 +384,7 @@ bool AudioArbitrator::isEnabled() const {
   return s_enabled.load(std::memory_order_acquire);
 }
 
-bool AudioArbitrator::requestOwnership(ArbOwner requester) {
+bool AudioArbitrator::requestOwnership(ArbOwner requester, bool flush_if_same) {
   if (!s_active.load(std::memory_order_acquire) || !s_mutex) return true;
   const ArbOwner def = s_default_owner.load(std::memory_order_acquire);
   if (!isProtocolAllowed(requester, def)) {
@@ -405,6 +405,12 @@ bool AudioArbitrator::requestOwnership(ArbOwner requester) {
     s_mute_grace = false;
     if (s_grace_timer) (void)esp_timer_stop(s_grace_timer);
     xSemaphoreGive(s_mutex);
+    // Same-owner re-request used to skip flush, so DLNA Play while already
+    // owner left stale PCM in the ring. AirPlay SETUP→STREAM must not flush.
+    const bool do_flush = flush_if_same || requester == ArbOwner::DLNA;
+    if (do_flush && s_engine && !voiceFeedbackActive()) {
+      s_engine->flush();
+    }
     return true;
   }
 
@@ -570,6 +576,9 @@ bool AudioArbitrator::isInMuteGrace(ArbOwner owner) const {
 }
 
 bool AudioArbitrator::canFeed(ArbOwner caller) const {
+  // Advisory snapshot only. Ownership can change before the caller feeds PCM
+  // (TOCTOU). USB pairs this with feedEpoch()/feedPCMIfEpoch(); other
+  // producers should re-check or use the epoch helper.
   if (!s_active.load(std::memory_order_acquire)) return true;
   return s_state.load(std::memory_order_acquire) == stateForOwner(caller);
 }

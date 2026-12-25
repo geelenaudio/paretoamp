@@ -19,6 +19,8 @@
 #include "esp_vfs.h"
 #include "esp_spiffs.h"
 
+#include "freertos/semphr.h"
+
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -27,6 +29,13 @@
 namespace geelen_idf {
 
 static const char* TAG = "Config";
+
+static uint8_t clampEqActiveBands(uint8_t n) {
+  if (n < 1) n = 1;
+  const uint8_t maxb = (uint8_t)HAL_EQ_MAX_BANDS_ACTIVE;
+  if (n > maxb) n = maxb;
+  return n;
+}
 
 // NVS keys — keep names <=15 chars (NVS API limit).
 static const char* NVS_NAMESPACE         = "geelen";
@@ -196,6 +205,12 @@ constexpr uint8_t D_NET = 4;
 constexpr uint8_t D_TESTTONE = 8;
 
 static unsigned long cfgWallMs() { return (unsigned long)(esp_timer_get_time() / 1000ULL); }
+
+struct CfgGuard {
+  const ConfigManager& cfg;
+  explicit CfgGuard(const ConfigManager& c) : cfg(c) { cfg.lock(); }
+  ~CfgGuard() { cfg.unlock(); }
+};
 }  // namespace
 
 static const char* MOUNT_POINT = "/spiffs";
@@ -242,7 +257,18 @@ static void mountSpiffsOnce() {
   mounted = true;
 }
 
+void ConfigManager::lock() const {
+  auto* m = static_cast<SemaphoreHandle_t>(mutex_);
+  if (m) xSemaphoreTakeRecursive(m, portMAX_DELAY);
+}
+
+void ConfigManager::unlock() const {
+  auto* m = static_cast<SemaphoreHandle_t>(mutex_);
+  if (m) xSemaphoreGiveRecursive(m);
+}
+
 ConfigManager::ConfigManager() {
+  mutex_ = xSemaphoreCreateRecursiveMutex();
   snapcast_host_[0] = '\0';
   wifi_ssid_[0] = '\0';
   wifi_pass_[0] = '\0';
@@ -340,7 +366,7 @@ void ConfigManager::loadDefaults() {
   loadDefaultEqBands(config_.eq_bands);
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
-  config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
+  config_.eq_active_bands = clampEqActiveBands((uint8_t)PARAMETRIC_BANDS);
   config_.eq_on = true;
   config_.eq_active_slot = 0xFF;  // "unsaved / modified"
   config_.eq_hr_mode = HeadroomMode::Auto;
@@ -398,6 +424,7 @@ void ConfigManager::ensurePresetsDir() {
 }
 
 bool ConfigManager::begin() {
+  CfgGuard cfg_guard(*this);
   if (initialized_) return true;
 
   esp_err_t err = nvs_flash_init();
@@ -714,6 +741,15 @@ bool ConfigManager::load() {
       markDirtyEq();
     }
   }
+  {
+    const uint8_t clamped = clampEqActiveBands(config_.eq_active_bands);
+    if (clamped != config_.eq_active_bands) {
+      ESP_LOGW(TAG, "Clamping eq_nb %u -> %u (board max)",
+               (unsigned)config_.eq_active_bands, (unsigned)clamped);
+      config_.eq_active_bands = clamped;
+      markDirtyEq();
+    }
+  }
 
   // Active preset slot.
   if (nvs_get_u8(h, NVS_KEY_EQ_SLOT, &tmp8) == ESP_OK) {
@@ -897,6 +933,7 @@ bool ConfigManager::load() {
 }
 
 bool ConfigManager::save() {
+  CfgGuard cfg_guard(*this);
   if (!dirty_) return true;
   nvs_handle_t h;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return false;
@@ -918,7 +955,7 @@ bool ConfigManager::save() {
     nvs_set_blob(h, NVS_KEY_EQ_BANDS_R, config_.eq_bands_r, sizeof(config_.eq_bands_r));
     nvs_set_u8(h, NVS_KEY_EQ_CH_MODE, config_.eq_ch_mode == EqChannelMode::Split ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_EQ_ON, config_.eq_on ? 1 : 0);
-    nvs_set_u8(h, NVS_KEY_EQ_NB, config_.eq_active_bands);
+    nvs_set_u8(h, NVS_KEY_EQ_NB, clampEqActiveBands(config_.eq_active_bands));
     nvs_set_u8(h, NVS_KEY_EQ_SLOT, config_.eq_active_slot);
     nvs_set_u8(h, NVS_KEY_EQ_HR_MODE, config_.eq_hr_mode == HeadroomMode::Manual ? 1 : 0);
     nvs_set_blob(h, NVS_KEY_EQ_HR_MANUAL, &config_.eq_hr_manual_db, sizeof(float));
@@ -1026,43 +1063,50 @@ bool ConfigManager::save() {
 }
 
 void ConfigManager::tick(unsigned long now_ms) {
+  CfgGuard cfg_guard(*this);
   if (!initialized_ || !dirty_) return;
   if (now_ms - last_change_ms_ >= SAVE_DEBOUNCE_MS) save();
 }
 
 void ConfigManager::markDirtyEq() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_EQ;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyAudio() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_AUDIO;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyNet() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_NET;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyTestTone() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_TESTTONE;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyAll() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ = 0xFF;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void ConfigManager::setTestToneParams(float freq_hz, float amp_db, float pan, uint8_t mode, float sweep_s,
                                       float sweep_lo_hz, float sweep_hi_hz, float dual_f2_hz) {
+  CfgGuard cfg_guard(*this);
   if (freq_hz < 20.f) freq_hz = 20.f;
   if (freq_hz > 20000.f) freq_hz = 20000.f;
   if (amp_db < -60.f) amp_db = -60.f;
@@ -1093,6 +1137,7 @@ void ConfigManager::setTestToneParams(float freq_hz, float amp_db, float pan, ui
 // ---- Volume ---------------------------------------------------------------
 
 void ConfigManager::setVolume(uint8_t v) {
+  CfgGuard cfg_guard(*this);
   if (v > VOLUME_MAX) v = VOLUME_MAX;
   config_.volume = v;
   config_.vol_l = v;
@@ -1101,6 +1146,7 @@ void ConfigManager::setVolume(uint8_t v) {
 }
 
 void ConfigManager::setVolumeLR(uint8_t l, uint8_t r) {
+  CfgGuard cfg_guard(*this);
   if (l > VOLUME_MAX) l = VOLUME_MAX;
   if (r > VOLUME_MAX) r = VOLUME_MAX;
   config_.vol_l = l;
@@ -1112,6 +1158,7 @@ void ConfigManager::setVolumeLR(uint8_t l, uint8_t r) {
 }
 
 void ConfigManager::setMuted(bool m) {
+  CfgGuard cfg_guard(*this);
   config_.muted = m;
   markDirtyAudio();
 }
@@ -1123,26 +1170,32 @@ static int8_t sanitizeInitVol(int8_t v) {
 }
 
 void ConfigManager::setVolumeMode(VolumeMode m) {
+  CfgGuard cfg_guard(*this);
   config_.volume_mode = m;
   markDirtyAudio();
 }
 void ConfigManager::setInitVolSnap(int8_t v) {
+  CfgGuard cfg_guard(*this);
   config_.init_vol_snap = sanitizeInitVol(v);
   markDirtyAudio();
 }
 void ConfigManager::setInitVolAirPlay(int8_t v) {
+  CfgGuard cfg_guard(*this);
   config_.init_vol_airplay = sanitizeInitVol(v);
   markDirtyAudio();
 }
 void ConfigManager::setInitVolSpotify(int8_t v) {
+  CfgGuard cfg_guard(*this);
   config_.init_vol_spotify = sanitizeInitVol(v);
   markDirtyAudio();
 }
 void ConfigManager::setInitVolDlna(int8_t v) {
+  CfgGuard cfg_guard(*this);
   config_.init_vol_dlna = sanitizeInitVol(v);
   markDirtyAudio();
 }
 void ConfigManager::setArbGraceMs(uint32_t ms) {
+  CfgGuard cfg_guard(*this);
   if (ms < 1000u) ms = 1000u;
   if (ms > 1200000u) ms = 1200000u;
   config_.arb_grace_ms = ms;
@@ -1155,30 +1208,36 @@ static uint16_t sanitizeIdleSec(uint16_t s, uint16_t min_s, uint16_t max_s) {
   return s;
 }
 void ConfigManager::setSnapIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
   config_.snap_idle_sec = sanitizeIdleSec(s, 1u, 600u);
   markDirtyAudio();
 }
 void ConfigManager::setAirplayIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
   config_.airplay_idle_sec = sanitizeIdleSec(s, 30u, 3600u);
   markDirtyAudio();
 }
 void ConfigManager::setSpotifyIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
   config_.spotify_idle_sec = sanitizeIdleSec(s, 1u, 600u);
   markDirtyAudio();
 }
 void ConfigManager::setEncDoubleClickMs(uint16_t ms) {
+  CfgGuard cfg_guard(*this);
   if (ms < 100u) ms = 100u;
   if (ms > 2000u) ms = 2000u;
   config_.enc_double_click_ms = ms;
   markDirtyAudio();
 }
 void ConfigManager::setEncHoldMs(uint16_t ms) {
+  CfgGuard cfg_guard(*this);
   if (ms < 150u) ms = 150u;
   if (ms > 3000u) ms = 3000u;
   config_.enc_hold_ms = ms;
   markDirtyAudio();
 }
 MediaAction ConfigManager::getEncTapAction(uint8_t taps) const {
+  CfgGuard cfg_guard(*this);
   switch (taps) {
     case 2:  return config_.enc_tap2_action;
     case 3:  return config_.enc_tap3_action;
@@ -1187,6 +1246,7 @@ MediaAction ConfigManager::getEncTapAction(uint8_t taps) const {
   }
 }
 void ConfigManager::setEncTapAction(uint8_t taps, MediaAction act) {
+  CfgGuard cfg_guard(*this);
   const MediaAction clean = sanitizeMediaAction(static_cast<uint8_t>(act), MediaAction::Off);
   switch (taps) {
     case 2: config_.enc_tap2_action = clean; break;
@@ -1197,30 +1257,37 @@ void ConfigManager::setEncTapAction(uint8_t taps, MediaAction act) {
   markDirtyAudio();
 }
 void ConfigManager::setEncStepMaster(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_master = sanitizeEncStep(pct, false);
   markDirtyAudio();
 }
 void ConfigManager::setEncStepSnap(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_snap = sanitizeEncStep(pct, false);
   markDirtyAudio();
 }
 void ConfigManager::setEncStepAirPlay(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_airplay = sanitizeEncStep(pct, false);
   markDirtyAudio();
 }
 void ConfigManager::setEncStepSpotify(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_spotify = sanitizeEncStep(pct, false);
   markDirtyAudio();
 }
 void ConfigManager::setEncStepDlna(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_dlna = sanitizeEncStep(pct, false);
   markDirtyAudio();
 }
 void ConfigManager::setEncStepUsb(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
   config_.enc_step_usb = sanitizeEncStep(pct, true);
   markDirtyAudio();
 }
 void ConfigManager::setZeroIsMuteProto(uint8_t idx, bool en) {
+  CfgGuard cfg_guard(*this);
   if (idx >= 5) return;
   const uint8_t bit = static_cast<uint8_t>(1u << idx);
   if (en) {
@@ -1235,11 +1302,13 @@ void ConfigManager::setZeroIsMuteProto(uint8_t idx, bool en) {
 // ---- Channels -------------------------------------------------------------
 
 void ConfigManager::setStereoMode(StereoMode m) {
+  CfgGuard cfg_guard(*this);
   config_.stereo_mode = m;
   markDirtyAudio();
 }
 
 void ConfigManager::setChannels(bool l_on, bool r_on) {
+  CfgGuard cfg_guard(*this);
   config_.ch_l_on = l_on;
   config_.ch_r_on = r_on;
   markDirtyAudio();
@@ -1252,12 +1321,14 @@ LedRgb ConfigManager::defaultLedProtoColor(LedProtoSlot slot) {
 }
 
 LedRgb ConfigManager::getLedProtoColor(LedProtoSlot slot) const {
+  CfgGuard cfg_guard(*this);
   const size_t idx = static_cast<size_t>(slot);
   if (idx >= static_cast<size_t>(LedProtoSlot::kCount)) return kDefaultLedProtoColors[3];
   return config_.led_proto_colors[idx];
 }
 
 void ConfigManager::setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) {
+  CfgGuard cfg_guard(*this);
   config_.led_r = r;
   config_.led_g = g;
   config_.led_b = b;
@@ -1268,6 +1339,7 @@ void ConfigManager::setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) 
 
 void ConfigManager::setLedSteering(LedColorMode mode, LedPattern pattern,
                                    uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) {
+  CfgGuard cfg_guard(*this);
   config_.led_color_mode = mode;
   config_.led_pattern = pattern;
   config_.led_r = r;
@@ -1279,6 +1351,7 @@ void ConfigManager::setLedSteering(LedColorMode mode, LedPattern pattern,
 }
 
 void ConfigManager::setLedProtoColor(LedProtoSlot slot, LedRgb rgb) {
+  CfgGuard cfg_guard(*this);
   const size_t idx = static_cast<size_t>(slot);
   if (idx >= static_cast<size_t>(LedProtoSlot::kCount)) return;
   config_.led_proto_colors[idx] = rgb;
@@ -1287,6 +1360,7 @@ void ConfigManager::setLedProtoColor(LedProtoSlot slot, LedRgb rgb) {
 }
 
 void ConfigManager::resetLedProtoColors() {
+  CfgGuard cfg_guard(*this);
   memcpy(config_.led_proto_colors, kDefaultLedProtoColors, sizeof(config_.led_proto_colors));
   markDirtyAudio();
 }
@@ -1294,16 +1368,19 @@ void ConfigManager::resetLedProtoColors() {
 // ---- Preset (legacy) ------------------------------------------------------
 
 void ConfigManager::setPresetId(uint8_t id) {
+  CfgGuard cfg_guard(*this);
   if (id >= NUM_FIXED_PRESETS + NUM_CUSTOM_SLOTS) return;
   config_.preset_id = id;
   markDirtyEq();
 }
 
 void ConfigManager::getEQGains(int8_t out[EQ_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < EQ_BANDS; i++) out[i] = config_.eq_gains[i];
 }
 
 void ConfigManager::setEQGains(const int8_t gains[EQ_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < EQ_BANDS; i++) {
     int8_t g = gains[i];
     if (g < EQ_GAIN_MIN) g = EQ_GAIN_MIN;
@@ -1332,9 +1409,11 @@ static void clampBand(ParametricBand& b) {
 }
 
 void ConfigManager::getEqBands(ParametricBand out[PARAMETRIC_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) out[i] = config_.eq_bands[i];
 }
 void ConfigManager::setEqBands(const ParametricBand bands[PARAMETRIC_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) {
     config_.eq_bands[i] = bands[i];
     clampBand(config_.eq_bands[i]);
@@ -1346,9 +1425,11 @@ void ConfigManager::setEqBands(const ParametricBand bands[PARAMETRIC_BANDS]) {
   markDirtyEq();
 }
 void ConfigManager::getEqBandsR(ParametricBand out[PARAMETRIC_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) out[i] = config_.eq_bands_r[i];
 }
 void ConfigManager::setEqBandsR(const ParametricBand bands[PARAMETRIC_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) {
     config_.eq_bands_r[i] = bands[i];
     clampBand(config_.eq_bands_r[i]);
@@ -1360,6 +1441,7 @@ void ConfigManager::setEqBandsR(const ParametricBand bands[PARAMETRIC_BANDS]) {
   markDirtyEq();
 }
 void ConfigManager::setEqChannelMode(EqChannelMode m) {
+  CfgGuard cfg_guard(*this);
 #if !HAL_HAS_HW_PEQ
   m = EqChannelMode::Ganged;
 #endif
@@ -1370,21 +1452,23 @@ void ConfigManager::setEqChannelMode(EqChannelMode m) {
   markDirtyEq();
 }
 void ConfigManager::setEqEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.eq_on = on;
   markDirtyEq();
 }
 void ConfigManager::setEqActiveSlot(uint8_t slot) {
+  CfgGuard cfg_guard(*this);
   config_.eq_active_slot = slot;
   markDirtyEq();
 }
 void ConfigManager::setEqActiveBands(uint8_t n) {
-  if (n < 1) n = 1;
-  if (n > (uint8_t)PARAMETRIC_BANDS) n = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_active_bands = n;
+  CfgGuard cfg_guard(*this);
+  config_.eq_active_bands = clampEqActiveBands(n);
   markDirtyEq();
 }
 
 void ConfigManager::setHeadroom(HeadroomMode mode, float manual_db) {
+  CfgGuard cfg_guard(*this);
   config_.eq_hr_mode = mode;
   if (manual_db > 0.0f) manual_db = 0.0f;
   if (manual_db < -60.0f) manual_db = -60.0f;
@@ -1395,6 +1479,7 @@ void ConfigManager::setHeadroom(HeadroomMode mode, float manual_db) {
 // ---- Audio source / Snapcast / WiFi --------------------------------------
 
 void ConfigManager::setAudioSource(AudioSource s) {
+  CfgGuard cfg_guard(*this);
 #if CONFIG_BT_ENABLED
   constexpr AudioSource kFallbackSource = AudioSource::Bluetooth;
 #else
@@ -1415,6 +1500,7 @@ void ConfigManager::setAudioSource(AudioSource s) {
 }
 
 bool ConfigManager::getSnapcastHost(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, snapcast_host_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -1422,6 +1508,7 @@ bool ConfigManager::getSnapcastHost(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setSnapcastHost(const char* host) {
+  CfgGuard cfg_guard(*this);
   if (!host) return;
   strncpy(snapcast_host_, host, SNAPCAST_HOST_MAX - 1);
   snapcast_host_[SNAPCAST_HOST_MAX - 1] = '\0';
@@ -1429,11 +1516,13 @@ void ConfigManager::setSnapcastHost(const char* host) {
 }
 
 void ConfigManager::setSnapcastPort(uint16_t port) {
+  CfgGuard cfg_guard(*this);
   snapcast_port_ = port;
   markDirtyNet();
 }
 
 bool ConfigManager::getWifiSsid(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, wifi_ssid_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -1441,6 +1530,7 @@ bool ConfigManager::getWifiSsid(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setWifiSsid(const char* ssid) {
+  CfgGuard cfg_guard(*this);
   if (!ssid) return;
   strncpy(wifi_ssid_, ssid, WIFI_SSID_MAX - 1);
   wifi_ssid_[WIFI_SSID_MAX - 1] = '\0';
@@ -1448,6 +1538,7 @@ void ConfigManager::setWifiSsid(const char* ssid) {
 }
 
 bool ConfigManager::getWifiPass(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, wifi_pass_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -1455,6 +1546,7 @@ bool ConfigManager::getWifiPass(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setWifiPass(const char* pass) {
+  CfgGuard cfg_guard(*this);
   if (!pass) return;
   strncpy(wifi_pass_, pass, WIFI_PASS_MAX - 1);
   wifi_pass_[WIFI_PASS_MAX - 1] = '\0';
@@ -1462,6 +1554,7 @@ void ConfigManager::setWifiPass(const char* pass) {
 }
 
 void ConfigManager::setWifiEverConnectedOk(bool ok) {
+  CfgGuard cfg_guard(*this);
   wifi_ever_ok_ = ok;
   wifi_ever_flag_present_ = true;
   markDirtyNet();
@@ -1470,6 +1563,7 @@ void ConfigManager::setWifiEverConnectedOk(bool ok) {
 // ---- Device name / DLNA ---------------------------------------------------
 
 bool ConfigManager::getDeviceName(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, config_.dev_name, max_len - 1);
   out[max_len - 1] = '\0';
@@ -1477,6 +1571,7 @@ bool ConfigManager::getDeviceName(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setDeviceName(const char* name) {
+  CfgGuard cfg_guard(*this);
   if (!name) return;
   strncpy(config_.dev_name, name, DEV_NAME_MAX - 1);
   config_.dev_name[DEV_NAME_MAX - 1] = '\0';
@@ -1484,6 +1579,7 @@ void ConfigManager::setDeviceName(const char* name) {
 }
 
 bool ConfigManager::getHostname(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   if (hostname_[0]) {
     strncpy(out, hostname_, max_len - 1);
@@ -1494,6 +1590,7 @@ bool ConfigManager::getHostname(char* out, size_t max_len) const {
 }
 
 bool ConfigManager::setHostname(const char* hostname) {
+  CfgGuard cfg_guard(*this);
   if (!hostname || !hostname[0]) {
     hostname_[0] = '\0';
     markDirtyNet();
@@ -1508,18 +1605,21 @@ bool ConfigManager::setHostname(const char* hostname) {
 }
 
 bool ConfigManager::getStaMacOverride(uint8_t out[6]) const {
+  CfgGuard cfg_guard(*this);
   if (!sta_mac_set_ || !out) return false;
   memcpy(out, sta_mac_, 6);
   return true;
 }
 
 bool ConfigManager::getBtMacOverride(uint8_t out[6]) const {
+  CfgGuard cfg_guard(*this);
   if (!bt_mac_set_ || !out) return false;
   memcpy(out, bt_mac_, 6);
   return true;
 }
 
 bool ConfigManager::setStaMacOverride(const uint8_t mac[6]) {
+  CfgGuard cfg_guard(*this);
   if (!mac) return false;
   uint8_t tmp[6];
   memcpy(tmp, mac, 6);
@@ -1531,6 +1631,7 @@ bool ConfigManager::setStaMacOverride(const uint8_t mac[6]) {
 }
 
 bool ConfigManager::setBtMacOverride(const uint8_t mac[6]) {
+  CfgGuard cfg_guard(*this);
   if (!mac) return false;
   uint8_t tmp[6];
   memcpy(tmp, mac, 6);
@@ -1542,73 +1643,87 @@ bool ConfigManager::setBtMacOverride(const uint8_t mac[6]) {
 }
 
 void ConfigManager::clearStaMacOverride() {
+  CfgGuard cfg_guard(*this);
   sta_mac_set_ = false;
   memset(sta_mac_, 0, sizeof(sta_mac_));
   markDirtyNet();
 }
 
 void ConfigManager::clearBtMacOverride() {
+  CfgGuard cfg_guard(*this);
   bt_mac_set_ = false;
   memset(bt_mac_, 0, sizeof(bt_mac_));
   markDirtyNet();
 }
 
 void ConfigManager::setDlnaEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.dlna_on = on;
   markDirtyNet();
 }
 
 void ConfigManager::setAutoSwitchEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.auto_switch_enabled = on;
   markDirtyNet();
 }
 
 void ConfigManager::setUsbAutoSwitchEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.usb_auto_switch = on;
   markDirtyNet();
 }
 
 void ConfigManager::setArbMixAirPlay(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.arb_mix_airplay = on;
   markDirtyNet();
 }
 
 void ConfigManager::setArbMixDlna(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.arb_mix_dlna = on;
   markDirtyNet();
 }
 
 void ConfigManager::setArbMixSpotify(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.arb_mix_spotify = on;
   markDirtyNet();
 }
 
 void ConfigManager::setArbMixSnap(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.arb_mix_snap = on;
   markDirtyNet();
 }
 
 void ConfigManager::setVoiceFeedbackEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.voice_feedback = on;
   markDirtyNet();
 }
 
 void ConfigManager::setAudioStatsLogEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.audio_stats_log = on;
   markDirtyNet();
 }
 
 void ConfigManager::setUartLogsEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.uart_logs = on;
   markDirtyNet();
 }
 
 void ConfigManager::setKnobLogsEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.knob_logs = on;
   markDirtyNet();
 }
 
 bool ConfigManager::getBtPin(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, bt_pin_[0] ? bt_pin_ : "1234", max_len - 1);
   out[max_len - 1] = '\0';
@@ -1616,6 +1731,7 @@ bool ConfigManager::getBtPin(char* out, size_t max_len) const {
 }
 
 bool ConfigManager::setBtPin(const char* pin) {
+  CfgGuard cfg_guard(*this);
   if (!pin || strlen(pin) != 4) return false;
   for (int i = 0; i < 4; ++i) {
     if (pin[i] < '0' || pin[i] > '9') return false;
@@ -1627,6 +1743,7 @@ bool ConfigManager::setBtPin(const char* pin) {
 }
 
 bool ConfigManager::consumeBtWipeBonds() {
+  CfgGuard cfg_guard(*this);
   if (!bt_wipe_bonds_) return false;
   bt_wipe_bonds_ = false;
   markDirtyNet();
@@ -1635,17 +1752,20 @@ bool ConfigManager::consumeBtWipeBonds() {
 }
 
 void ConfigManager::requestBtWipeBonds() {
+  CfgGuard cfg_guard(*this);
   bt_wipe_bonds_ = true;
   markDirtyNet();
 }
 
 void ConfigManager::setWifiPsMode(WifiPsMode mode) {
+  CfgGuard cfg_guard(*this);
   if (config_.wifi_ps == mode) return;
   config_.wifi_ps = mode;
   markDirtyNet();
 }
 
 void ConfigManager::setWifiApAutoReconnect(bool enabled) {
+  CfgGuard cfg_guard(*this);
   if (config_.wifi_ap_auto_reconnect == enabled) return;
   config_.wifi_ap_auto_reconnect = enabled;
   markDirtyNet();
@@ -1661,7 +1781,16 @@ static void nvsErase(const char* key) {
   nvs_close(h);
 }
 
+static void deleteSpiffsEqPresets() {
+  for (size_t i = 0; i < PRESET_SLOT_COUNT; ++i) {
+    char p[64];
+    snprintf(p, sizeof(p), "%s/pref_%u.bin", PRESETS_DIR, (unsigned)i);
+    (void)remove(p);
+  }
+}
+
 void ConfigManager::factoryReset() {
+  CfgGuard cfg_guard(*this);
   loadDefaults();
   nvs_handle_t h;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
@@ -1669,29 +1798,37 @@ void ConfigManager::factoryReset() {
     (void)nvs_commit(h);
     nvs_close(h);
   }
+  deleteSpiffsEqPresets();
   requestBtWipeBonds();
   markDirtyAll();
   save();
 }
 
 void ConfigManager::resetWifi() {
+  CfgGuard cfg_guard(*this);
   wifi_ssid_[0] = '\0';
   wifi_pass_[0] = '\0';
   wifi_ever_ok_ = false;
   wifi_ever_flag_present_ = true;  // persist the "never verified" marker
+  config_.wifi_ps = WifiPsMode::None;
+  config_.wifi_ap_auto_reconnect = true;
   nvsErase(NVS_KEY_WIFI_SSID);
   nvsErase(NVS_KEY_WIFI_PASS);
   nvsErase(NVS_KEY_WIFI_EVER);
+  nvsErase(NVS_KEY_WIFI_PS);
+  nvsErase(NVS_KEY_WIFI_AP_REC);
   markDirtyNet();
   save();
 }
 
 void ConfigManager::resetBluetoothPairings() {
+  CfgGuard cfg_guard(*this);
   requestBtWipeBonds();
   save();
 }
 
 void ConfigManager::resetSnapcast() {
+  CfgGuard cfg_guard(*this);
   snapcast_host_[0] = '\0';
   snapcast_port_ = SNAPCAST_PORT_DEFAULT;
   nvsErase(NVS_KEY_SNAP_HOST);
@@ -1701,6 +1838,7 @@ void ConfigManager::resetSnapcast() {
 }
 
 void ConfigManager::resetDlna() {
+  CfgGuard cfg_guard(*this);
   config_.dlna_on = false;
   nvsErase(NVS_KEY_DLNA_ON);
   markDirtyNet();
@@ -1708,10 +1846,11 @@ void ConfigManager::resetDlna() {
 }
 
 void ConfigManager::resetEq() {
+  CfgGuard cfg_guard(*this);
   loadDefaultEqBands(config_.eq_bands);
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
-  config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
+  config_.eq_active_bands = clampEqActiveBands((uint8_t)PARAMETRIC_BANDS);
   config_.eq_on = true;
   config_.eq_active_slot = 0xFF;
   config_.eq_hr_mode = HeadroomMode::Auto;
@@ -1738,17 +1877,14 @@ void ConfigManager::resetEq() {
   nvsErase(NVS_KEY_LEGACY_EQ_PREF_SLOT);
 
   // Also clear all SPIFFS preset files so "reset presets" restores factory.
-  for (size_t i = 0; i < PRESET_SLOT_COUNT; ++i) {
-    char p[64];
-    snprintf(p, sizeof(p), "%s/pref_%u.bin", PRESETS_DIR, (unsigned)i);
-    (void)remove(p);
-  }
+  deleteSpiffsEqPresets();
 
   markDirtyEq();
   save();
 }
 
 void ConfigManager::resetAudio() {
+  CfgGuard cfg_guard(*this);
   config_.volume = VOLUME_DEFAULT;
   config_.vol_l = VOLUME_DEFAULT;
   config_.vol_r = VOLUME_DEFAULT;
@@ -1782,12 +1918,12 @@ void ConfigManager::resetAudio() {
   save();
 }
 
-void configStartDebouncedSaveTask(ConfigManager* cfg) {
-  if (!cfg) return;
+bool configStartDebouncedSaveTask(ConfigManager* cfg) {
+  if (!cfg) return false;
   // Stack MUST stay in internal DRAM. tick() → save() → nvs_set_* →
   // spi_flash_read with the cache disabled. A PSRAM stack panics:
   //   esp_task_stack_is_sane_cache_disabled() at cache_utils.c:127
-  xTaskCreatePinnedToCore(
+  const BaseType_t ok = xTaskCreatePinnedToCore(
       [](void* arg) {
         auto* c = static_cast<ConfigManager*>(arg);
         for (;;) {
@@ -1796,6 +1932,11 @@ void configStartDebouncedSaveTask(ConfigManager* cfg) {
         }
       },
       "cfg_save", 3072, cfg, 3, nullptr, 0);
+  if (ok != pdPASS) {
+    ESP_LOGE(TAG, "cfg_save task create failed");
+    return false;
+  }
+  return true;
 }
 
 }  // namespace geelen_idf

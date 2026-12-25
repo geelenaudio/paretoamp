@@ -29,11 +29,14 @@ If voice feedback is off in the Web UI, the device starts silent.
 ## First-time setup
 
 1. **Power on.** A fresh device has no Wi-Fi credentials, so it starts
-   the open hotspot **Geelen-Audio**.
+   the open hotspot **Geelen-Audio**. After a later fallback, the AP SSID
+   is the friendly name when that name is custom or the device has
+   previously joined STA; otherwise it stays `Geelen-Audio`.
 2. You should hear **Wi-Fi not connected** plus the mode clip, unless
    this is a 4 MB image without voice files.
-3. **Connect your phone or laptop** to `Geelen-Audio`. Most systems pop
-   a captive sheet. If yours does not, open
+3. **Connect your phone or laptop** to the setup hotspot (`Geelen-Audio`
+   on a fresh flash, or the friendly-name SSID after a later fallback).
+   Most systems pop a captive sheet. If yours does not, open
    [http://192.168.4.1/](http://192.168.4.1/).
 4. On the setup sheet, pick the home 2.4 GHz SSID, enter the password,
    optionally set hostname / friendly name / Snapserver, and tap
@@ -49,7 +52,9 @@ Windows with Ethernet plugged in may skip the captive redirect. Open
 ## Modes and Auto-Switch
 
 The **Mode** page selects one source. Changing source persists NVS and
-**reboots**. Details: [audio_modes.md](audio_modes.md).
+**reboots**. The **Test** page runs the on-device generator and meters.
+The **Wi-Fi** page validates credentials, power-save, and AP auto-reconnect.
+Details: [audio_modes.md](audio_modes.md), [wifi_onboarding.md](wifi_onboarding.md).
 
 | Mode | Who plays | Boards |
 | ---- | --------- | ------ |
@@ -151,8 +156,8 @@ A Play that arrives during the boot clip waits for the prompt to finish.
 
 ### `192.168.4.1` does not load
 
-- Confirm the phone is on `Geelen-Audio`, not home Wi-Fi. Turn cellular
-  data off during setup.
+- Confirm the phone is on the setup hotspot (`Geelen-Audio` or the
+  friendly-name SSID), not home Wi-Fi. Turn cellular data off during setup.
 - Open `http://192.168.4.1/` directly if the captive sheet does not
   appear.
 
@@ -170,5 +175,5 @@ A Play that arrives during the boot clip waits for the prompt to finish.
 
 ### Mode change did not take effect
 
-Mode changes reboot the device. Wait about 5 seconds and reload the
+Mode changes reboot the device. Wait about **15 seconds** and reload the
 Web UI.

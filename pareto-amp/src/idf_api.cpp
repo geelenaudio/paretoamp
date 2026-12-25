@@ -42,8 +42,6 @@
 
 #include "cJSON.h"
 
-#include "cJSON.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -68,6 +66,7 @@ static const char* PRESETS_DIR = "/spiffs/presets";
 
 // Forward-declared here so reset handler can use it without a circular header.
 extern void scheduleRestart(unsigned delay_ms);
+extern void dlnaSetWanted(bool wanted);
 
 // Weak hooks into main so the API can push live config into the audio
 // engine without pulling the engine into this translation unit. main
@@ -100,15 +99,33 @@ static esp_err_t send_json(httpd_req_t* req, cJSON* root) {
   return r;
 }
 
+static const char* httpd_status_line(httpd_err_code_t code) {
+  switch (code) {
+    case HTTPD_500_INTERNAL_SERVER_ERROR: return "500 Internal Server Error";
+    case HTTPD_501_METHOD_NOT_IMPLEMENTED: return "501 Method Not Implemented";
+    case HTTPD_505_VERSION_NOT_SUPPORTED: return "505 Version Not Supported";
+    case HTTPD_400_BAD_REQUEST: return "400 Bad Request";
+    case HTTPD_401_UNAUTHORIZED: return "401 Unauthorized";
+    case HTTPD_403_FORBIDDEN: return "403 Forbidden";
+    case HTTPD_404_NOT_FOUND: return "404 Not Found";
+    case HTTPD_405_METHOD_NOT_ALLOWED: return "405 Method Not Allowed";
+    case HTTPD_408_REQ_TIMEOUT: return "408 Request Timeout";
+    case HTTPD_411_LENGTH_REQUIRED: return "411 Length Required";
+    case HTTPD_413_CONTENT_TOO_LARGE: return "413 Content Too Large";
+    case HTTPD_414_URI_TOO_LONG: return "414 URI Too Long";
+    case HTTPD_431_REQ_HDR_FIELDS_TOO_LARGE: return "431 Request Header Fields Too Large";
+    default: return "500 Internal Server Error";
+  }
+}
+
 static esp_err_t send_err_json(httpd_req_t* req, httpd_err_code_t code, const char* msg) {
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "error", msg ? msg : "error");
   char* out = cJSON_PrintUnformatted(r);
   cJSON_Delete(r);
   httpd_resp_set_type(req, "application/json");
-  httpd_resp_set_status(req, code == HTTPD_400_BAD_REQUEST ? "400 Bad Request"
-                            : code == HTTPD_404_NOT_FOUND   ? "404 Not Found"
-                            : "500 Internal Server Error");
+  httpd_resp_set_status(req, httpd_status_line(code));
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   esp_err_t rc = httpd_resp_send(req, out ? out : "{}", HTTPD_RESP_USE_STRLEN);
   free(out);
   return rc;
@@ -125,6 +142,7 @@ static esp_err_t send_hw_slots_exceeded(httpd_req_t* req, size_t slots, const ch
   cJSON_Delete(r);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_status(req, "400 Bad Request");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   esp_err_t rc = httpd_resp_send(req, out ? out : "{}", HTTPD_RESP_USE_STRLEN);
   free(out);
   return rc;
@@ -336,6 +354,29 @@ static cJSON* bandToJson(const ParametricBand& b) {
   return o;
 }
 
+static float clampf_api(float v, float lo, float hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+static void clamp_eq_band(ParametricBand* b) {
+  if (!b) return;
+  b->freq_hz = clampf_api(b->freq_hz, 20.0f, 20000.0f);
+  b->gain_db = clampf_api(b->gain_db, -18.0f, 18.0f);
+  const float q_hi = (b->type == geelen::EqFilterType::Notch) ? 100.0f : 10.0f;
+  b->q = clampf_api(b->q, 0.1f, q_hi);
+  if (b->slope_db_oct != 6 && b->slope_db_oct != 12 && b->slope_db_oct != 24) b->slope_db_oct = 12;
+  const uint8_t t = (uint8_t)b->type;
+  if (t > (uint8_t)geelen::EqFilterType::HighPass) b->type = geelen::EqFilterType::Bell;
+}
+
+static uint8_t eq_active_bands_clamped(uint8_t n) {
+  if (n < 1) n = 1;
+  if (n > (uint8_t)HAL_EQ_MAX_BANDS_ACTIVE) n = (uint8_t)HAL_EQ_MAX_BANDS_ACTIVE;
+  return n;
+}
+
 static bool jsonToBand(const cJSON* o, ParametricBand* out) {
   if (!cJSON_IsObject(o) || !out) return false;
   out->freq_hz = (float)jdouble(o, "freq", out->freq_hz);
@@ -352,7 +393,7 @@ static bool jsonToBand(const cJSON* o, ParametricBand* out) {
     int slo = (int)cJSON_GetNumberValue(sj);
     if (slo == 6 || slo == 12 || slo == 24) out->slope_db_oct = (uint8_t)slo;
   }
-  if (out->slope_db_oct != 6 && out->slope_db_oct != 12 && out->slope_db_oct != 24) out->slope_db_oct = 12;
+  clamp_eq_band(out);
   out->_pad[0] = out->_pad[1] = 0;
   return true;
 }
@@ -380,7 +421,7 @@ static void fill_eq_object(cJSON* eq, ConfigManager* cfg) {
   ParametricBand right[PARAMETRIC_BANDS];
   cfg->getEqBands(left);
   cfg->getEqBandsR(right);
-  const uint8_t band_count = cfg->getEqActiveBands();
+  const uint8_t band_count = eq_active_bands_clamped(cfg->getEqActiveBands());
   cJSON_AddBoolToObject(eq, "enabled", cfg->getEqEnabled());
   cJSON_AddNumberToObject(eq, "band_count", band_count);
   cJSON_AddNumberToObject(eq, "max_bands", (double)HAL_EQ_MAX_BANDS_ACTIVE);
@@ -548,6 +589,24 @@ cJSON* buildStateJson(ConfigManager* cfg) {
   cJSON* dlna = cJSON_CreateObject();
   cJSON_AddBoolToObject(dlna, "enabled", cfg->getDlnaEnabled());
   cJSON_AddStringToObject(dlna, "name", dev_name);
+  {
+    const dlna::Snapshot snap = dlna::snapshot();
+    const char* st = "STOPPED";
+    switch (snap.state) {
+      case dlna::TransportState::NoMedia:       st = "NO_MEDIA_PRESENT"; break;
+      case dlna::TransportState::Stopped:       st = "STOPPED"; break;
+      case dlna::TransportState::Playing:       st = "PLAYING"; break;
+      case dlna::TransportState::Paused:        st = "PAUSED_PLAYBACK"; break;
+      case dlna::TransportState::Transitioning: st = "TRANSITIONING"; break;
+    }
+    cJSON_AddStringToObject(dlna, "state", st);
+    cJSON_AddStringToObject(dlna, "uri", snap.uri);
+    cJSON_AddStringToObject(dlna, "title", snap.title);
+    cJSON_AddStringToObject(dlna, "artist", snap.artist);
+    cJSON_AddStringToObject(dlna, "album", snap.album);
+    cJSON_AddNumberToObject(dlna, "duration_s", (double)snap.duration_s);
+    cJSON_AddNumberToObject(dlna, "position_s", (double)snap.position_s);
+  }
   cJSON_AddItemToObject(root, "dlna", dlna);
 
   // Phase 5 — Wi-Fi power-save preference. Persisted in NVS, applied at
@@ -663,9 +722,16 @@ static void appendSystemMetrics(cJSON* root, bool include_audio = true) {
 
   uint8_t c0 = 0, c1 = 0;
   cpuSamplerRead(c0, c1);
+  // Sampler header has no validity getter. Infer from the 1 Hz task that
+  // cpuSamplerStart() creates; a failed start leaves readings at silent 0.
+  bool cpu_valid = true;
+#if INCLUDE_xTaskGetHandle
+  cpu_valid = (xTaskGetHandle("cpu-sample") != nullptr);
+#endif
   cJSON* cpu = cJSON_CreateObject();
-  cJSON_AddNumberToObject(cpu, "core0_pct", c0);
-  cJSON_AddNumberToObject(cpu, "core1_pct", c1);
+  cJSON_AddBoolToObject(cpu, "valid", cpu_valid);
+  cJSON_AddNumberToObject(cpu, "core0_pct", cpu_valid ? c0 : 0);
+  cJSON_AddNumberToObject(cpu, "core1_pct", cpu_valid ? c1 : 0);
   cJSON_AddItemToObject(root, "cpu", cpu);
 
   if (!include_audio) return;
@@ -790,7 +856,10 @@ static esp_err_t handle_get_system_tasks(httpd_req_t* req) {
 #if (configUSE_TRACE_FACILITY == 1)
   UBaseType_t n = uxTaskGetNumberOfTasks();
   TaskStatus_t* arr = (TaskStatus_t*)calloc(n, sizeof(TaskStatus_t));
-  if (!arr) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+  if (!arr) {
+    cJSON_Delete(root);
+    return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+  }
   uint32_t total = 0;
   UBaseType_t got = uxTaskGetSystemState(arr, n, &total);
   cJSON* tasks = cJSON_CreateArray();
@@ -814,10 +883,12 @@ static esp_err_t handle_get_system_tasks(httpd_req_t* req) {
   free(arr);
   cJSON_AddItemToObject(root, "tasks", tasks);
   cJSON_AddNumberToObject(root, "count", (double)got);
-#else
-  cJSON_AddStringToObject(root, "error", "CONFIG_FREERTOS_USE_TRACE_FACILITY is off");
-#endif
   return send_json(req, root);
+#else
+  cJSON_Delete(root);
+  return send_err_json(req, HTTPD_501_METHOD_NOT_IMPLEMENTED,
+                       "CONFIG_FREERTOS_USE_TRACE_FACILITY is off");
+#endif
 }
 
 // ---- /api/volume ----------------------------------------------------------
@@ -836,7 +907,9 @@ static esp_err_t handle_get_volume(httpd_req_t* req) {
       if (v < 0) v = 0;
       if (v > 100) v = 100;
       cfg->setVolume((uint8_t)v);
+      cfg->save();
       if (&on_volume_changed) on_volume_changed();
+      stateStreamMarkDirty();
     }
   }
 
@@ -867,8 +940,10 @@ static esp_err_t handle_post_volume(httpd_req_t* req) {
   cfg->setVolumeLR((uint8_t)l, (uint8_t)r);
   cfg->setMuted(muted);
   cJSON_Delete(body);
+  cfg->save();
 
   if (&on_volume_changed) on_volume_changed();
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddNumberToObject(rj, "l", cfg->getVolumeL());
@@ -890,7 +965,10 @@ static esp_err_t handle_post_volume_protocol(httpd_req_t* req) {
     cJSON_Delete(body);
     return send_err_json(req, HTTPD_400_BAD_REQUEST, "unknown protocol");
   }
-  int v = jint(body, "volume", volumeGetProtoPct(proto));
+  const cJSON* volj = cJSON_GetObjectItemCaseSensitive(body, "volume");
+  if (!cJSON_IsNumber(volj)) volj = cJSON_GetObjectItemCaseSensitive(body, "v");
+  int v = volumeGetProtoPct(proto);
+  if (cJSON_IsNumber(volj)) v = (int)volj->valuedouble;
   if (v < 0) v = 0;
   if (v > 100) v = 100;
   bool muted = jbool(body, "muted", volumeGetProtoMuted(proto));
@@ -1031,6 +1109,7 @@ static esp_err_t handle_post_volume_settings(httpd_req_t* req) {
     }
   }
   cJSON_Delete(body);
+  cfg->save();
 
   if (spot_idle_changed) spotifyOnIdleSettingChanged();
   volumeOnSettingsChanged();
@@ -1094,6 +1173,7 @@ static esp_err_t handle_post_channels(httpd_req_t* req) {
   cJSON_Delete(body);
 
   if (&on_channels_changed) on_channels_changed();
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddStringToObject(rj, "stereo_mono", mode == StereoMode::Mono ? "mono" : "stereo");
@@ -1272,6 +1352,7 @@ static esp_err_t handle_post_mode(httpd_req_t* req) {
   }
 
   cJSON_Delete(body);
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddStringToObject(rj, "mode", modeName(next));
@@ -1349,12 +1430,11 @@ static esp_err_t handle_post_dlna(httpd_req_t* req) {
 #endif
     }
   }
-  if (should_run) {
-    dlna::start(req->handle, cfg);
-  } else {
-    dlna::stopPlayback();
-    dlna::stop();
-  }
+  // Same STA-IP gate as boot: SSDP LOCATION needs a real address.
+  // Dedicated DLNA mode still wants the renderer when advertise is off;
+  // dlnaSetWanted() defers start until EV_WIFI_UP if STA has no IP yet.
+  dlnaSetWanted(should_run);
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddBoolToObject(rj, "enabled", enabled);
@@ -1471,18 +1551,24 @@ static esp_err_t handle_post_wifi_power_save(httpd_req_t* req) {
   auto* cfg = (ConfigManager*)req->user_ctx;
   if (!cfg) return send_err_json(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no cfg");
 
-  cJSON* body = parse_body(req);
-  if (!body) return ESP_FAIL;
-
-  const char* mode_s = jstr(body, "mode", nullptr);
-  WifiPsMode mode = cfg->getWifiPsMode();
-  bool ok = parsePsModeStr(mode_s, &mode);
-  cJSON_Delete(body);
-  if (!ok) {
-    return send_err_json(req, HTTPD_400_BAD_REQUEST,
-                         "expected mode in {none, min_modem, max_modem}");
+  cJSON* body = nullptr;
+  if (req->content_len > 0) {
+    body = parse_body(req);
+    if (!body) return ESP_FAIL;
   }
-  cfg->setWifiPsMode(mode);
+
+  const char* mode_s = body ? jstr(body, "mode", nullptr) : nullptr;
+  WifiPsMode mode = cfg->getWifiPsMode();
+  if (mode_s) {
+    if (!parsePsModeStr(mode_s, &mode)) {
+      cJSON_Delete(body);
+      return send_err_json(req, HTTPD_400_BAD_REQUEST,
+                           "expected mode in {none, min_modem, max_modem}");
+    }
+    cfg->setWifiPsMode(mode);
+    cfg->save();
+  }
+  if (body) cJSON_Delete(body);
 
   cJSON* rj = cJSON_CreateObject();
   const char* out = "none";
@@ -1506,6 +1592,7 @@ static esp_err_t handle_post_wifi_auto_reconnect(httpd_req_t* req) {
   const bool enabled = jbool(body, "enabled", cfg->getWifiApAutoReconnect());
   cJSON_Delete(body);
   cfg->setWifiApAutoReconnect(enabled);
+  cfg->save();
   if (s_wifi_mgr) s_wifi_mgr->onApAutoReconnectSettingChanged();
 
   cJSON* rj = cJSON_CreateObject();
@@ -1804,6 +1891,7 @@ static esp_err_t handle_post_bluetooth(httpd_req_t* req) {
         return send_err_json(req, HTTPD_400_BAD_REQUEST, "bluetooth sink not started");
       }
       a2dpStartPairingWindow();
+      stateStreamMarkDirty();
     }
   }
 
@@ -1832,11 +1920,18 @@ static esp_err_t handle_post_eq(httpd_req_t* req) {
 
   EqChannelMode mode = cfg->getEqChannelMode();
   const cJSON* modej = cJSON_GetObjectItemCaseSensitive(body, "channel_mode");
-  if (cJSON_IsString(modej) && modej->valuestring) {
+  if (modej) {
+    if (!cJSON_IsString(modej) || !modej->valuestring) {
+      cJSON_Delete(body);
+      return send_err_json(req, HTTPD_400_BAD_REQUEST, "channel_mode must be ganged|split");
+    }
     if (!strcmp(modej->valuestring, "split")) {
       mode = EqChannelMode::Split;
     } else if (!strcmp(modej->valuestring, "ganged")) {
       mode = EqChannelMode::Ganged;
+    } else {
+      cJSON_Delete(body);
+      return send_err_json(req, HTTPD_400_BAD_REQUEST, "channel_mode must be ganged|split");
     }
   }
 #if !HAL_HAS_HW_PEQ
@@ -1849,7 +1944,7 @@ static esp_err_t handle_post_eq(httpd_req_t* req) {
   // (`HAL_EQ_MAX_BANDS_ACTIVE`). Storage still holds up to 15 bands so a
   // preset created on Louder round-trips through Amped without losing
   // metadata — Amped just refuses to *activate* more than 10 bands.
-  uint8_t band_count = cfg->getEqActiveBands();
+  uint8_t band_count = eq_active_bands_clamped(cfg->getEqActiveBands());
   const cJSON* bcj = cJSON_GetObjectItemCaseSensitive(body, "band_count");
   if (cJSON_IsNumber(bcj)) {
     int v = (int)cJSON_GetNumberValue(bcj);
@@ -1902,6 +1997,7 @@ static esp_err_t handle_post_eq(httpd_req_t* req) {
   cJSON_Delete(body);
 
   if (&on_eq_changed) on_eq_changed();
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   fill_eq_object(rj, cfg);
@@ -2196,7 +2292,7 @@ static esp_err_t handle_presets_route(httpd_req_t* req) {
     PresetFileV4 pf{};
     pf.magic = kPresetMagic;
     pf.version = kPresetVersion;
-    pf.band_count = cfg->getEqActiveBands();
+    pf.band_count = eq_active_bands_clamped(cfg->getEqActiveBands());
     pf.channel_mode = cfg->getEqChannelMode() == EqChannelMode::Split ? 1 : 0;
     if (name && *name) strncpy(pf.name, name, PRESET_NAME_MAX - 1);
     else snprintf(pf.name, PRESET_NAME_MAX, "Preset %u", (unsigned)(idx + 1));
@@ -2306,6 +2402,7 @@ static esp_err_t handle_post_test_tone(httpd_req_t* req) {
   cJSON_Delete(body);
 
   if (&testToneNotifyParamsUpdated) testToneNotifyParamsUpdated();
+  stateStreamMarkDirty();
 
   cJSON* r = cJSON_CreateObject();
   cJSON_AddBoolToObject(r, "ok", true);
@@ -2419,29 +2516,44 @@ static esp_err_t handle_get_wifi_state(httpd_req_t* req) {
   esp_wifi_get_mode(&mode);
 
   bool ap_running = (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA);
-  bool sta_connected = false;
+  bool sta_l2 = false;
   char ssid[33] = {0};
   int rssi = 0;
   uint8_t channel = 0;
   wifi_ap_record_t ap{};
   if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-    sta_connected = true;
+    sta_l2 = true;
     strncpy(ssid, (const char*)ap.ssid, sizeof(ssid) - 1);
     rssi = ap.rssi;
     channel = ap.primary;
   }
 
   char ip_buf[16] = "0.0.0.0";
+  bool sta_has_ip = false;
   esp_netif_t* nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
   if (nif) {
     esp_netif_ip_info_t ip{};
     if (esp_netif_get_ip_info(nif, &ip) == ESP_OK && ip.ip.addr != 0) {
+      sta_has_ip = true;
       snprintf(ip_buf, sizeof(ip_buf), "%u.%u.%u.%u",
                (unsigned)((ip.ip.addr >> 0) & 0xff),
                (unsigned)((ip.ip.addr >> 8) & 0xff),
                (unsigned)((ip.ip.addr >> 16) & 0xff),
                (unsigned)((ip.ip.addr >> 24) & 0xff));
     }
+  }
+
+  // WifiManager sets sta_connected on GOT_IP, not merely L2 association.
+  bool sta_connected = false;
+  bool ap_only = false;
+  if (s_wifi_mgr) {
+    const WifiStatus st = s_wifi_mgr->status();
+    sta_connected = st.sta_connected;
+    ap_running = ap_running || st.ap_running;
+    ap_only = s_wifi_mgr->isApOnly();
+  } else {
+    sta_connected = sta_l2 && sta_has_ip;
+    ap_only = ap_running && !sta_connected;
   }
 
   char ap_ssid[33] = {0};
@@ -2464,7 +2576,7 @@ static esp_err_t handle_get_wifi_state(httpd_req_t* req) {
 
   auto* cfg = (ConfigManager*)req->user_ctx;
   cJSON* root = cJSON_CreateObject();
-  cJSON_AddBoolToObject(root, "ap_only", ap_running && !sta_connected);
+  cJSON_AddBoolToObject(root, "ap_only", ap_only);
   cJSON_AddBoolToObject(root, "ap_running", ap_running);
   cJSON_AddBoolToObject(root, "sta_connected", sta_connected);
   cJSON_AddStringToObject(root, "ssid", ssid);
@@ -2504,10 +2616,16 @@ static esp_err_t handle_post_wifi_validate(httpd_req_t* req) {
   const char* pass_in = jstr(body, "pass", "");
   strncpy(ssid_buf, ssid_in ? ssid_in : "", sizeof(ssid_buf) - 1);
   strncpy(pass_buf, pass_in ? pass_in : "", sizeof(pass_buf) - 1);
+  const bool keep_pass = jbool(body, "keep_password", false) ||
+                         jbool(body, "keep_pass", false) ||
+                         jbool(body, "keep", false);
   cJSON_Delete(body);
 
-  // Honour "(leave blank to keep current)" in the /wifi SPA when already on STA.
-  if (pass_buf[0] == '\0' && cfg) {
+  // Refill the saved PSK only when the caller asked to keep it, or during
+  // captive AP-only onboarding. A blank STA password from a LAN caller must
+  // not silently reuse NVS credentials.
+  const bool ap_only = s_wifi_mgr->isApOnly();
+  if (pass_buf[0] == '\0' && cfg && (keep_pass || ap_only)) {
     char saved_ssid[WIFI_SSID_MAX] = {0};
     char saved_pass[WIFI_PASS_MAX] = {0};
     if (cfg->getWifiSsid(saved_ssid, sizeof(saved_ssid)) &&
@@ -2521,6 +2639,7 @@ static esp_err_t handle_post_wifi_validate(httpd_req_t* req) {
 
   WifiProbeResult r{};
   bool ok = s_wifi_mgr->probeCredentials(ssid_buf, pass_buf, 18000, &r);
+  stateStreamMarkDirty();
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", ok);
   cJSON_AddStringToObject(out, "reason", r.reason);
@@ -2614,6 +2733,10 @@ static esp_err_t handle_post_wifi_commit(httpd_req_t* req) {
     cJSON_Delete(body);
   }
 
+  if (!s_wifi_mgr->commitValidated()) {
+    return send_err_json(req, HTTPD_400_BAD_REQUEST, "no successful validate in this session");
+  }
+
   if (cfg) {
     if (have_name) cfg->setDeviceName(dev_name);
     if (have_host) cfg->setHostname(host_clear ? "" : host_norm);
@@ -2625,10 +2748,7 @@ static esp_err_t handle_post_wifi_commit(httpd_req_t* req) {
       if (usb_asw) cfg->setAudioSource(AudioSource::Usb);
 #endif
     }
-  }
-
-  if (!s_wifi_mgr->commitValidated()) {
-    return send_err_json(req, HTTPD_400_BAD_REQUEST, "no successful validate in this session");
+    cfg->save();
   }
 
   char eff_host[HOSTNAME_MAX] = {0};
@@ -2686,13 +2806,17 @@ static esp_err_t handle_post_reset(httpd_req_t* req) {
                                              if (&on_led_changed) on_led_changed(); }
   else if (!strcmp(scope, "all") || !strcmp(scope, "factory")) {
     a2dpWipeBonds();
-    cfg->factoryReset(); reboot = true;
+    cfg->factoryReset();
+    // ConfigManager has no preset-wipe API; SPIFFS slots live in this file.
+    for (size_t i = 0; i < PRESET_SLOT_COUNT; ++i) (void)presetDelete(i);
+    reboot = true;
   } else {
     handled = false;
   }
 
   cJSON_Delete(body);
   if (!handled) return send_err_json(req, HTTPD_400_BAD_REQUEST, "unknown scope");
+  stateStreamMarkDirty();
 
   cJSON* rj = cJSON_CreateObject();
   cJSON_AddStringToObject(rj, "scope", scope);

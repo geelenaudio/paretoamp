@@ -70,16 +70,16 @@ constexpr int kBroadcastPeriodStreamingMs = 500;
 constexpr size_t kFrameCapBytes = 8192;
 
 struct Subscriber {
-  httpd_req_t* req;     // detached request
-  uint32_t epoch;       // assigned at connect; broadcaster checks for staleness
-  uint32_t last_sent_v; // last stateVersion the broadcaster pushed to this client
+  httpd_req_t* req;          // detached request; nullptr while a slot is reserved
+  uint32_t epoch;            // assigned at connect; broadcaster checks for staleness
+  uint32_t last_sent_seq;    // last publish seq pushed to this client; 0 = needs snapshot
   bool alive;
 };
 
 ConfigManager* s_cfg = nullptr;
 SemaphoreHandle_t s_lock = nullptr;
 Subscriber s_subs[kMaxSubscribers]{};
-size_t s_sub_count = 0;
+std::atomic<size_t> s_sub_count{0};
 
 // Broadcaster task is created lazily on the first subscriber. Keeping
 // it dormant during boot is a deliberate DRAM-management choice:
@@ -96,29 +96,46 @@ std::atomic<bool> s_broadcaster_started{false};
 // mutation didn't go through ConfigManager::markDirty*.
 std::atomic<bool> s_force_publish{false};
 
+// Publish sequence. Distinct from ConfigManager::stateVersion(): live
+// AVRCP volume can republish without bumping `_v`, so per-subscriber
+// delivery tracking uses this seq while SSE `id:` stays the state version.
 static uint32_t s_publish_seq = 0;
 static int s_last_pub_vol_l = -1;
 static int s_last_pub_vol_r = -1;
 static int s_last_pub_vol_live = -2;
 
-// Last ConfigManager version we serialized. Compared each tick against
-// cfg->stateVersion() to decide whether to rebuild the snapshot. Live
-// AVRCP volume can change without bumping that counter, so the
-// broadcaster also compares stored L/R and `volume.live`.
+// Last ConfigManager version we serialized *and delivered*. Compared each
+// tick against cfg->stateVersion() to decide whether to rebuild the
+// snapshot. Live AVRCP volume can change without bumping that counter, so
+// the broadcaster also compares stored L/R and `volume.live`.
 std::atomic<uint32_t> s_last_published_v{0};
 
 // Previous full-state tree, used to compute `event: diff` frames.
+// Updated only after a publish actually reached subscribers (or there
+// was nobody left to send to).
 cJSON* s_last_state = nullptr;
 
 // If more than this many top-level keys changed, send a full snapshot
 // instead of a diff (the EQ curve alone can dominate the payload).
 constexpr int kMaxDiffKeys = 4;
 
+// True while a copied subscriber list is being written outside `s_lock`.
+// Prune/complete must not free those `httpd_req_t*` until TX finishes.
+bool s_tx_busy = false;
+
 // Locking helpers.
 struct Lock {
   Lock() { xSemaphoreTake(s_lock, portMAX_DELAY); }
   ~Lock() { xSemaphoreGive(s_lock); }
 };
+
+size_t sub_count_unlocked() {
+  return s_sub_count.load(std::memory_order_relaxed);
+}
+
+void set_sub_count_unlocked(size_t n) {
+  s_sub_count.store(n, std::memory_order_release);
+}
 
 bool sse_send(httpd_req_t* req, const char* data, size_t n) {
   return httpd_resp_send_chunk(req, data, n) == ESP_OK;
@@ -137,14 +154,15 @@ void close_and_drop_unlocked(size_t i) {
 
 // Compact subscriber array after drops so iteration stays cheap. Caller holds the lock.
 void compact_unlocked() {
+  const size_t count = sub_count_unlocked();
   size_t w = 0;
-  for (size_t r = 0; r < s_sub_count; ++r) {
+  for (size_t r = 0; r < count; ++r) {
     if (s_subs[r].alive) {
       if (w != r) s_subs[w] = s_subs[r];
       ++w;
     }
   }
-  s_sub_count = w;
+  set_sub_count_unlocked(w);
 }
 
 // Probe each subscriber's underlying socket and drop any whose peer has
@@ -165,9 +183,15 @@ void compact_unlocked() {
 //   r < 0 + errno == EAGAIN/EWOULDBLOCK → alive  → keep
 //   r < 0 + other errno → socket error           → drop
 size_t prune_dead_subscribers_unlocked() {
+  // A send is in flight with copied req pointers. Completing those
+  // requests here would UAF the broadcaster's httpd_resp_send_chunk.
+  if (s_tx_busy) return 0;
+
   size_t pruned = 0;
-  for (size_t i = 0; i < s_sub_count; ++i) {
+  const size_t count = sub_count_unlocked();
+  for (size_t i = 0; i < count; ++i) {
     if (!s_subs[i].alive) continue;
+    if (!s_subs[i].req) continue;  // reserved slot, detach not finished
     int fd = httpd_req_to_sockfd(s_subs[i].req);
     if (fd < 0) {
       close_and_drop_unlocked(i);
@@ -194,6 +218,7 @@ size_t prune_dead_subscribers_unlocked() {
 size_t format_frame(char* frame, size_t cap, const char* event_name,
                     uint32_t version, const char* json_text) {
   // event: <name>\nid: <v>\ndata: <json>\n\n
+  // `id` is ConfigManager::stateVersion() (`_v`), not the publish seq.
   // Keep the data on a single line — RFC 6202-style multi-line `data:` is
   // legal but the SPA we ship just concatenates whatever it sees, and
   // cJSON_PrintUnformatted produces no embedded newlines.
@@ -236,43 +261,100 @@ cJSON* build_top_level_diff(cJSON* prev, cJSON* cur) {
   return diff;
 }
 
-bool send_frame_to_subs(const char* frame, size_t n, uint32_t version,
-                        bool snapshot_only_new) {
+void resync_subscribers_unlocked() {
+  const size_t count = sub_count_unlocked();
+  for (size_t i = 0; i < count; ++i) {
+    if (s_subs[i].alive) s_subs[i].last_sent_seq = 0;
+  }
+}
+
+void resync_subscribers() {
   Lock lk;
+  resync_subscribers_unlocked();
+}
+
+Subscriber* find_sub_unlocked(uint32_t epoch) {
+  const size_t count = sub_count_unlocked();
+  for (size_t i = 0; i < count; ++i) {
+    if (s_subs[i].alive && s_subs[i].epoch == epoch) return &s_subs[i];
+  }
+  return nullptr;
+}
+
+// Copy matching subscriber req pointers under the lock, send outside it,
+// then re-lock to commit last_sent_seq or drop failed sockets.
+bool send_frame_to_subs(const char* frame, size_t n, uint32_t seq,
+                        bool snapshot_only_new) {
+  struct Target {
+    httpd_req_t* req;
+    uint32_t epoch;
+  };
+  Target targets[kMaxSubscribers];
+  size_t ntargets = 0;
+
+  {
+    Lock lk;
+    const size_t count = sub_count_unlocked();
+    for (size_t i = 0; i < count; ++i) {
+      if (!s_subs[i].alive || !s_subs[i].req) continue;
+      if (snapshot_only_new && s_subs[i].last_sent_seq != 0) continue;
+      // Diff frames skip anyone who already received this publish seq
+      // (a full snapshot sent earlier in the same publish).
+      if (!snapshot_only_new && s_subs[i].last_sent_seq == seq) continue;
+      targets[ntargets++] = Target{s_subs[i].req, s_subs[i].epoch};
+    }
+    if (ntargets == 0) return true;
+    s_tx_busy = true;
+  }
+
+  bool ok[kMaxSubscribers];
+  for (size_t i = 0; i < ntargets; ++i) {
+    ok[i] = sse_send(targets[i].req, frame, n);
+  }
+
+  Lock lk;
+  s_tx_busy = false;
   bool any_dropped = false;
-  for (size_t i = 0; i < s_sub_count; ++i) {
-    if (!s_subs[i].alive) continue;
-    if (snapshot_only_new && s_subs[i].last_sent_v != 0) continue;
-    // Diff frames skip anyone who already received this version (a full
-    // snapshot sent earlier in the same publish).
-    if (!snapshot_only_new && s_subs[i].last_sent_v == version) continue;
-    if (!sse_send(s_subs[i].req, frame, n)) {
-      ESP_LOGI(TAG, "subscriber %u dropped (send failed)", (unsigned)i);
-      close_and_drop_unlocked(i);
+  for (size_t i = 0; i < ntargets; ++i) {
+    Subscriber* sub = find_sub_unlocked(targets[i].epoch);
+    if (!sub || sub->req != targets[i].req) continue;
+    if (!ok[i]) {
+      ESP_LOGI(TAG, "subscriber epoch=%u dropped (send failed)",
+               (unsigned)targets[i].epoch);
+      // close_and_drop_unlocked needs an index; walk again.
+      const size_t count = sub_count_unlocked();
+      for (size_t s = 0; s < count; ++s) {
+        if (s_subs[s].alive && s_subs[s].epoch == targets[i].epoch) {
+          close_and_drop_unlocked(s);
+          break;
+        }
+      }
       any_dropped = true;
       continue;
     }
-    s_subs[i].last_sent_v = version;
+    sub->last_sent_seq = seq;
   }
   if (any_dropped) compact_unlocked();
   return true;
 }
 
 // Serialize the current state and broadcast a snapshot (new subscribers)
-// and/or a compact top-level diff (existing subscribers).
-void publish_snapshot() {
-  if (!s_cfg) return;
+// and/or a compact top-level diff (existing subscribers). Returns true
+// only when the baseline (`s_last_published_v` / `s_last_state`) was
+// committed after a successful format. On skip, subscribers are resynced
+// so the next tick retries a full snapshot.
+bool publish_snapshot() {
+  if (!s_cfg) return false;
   cJSON* root = buildStateJson(s_cfg);
-  if (!root) return;
+  if (!root) return false;
 
   const uint32_t version = s_cfg->stateVersion();
   const uint32_t seq = ++s_publish_seq;
-  s_last_published_v.store(version, std::memory_order_release);
 
   char* snap_json = cJSON_PrintUnformatted(root);
   if (!snap_json) {
     cJSON_Delete(root);
-    return;
+    return false;
   }
 
   cJSON* diff = build_top_level_diff(s_last_state, root);
@@ -285,15 +367,16 @@ void publish_snapshot() {
     free(diff_json);
     cJSON_Delete(root);
     ESP_LOGE(TAG, "snapshot frame OOM (PSRAM)");
-    return;
+    return false;
   }
 
   bool need_snapshot = true;
   {
     Lock lk;
     need_snapshot = false;
-    for (size_t i = 0; i < s_sub_count; ++i) {
-      if (s_subs[i].alive && s_subs[i].last_sent_v == 0) {
+    const size_t count = sub_count_unlocked();
+    for (size_t i = 0; i < count; ++i) {
+      if (s_subs[i].alive && s_subs[i].req && s_subs[i].last_sent_seq == 0) {
         need_snapshot = true;
         break;
       }
@@ -301,20 +384,31 @@ void publish_snapshot() {
   }
   if (!diff_json) need_snapshot = true;
 
-  if (need_snapshot) {
+  bool formatted_ok = true;
+
+  auto send_snapshot = [&](bool snapshot_only_new) -> bool {
     size_t n = format_frame(frame, kFrameCapBytes, "snapshot", version, snap_json);
     if (n == 0) {
       ESP_LOGE(TAG, "snapshot too large for frame buffer (len=%u cap=%u); skip",
                (unsigned)strlen(snap_json), (unsigned)kFrameCapBytes);
-    } else if (diff_json) {
-      send_frame_to_subs(frame, n, seq, /*snapshot_only_new=*/true);
-    } else {
-      send_frame_to_subs(frame, n, seq, /*snapshot_only_new=*/false);
+      return false;
+    }
+    send_frame_to_subs(frame, n, seq, snapshot_only_new);
+    return true;
+  };
+
+  if (need_snapshot) {
+    if (!send_snapshot(/*snapshot_only_new=*/diff_json != nullptr)) {
+      formatted_ok = false;
     }
   }
-  if (diff_json) {
+  if (formatted_ok && diff_json) {
     size_t n = format_frame(frame, kFrameCapBytes, "diff", version, diff_json);
-    if (n != 0) {
+    if (n == 0) {
+      ESP_LOGE(TAG, "diff too large for frame buffer (len=%u cap=%u); falling back to snapshot",
+               (unsigned)strlen(diff_json), (unsigned)kFrameCapBytes);
+      if (!send_snapshot(/*snapshot_only_new=*/false)) formatted_ok = false;
+    } else {
       send_frame_to_subs(frame, n, seq, /*snapshot_only_new=*/false);
     }
   }
@@ -323,8 +417,20 @@ void publish_snapshot() {
   free(snap_json);
   free(diff_json);
 
+  if (!formatted_ok) {
+    cJSON_Delete(root);
+    // Keep the previous baseline so the next tick retries. Force every
+    // live subscriber back to "needs snapshot" so a later successful
+    // publish cannot emit a diff against a tree they never saw.
+    resync_subscribers();
+    s_force_publish.store(true, std::memory_order_release);
+    return false;
+  }
+
+  s_last_published_v.store(version, std::memory_order_release);
   if (s_last_state) cJSON_Delete(s_last_state);
   s_last_state = root;
+  return true;
 }
 
 // Send a heartbeat comment so middleboxes don't time out the TCP. SSE
@@ -333,13 +439,42 @@ void publish_snapshot() {
 // what we want.
 void publish_heartbeat() {
   static const char kPing[] = "event: ping\ndata: 0\n\n";
+  struct Target {
+    httpd_req_t* req;
+    uint32_t epoch;
+  };
+  Target targets[kMaxSubscribers];
+  size_t ntargets = 0;
+
+  {
+    Lock lk;
+    const size_t count = sub_count_unlocked();
+    for (size_t i = 0; i < count; ++i) {
+      if (!s_subs[i].alive || !s_subs[i].req) continue;
+      targets[ntargets++] = Target{s_subs[i].req, s_subs[i].epoch};
+    }
+    if (ntargets == 0) return;
+    s_tx_busy = true;
+  }
+
+  bool ok[kMaxSubscribers];
+  for (size_t i = 0; i < ntargets; ++i) {
+    ok[i] = sse_send(targets[i].req, kPing, sizeof(kPing) - 1);
+  }
+
   Lock lk;
+  s_tx_busy = false;
   bool any_dropped = false;
-  for (size_t i = 0; i < s_sub_count; ++i) {
-    if (!s_subs[i].alive) continue;
-    if (!sse_send(s_subs[i].req, kPing, sizeof(kPing) - 1)) {
-      close_and_drop_unlocked(i);
-      any_dropped = true;
+  for (size_t i = 0; i < ntargets; ++i) {
+    if (ok[i]) continue;
+    const size_t count = sub_count_unlocked();
+    for (size_t s = 0; s < count; ++s) {
+      if (s_subs[s].alive && s_subs[s].epoch == targets[i].epoch &&
+          s_subs[s].req == targets[i].req) {
+        close_and_drop_unlocked(s);
+        any_dropped = true;
+        break;
+      }
     }
   }
   if (any_dropped) compact_unlocked();
@@ -400,12 +535,18 @@ void broadcaster_task(void*) {
                      s_last_pub_vol_live != vol_live);
     }
 
-    if ((changed || forced || vol_changed) && s_sub_count > 0) {
-      publish_snapshot();
-      s_last_pub_vol_l = (int)vol_l;
-      s_last_pub_vol_r = (int)vol_r;
-      s_last_pub_vol_live = vol_live;
-    } else if (s_sub_count > 0) {
+    const size_t nsubs = s_sub_count.load(std::memory_order_acquire);
+    if ((changed || forced || vol_changed) && nsubs > 0) {
+      if (publish_snapshot()) {
+        s_last_pub_vol_l = (int)vol_l;
+        s_last_pub_vol_r = (int)vol_r;
+        s_last_pub_vol_live = vol_live;
+      } else {
+        // Baseline was not committed; retry on the next tick even if
+        // ConfigManager's version is unchanged.
+        s_force_publish.store(true, std::memory_order_release);
+      }
+    } else if (nsubs > 0) {
       // 10 s heartbeat — long enough to be invisible to the SPA's RTT but
       // short enough that load balancers / reverse proxies don't half-close
       // an idle SSE socket.
@@ -415,6 +556,20 @@ void broadcaster_task(void*) {
       }
     } else {
       last_heartbeat = xTaskGetTickCount();
+    }
+  }
+}
+
+void release_reservation(uint32_t epoch) {
+  Lock lk;
+  Subscriber* sub = find_sub_unlocked(epoch);
+  if (!sub) return;
+  const size_t count = sub_count_unlocked();
+  for (size_t i = 0; i < count; ++i) {
+    if (s_subs[i].alive && s_subs[i].epoch == epoch) {
+      close_and_drop_unlocked(i);
+      compact_unlocked();
+      return;
     }
   }
 }
@@ -435,19 +590,42 @@ esp_err_t handle_state_stream(httpd_req_t* req) {
   // tabs from connecting. Pruning here also handles the case where the
   // user closed a tab cleanly: the FIN is observable via MSG_PEEK well
   // before the broadcaster's next send-and-fail would notice.
+  //
+  // Reserve the slot under the same lock so a concurrent accept cannot
+  // steal the last place between this check and async detach. A reserved
+  // slot has req==nullptr until detach succeeds.
+  uint32_t reserved_epoch = 0;
+  bool at_capacity = false;
   {
     Lock lk;
     size_t pruned = prune_dead_subscribers_unlocked();
     if (pruned) {
       ESP_LOGI(TAG, "pruned %u stale subscriber(s) before accept (now count=%u)",
-               (unsigned)pruned, (unsigned)s_sub_count);
+               (unsigned)pruned, (unsigned)sub_count_unlocked());
     }
-    if (s_sub_count >= kMaxSubscribers) {
-      httpd_resp_set_status(req, "503 Service Unavailable");
-      httpd_resp_set_type(req, "text/plain");
-      httpd_resp_set_hdr(req, "Retry-After", "5");
-      return httpd_resp_send(req, "state stream subscriber limit reached", HTTPD_RESP_USE_STRLEN);
+    if (sub_count_unlocked() >= kMaxSubscribers) {
+      at_capacity = true;
+    } else {
+      static std::atomic<uint32_t> s_epoch_seq{1};
+      reserved_epoch = s_epoch_seq.fetch_add(1, std::memory_order_relaxed);
+      const size_t slot = sub_count_unlocked();
+      s_subs[slot] = Subscriber{
+          nullptr,
+          reserved_epoch,
+          // last_sent_seq=0 is the "needs initial snapshot" sentinel; the
+          // broadcaster's force-publish branch sends to every subscriber
+          // with last_sent_seq==0 on the next tick.
+          0,
+          true,
+      };
+      set_sub_count_unlocked(slot + 1);
     }
+  }
+  if (at_capacity) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Retry-After", "5");
+    return httpd_resp_send(req, "state stream subscriber limit reached", HTTPD_RESP_USE_STRLEN);
   }
 
   httpd_resp_set_type(req, "text/event-stream");
@@ -471,34 +649,22 @@ esp_err_t handle_state_stream(httpd_req_t* req) {
   // within at most one tick (250 ms) — imperceptible to the SPA.
   httpd_req_t* detached = nullptr;
   if (httpd_req_async_handler_begin(req, &detached) != ESP_OK || !detached) {
+    release_reservation(reserved_epoch);
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "async begin failed");
   }
 
   {
     Lock lk;
-    // Race-recheck under the lock — another connection might have used the
-    // last slot between our pre-accept prune and now. Unlikely in practice
-    // but cheap to be safe.
-    if (s_sub_count >= kMaxSubscribers) {
+    Subscriber* sub = find_sub_unlocked(reserved_epoch);
+    if (!sub) {
+      // Slot vanished (should not happen). Complete the detached request
+      // so the socket is not leaked; the client will reconnect.
+      ESP_LOGE(TAG, "reserved subscriber slot missing after detach");
       httpd_req_async_handler_complete(detached);
-      // Headers were sent but no body chunks; httpd will emit the chunked
-      // terminator on cleanup which is fine here (we *want* the client to
-      // see the response close).
       return ESP_OK;
     }
-
-    static std::atomic<uint32_t> s_epoch_seq{1};
-    s_subs[s_sub_count] = Subscriber{
-        detached,
-        s_epoch_seq.fetch_add(1, std::memory_order_relaxed),
-        // last_sent_v=0 is the "needs initial snapshot" sentinel; the
-        // broadcaster's force-publish branch below sends to every
-        // subscriber regardless of last_sent_v on the next tick.
-        0,
-        true,
-    };
-    ++s_sub_count;
-    ESP_LOGI(TAG, "subscriber added (count=%u)", (unsigned)s_sub_count);
+    sub->req = detached;
+    ESP_LOGI(TAG, "subscriber added (count=%u)", (unsigned)sub_count_unlocked());
     // First subscriber: bring the broadcaster online. `stateStreamInit`
     // intentionally does *not* spawn the task at boot — its 4 KiB stack
     // is allocated from the same `MALLOC_CAP_INTERNAL` pool that

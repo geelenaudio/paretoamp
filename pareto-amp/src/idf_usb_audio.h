@@ -9,7 +9,7 @@
 // (reboot on mode change) and USB-Serial-JTAG is released first.
 //
 // PCM from the UAC speaker callback is copied into a PSRAM StreamBuffer;
-// `usb_pump` (Core 1, prio 12) resamples to 44.1 kHz s16 stereo and
+// `usb_pump` (Core 1, prio 16) resamples to 44.1 kHz s16 stereo and
 // `feedPCM`s, gated on voice prompts. The I2S clock stays 44.1 kHz master.
 
 #pragma once
@@ -28,6 +28,10 @@ class ConfigManager;
 
 #if HAL_HAS_USB_AUDIO
 bool usbAudioBegin(geelen::AudioEngine* engine, ConfigManager* cfg, const char* device_name);
+// Tear down TinyUSB/OTG and restore USB-Serial-JTAG. Safe if never started.
+void usbAudioEnd();
+// Recompute UAC product/serial strings from ConfigManager while the gadget is up.
+void usbAudioRefreshIdentity();
 bool usbAudioMounted();
 bool usbAudioStreaming();
 bool usbAudioIsActive();
@@ -43,6 +47,8 @@ bool usbAudioIsHostMuted();
 void usbAudioSetKnobLogsEnabled(bool enabled);
 #else
 inline bool usbAudioBegin(geelen::AudioEngine*, ConfigManager*, const char*) { return false; }
+inline void usbAudioEnd() {}
+inline void usbAudioRefreshIdentity() {}
 inline bool usbAudioMounted() { return false; }
 inline bool usbAudioStreaming() { return false; }
 inline bool usbAudioIsActive() { return false; }

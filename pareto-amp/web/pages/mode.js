@@ -16,7 +16,7 @@
 // selecting it — you can pre-configure Snapcast while BT is active, then
 // flip to snapclient knowing the target is already set.
 
-import { html, useEffect, useState } from "/vendor/htm-preact.mjs";
+import { html, useEffect, useRef, useState } from "/vendor/htm-preact.mjs";
 import { IcoHeadphones, IcoCast, IcoTv, IcoFlask, IcoUsb, IcoAirPlay, IcoSpotify } from "/icons.js";
 import { MixerRow } from "/components/mixer.js";
 import { t, useLang, airplayVer, airplayLabel } from "/i18n.js";
@@ -27,14 +27,13 @@ const MODES = [
   {
     id: "bluetooth",
     labelKey: "ov.mode.bt",
-    shortLabel: "Bluetooth",
     requiresBt: true,
     icon: IcoHeadphones,
     blurbKey: "mode.blurb.bluetooth",
   },
   {
     id: "snapclient",
-    label: "Snapcast",
+    labelKey: "ov.mode.snap",
     icon: IcoCast,
     blurbKey: "mode.blurb.snapclient",
   },
@@ -52,7 +51,7 @@ const MODES = [
   },
   {
     id: "spotify",
-    label: "Spotify Connect",
+    labelKey: "ov.mode.spotify",
     icon: IcoSpotify,
     blurbKey: "mode.blurb.spotify",
     requiresSpotify: true,
@@ -76,12 +75,16 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
   const [host, setHost] = useState("");
   const [port, setPort] = useState(1704);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
+  const snapHost = state.snapcast?.host || "";
+  const snapPort = state.snapcast?.port ?? 1704;
   useEffect(() => {
-    setHost(state.snapcast?.host || "");
-    setPort(state.snapcast?.port ?? 1704);
-    setDirty(false);
-  }, [state]);
+    if (dirtyRef.current) return;
+    setHost(snapHost);
+    setPort(snapPort);
+  }, [snapHost, snapPort]);
 
   return html`
     <div style="margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line)">
@@ -140,7 +143,10 @@ function SnapcastSettings({ state, onSave, onToggleAutoSwitch, api, toast, busy 
       <button
         class="btn btn--primary"
         disabled=${busy || !dirty || !host}
-        onClick=${() => onSave({ host, port })}>
+        onClick=${async () => {
+          const ok = await onSave({ host, port });
+          if (ok) setDirty(false);
+        }}>
         ${t("mode.snap.save")}
       </button>
     </div>
@@ -151,12 +157,16 @@ function DlnaSettings({ state, onSave, busy }) {
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
+  const dlnaName = state.dlna?.name || state.device_name || "Pareto Amp";
+  const dlnaEnabled = !!state.dlna?.enabled;
   useEffect(() => {
-    setName(state.dlna?.name || state.device_name || "Pareto Amp");
-    setEnabled(!!state.dlna?.enabled);
-    setDirty(false);
-  }, [state]);
+    if (dirtyRef.current) return;
+    setName(dlnaName);
+    setEnabled(dlnaEnabled);
+  }, [dlnaName, dlnaEnabled]);
 
   return html`
     <div style="margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--line)">
@@ -188,7 +198,10 @@ function DlnaSettings({ state, onSave, busy }) {
       <button
         class="btn btn--primary"
         disabled=${busy || !dirty}
-        onClick=${() => onSave({ name, enabled })}>
+        onClick=${async () => {
+          const ok = await onSave({ name, enabled });
+          if (ok) setDirty(false);
+        }}>
         ${t("mode.dlna.save")}
       </button>
     </div>
@@ -256,7 +269,10 @@ export default function Mode({ api, toast }) {
     return () => { cancelled = true; };
   }, []);
 
-  const active = state ? (state.mode || (state.source === 0 ? "bluetooth" : "snapclient")) : null;
+  const SOURCE_FROM_ORD = ["bluetooth", "snapclient", "dlna", "test_tone", "usb", "airplay", "spotify"];
+  const active = state
+    ? (state.mode || SOURCE_FROM_ORD[state.source] || "snapclient")
+    : null;
 
   async function select(mode) {
     if (busy || mode === active) return;
@@ -268,7 +284,8 @@ export default function Mode({ api, toast }) {
         return;
       }
       toast(t("mode.modeToast", { mode }), "ok");
-    } catch (e) { toast(String(e), "err"); }
+      return true;
+    } catch (e) { toast(String(e), "err"); return false; }
     finally { setBusy(false); }
   }
 
@@ -277,7 +294,8 @@ export default function Mode({ api, toast }) {
     try {
       await api.setSnapcast(host, port);
       toast(t("mode.snap.saved"), "ok");
-    } catch (e) { toast(String(e), "err"); }
+      return true;
+    } catch (e) { toast(String(e), "err"); return false; }
     finally { setBusy(false); }
   }
 
@@ -286,7 +304,8 @@ export default function Mode({ api, toast }) {
     try {
       await api.setDlna(patch);
       toast(t("mode.dlna.saved"), "ok");
-    } catch (e) { toast(String(e), "err"); }
+      return true;
+    } catch (e) { toast(String(e), "err"); return false; }
     finally { setBusy(false); }
   }
 
@@ -321,6 +340,9 @@ export default function Mode({ api, toast }) {
     finally { setBusy(false); }
   }
 
+  if (state && state._state_error) {
+    return html`<div class="stub">${t("shell.stateErr", { err: state._state_error })}</div>`;
+  }
   if (!state) return html`<div class="stub">${t("shell.loading")}</div>`;
 
   const supportsBt = state.supports_bt !== false;
@@ -328,7 +350,7 @@ export default function Mode({ api, toast }) {
   return html`
     <h1 class="page__title">${t("mode.title")}</h1>
     <p class="page__subtitle">
-      ${t("mode.subtitle", { bt: supportsBt ? "Bluetooth, " : "" })}
+      ${t("mode.subtitle", { bt: supportsBt ? t("mode.subtitle.bt") : "" })}
     </p>
     ${apOnly ? html`<p class="banner banner--warn" style="margin-bottom:var(--sp-4)">
       ${t("mode.apWarn")}
@@ -358,7 +380,7 @@ export default function Mode({ api, toast }) {
         const isActive = active === m.id;
         const label = m.id === "airplay"
           ? airplayLabel(state)
-          : (m.shortLabel || (m.labelKey ? t(m.labelKey) : m.label));
+          : (m.labelKey ? t(m.labelKey) : m.label);
         const blurbKey = m.id === "airplay" && airplayVer(state) === 1
           ? "mode.blurb.airplay1"
           : m.blurbKey;

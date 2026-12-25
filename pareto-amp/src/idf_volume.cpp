@@ -111,11 +111,21 @@ void pushToRemote(VolProto p, uint8_t pct, bool muted) {
   }
 }
 
+bool protoUsesMasterGain(VolProto p) {
+  return p == VolProto::Bluetooth || p == VolProto::TestTone;
+}
+
 void applyEngineAndDac(uint8_t master_l, uint8_t master_r, bool master_muted, VolProto active) {
   if (!s_engine || !s_cfg) return;
-  const size_t idx = static_cast<size_t>(active);
-  const uint8_t proto_pct = s_proto_vol[idx].load(std::memory_order_acquire);
-  const bool proto_muted = s_proto_muted[idx].load(std::memory_order_acquire);
+  uint8_t proto_pct = 100;
+  bool proto_muted = false;
+  if (!protoUsesMasterGain(active)) {
+    const size_t idx = static_cast<size_t>(active);
+    if (idx < kNumProtos) {
+      proto_pct = s_proto_vol[idx].load(std::memory_order_acquire);
+      proto_muted = s_proto_muted[idx].load(std::memory_order_acquire);
+    }
+  }
   const uint8_t master_pct = (master_l > master_r) ? master_l : master_r;
   const bool eff_muted = master_muted || proto_muted;
   s_live_muted.store(eff_muted, std::memory_order_release);
@@ -152,6 +162,8 @@ const char* volProtoName(VolProto p) {
     case VolProto::Spotify:    return "spotify";
     case VolProto::DLNA:       return "dlna";
     case VolProto::Usb:        return "usb";
+    case VolProto::Bluetooth:  return "bluetooth";
+    case VolProto::TestTone:   return "test_tone";
     default:                   return "snapclient";
   }
 }
@@ -163,6 +175,11 @@ bool volProtoFromName(const char* name, VolProto* out) {
   if (std::strcmp(name, "spotify") == 0)    { *out = VolProto::Spotify; return true; }
   if (std::strcmp(name, "dlna") == 0)       { *out = VolProto::DLNA; return true; }
   if (std::strcmp(name, "usb") == 0)        { *out = VolProto::Usb; return true; }
+  if (std::strcmp(name, "bluetooth") == 0 || std::strcmp(name, "bt") == 0) {
+    *out = VolProto::Bluetooth;
+    return true;
+  }
+  if (std::strcmp(name, "test_tone") == 0)  { *out = VolProto::TestTone; return true; }
   return false;
 }
 
@@ -194,22 +211,33 @@ VolProto volumeActiveProto() {
   }
   if (!s_cfg) return VolProto::Snapclient;
   switch (s_cfg->getAudioSource()) {
-    case AudioSource::AirPlay:  return VolProto::AirPlay;
-    case AudioSource::Dlna:     return VolProto::DLNA;
-    case AudioSource::Spotify:  return VolProto::Spotify;
-    case AudioSource::Usb:      return VolProto::Usb;
+    case AudioSource::AirPlay:    return VolProto::AirPlay;
+    case AudioSource::Dlna:       return VolProto::DLNA;
+    case AudioSource::Spotify:    return VolProto::Spotify;
+    case AudioSource::Usb:        return VolProto::Usb;
+    case AudioSource::Bluetooth:  return VolProto::Bluetooth;
+    case AudioSource::TestTone:   return VolProto::TestTone;
     case AudioSource::Network:
-    default:                    return VolProto::Snapclient;
+    default:                      return VolProto::Snapclient;
   }
 }
 
 uint8_t volumeGetProtoPct(VolProto p) {
+  if (protoUsesMasterGain(p)) {
+    if (!s_cfg) return VOLUME_DEFAULT;
+    const uint8_t l = s_cfg->getVolumeL();
+    const uint8_t r = s_cfg->getVolumeR();
+    return l > r ? l : r;
+  }
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return 100;
   return s_proto_vol[idx].load(std::memory_order_acquire);
 }
 
 bool volumeGetProtoMuted(VolProto p) {
+  if (protoUsesMasterGain(p)) {
+    return s_cfg && s_cfg->isMuted();
+  }
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return false;
   return s_proto_muted[idx].load(std::memory_order_acquire);
@@ -295,6 +323,10 @@ void volumeCommitMasterGanged(uint8_t pct, bool muted) {
 
 void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
   if (pct > VOLUME_MAX) pct = VOLUME_MAX;
+  if (protoUsesMasterGain(p)) {
+    volumeOnEncoderMasterLive(pct, muted);
+    return;
+  }
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 
@@ -324,6 +356,11 @@ void volumeOnEncoderProtoLive(VolProto p, uint8_t pct, bool muted) {
 
 void volumeCommitProto(VolProto p, uint8_t pct, bool muted, bool push_remote) {
   if (pct > VOLUME_MAX) pct = VOLUME_MAX;
+  if (protoUsesMasterGain(p)) {
+    (void)push_remote;
+    volumeCommitMasterGanged(pct, muted);
+    return;
+  }
   const size_t idx = static_cast<size_t>(p);
   if (idx >= kNumProtos) return;
 

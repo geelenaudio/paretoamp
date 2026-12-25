@@ -132,6 +132,7 @@ bool cpuSamplerStart() {
   err = esp_register_freertos_idle_hook_for_cpu(idle_hook_cpu1, 1);
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "idle hook cpu1 registration failed: %d", err);
+    return false;
   }
 #endif
 #endif

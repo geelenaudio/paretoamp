@@ -47,6 +47,21 @@ typedef struct  {
 esp_err_t uac_device_init(uac_device_config_t *config);
 
 /**
+ * @brief Disconnect TinyUSB, delete the OTG PHY, and free UAC state.
+ * Safe to call if init never succeeded. After this, USB-Serial-JTAG may
+ * reclaim the internal PHY.
+ */
+esp_err_t uac_device_deinit(void);
+
+typedef void (*uac_device_mount_cb_t)(bool mounted);
+
+/** Host enumeration callback. `mounted` is true from tud_mount_cb. */
+void uac_device_set_mount_cb(uac_device_mount_cb_t cb);
+
+/** True after the host has configured the device (tud_mounted). */
+bool uac_device_mounted(void);
+
+/**
  * @brief Override USB string descriptors (product/interface name and serial) before uac_device_init().
  */
 void uac_device_set_identity(const char *product_name, const char *serial_num);

@@ -30,7 +30,9 @@ plus `audio.engine` underruns, overflows, I2S errors, ring fill, and
 - Louder-S3: `supports_bt=false`, `supports_usb=true`, `airplay_version=2`,
   hardware EQ, `max_bands=15`.
 - `GET /`, `/api/state`, `/api/status`, `/api/system/metrics`,
-  `/api/system/tasks`, `/docs` all return success.
+  `/docs` all return success.
+- `GET /api/system/tasks` must return JSON with a `tasks` array and no
+  `error` field.
 
 ## 2. Web UI
 
@@ -42,8 +44,9 @@ fallback if the stream stays open without a snapshot.
 
 ## 3. Control plane
 
-- Volume 0 / 50 / 80 / 100, mute on/off.
-- LED colour/brightness if `led.present`.
+- Volume 0 / 50 / 80 / 100, mute on/off. Check POST status codes.
+- LED colour/brightness if `led.present`. POST body uses `color_mode`,
+  not `mode`.
 - Identity rename, then restore.
 - EQ enable, one band change, restore.
 - Unsupported mode returns 400: USB on Amped, Bluetooth on S3.
@@ -58,8 +61,9 @@ fallback if the stream stays open without a snapshot.
    hardware-volume boards. `/api/system/metrics` is post-DSP, so mute
    must also silence the engine.
 4. Unmute: peaks return.
-5. After 20 s, `underruns` / `overflows` / `i2s_err` must not climb
-   continuously. `output_active` should be true while the tone runs.
+5. After **20 s** (`hw_usb_test.py --soak-s`, default 20), `underruns` /
+   `overflows` / `i2s_err` must not climb continuously. `output_active`
+   should be true while the tone runs.
 
 ## 5. Board sources
 
@@ -71,8 +75,9 @@ Amped USB0:
   must still read back `70/60` while A2DP is connected; phone volume
   appears as `volume.live`.
 - Snapcast: point at this host’s `10.0.80.x` address `:1704`. Assign
-  both USB-amp groups to the Desktop stream before writing the FIFO,
-  then meters move.
+  USB-amp groups (matched by MAC) to the Desktop stream before writing
+  the FIFO, then meters move. Assigning every group is allowed only with
+  `--allow-snap-assign-all`. A short FIFO write is a failure.
 - DLNA: dedicated DLNA mode answers SSDP and SOAP even when
   `dlna.enabled` is false. SOAP against a stopped renderer returns a
   fault and does not hang HTTP.
@@ -81,7 +86,8 @@ Amped USB0:
 
 Louder-S3 ACM0:
 
-- USB audio: host enumerates a UAC speaker; play PCM; meters move.
+- USB audio: **manual**. Host enumerates a UAC speaker; play PCM;
+  meters move. `hw_usb_test.py` does not drive host UAC playback.
   Serial may switch from USB-Serial-JTAG to TinyUSB.
 - Snapcast, DLNA, AirPlay 2 (`:7000` / `_airplay._tcp`), Spotify as above.
 - Bluetooth mode must 400.
@@ -90,3 +96,5 @@ Louder-S3 ACM0:
 
 Return each board to its default source (Bluetooth on Amped, USB on S3)
 unless a later check needs the current mode. Leave speakers disconnected.
+Turn `audio_stats_log` and `uart_logs` back off and mute so the devices
+are not left chatty.

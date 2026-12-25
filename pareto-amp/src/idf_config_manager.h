@@ -24,6 +24,7 @@
 
 #include "eq_types.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 
@@ -221,70 +222,73 @@ class ConfigManager {
   void tick(unsigned long now_ms);
 
   // ---- Volume -----------------------------------------------------------
-  uint8_t getVolume() const { return config_.volume; }
-  uint8_t getVolumeL() const { return config_.vol_l; }
-  uint8_t getVolumeR() const { return config_.vol_r; }
-  bool isMuted() const { return config_.muted; }
+  uint8_t getVolume() const { lock(); uint8_t v = config_.volume; unlock(); return v; }
+  uint8_t getVolumeL() const { lock(); uint8_t v = config_.vol_l; unlock(); return v; }
+  uint8_t getVolumeR() const { lock(); uint8_t v = config_.vol_r; unlock(); return v; }
+  bool isMuted() const { lock(); bool v = config_.muted; unlock(); return v; }
   // Legacy: sets both channels to `v`. Still called by the Snap ServerSettings
   // handler; new code should prefer setVolumeLR.
   void setVolume(uint8_t v);
   void setVolumeLR(uint8_t l, uint8_t r);
   void setMuted(bool muted);
-  VolumeMode getVolumeMode() const { return config_.volume_mode; }
+  VolumeMode getVolumeMode() const { lock(); VolumeMode v = config_.volume_mode; unlock(); return v; }
   void setVolumeMode(VolumeMode m);
-  int8_t getInitVolSnap() const { return config_.init_vol_snap; }
+  int8_t getInitVolSnap() const { lock(); int8_t v = config_.init_vol_snap; unlock(); return v; }
   void setInitVolSnap(int8_t v);
-  int8_t getInitVolAirPlay() const { return config_.init_vol_airplay; }
+  int8_t getInitVolAirPlay() const { lock(); int8_t v = config_.init_vol_airplay; unlock(); return v; }
   void setInitVolAirPlay(int8_t v);
-  int8_t getInitVolSpotify() const { return config_.init_vol_spotify; }
+  int8_t getInitVolSpotify() const { lock(); int8_t v = config_.init_vol_spotify; unlock(); return v; }
   void setInitVolSpotify(int8_t v);
-  int8_t getInitVolDlna() const { return config_.init_vol_dlna; }
+  int8_t getInitVolDlna() const { lock(); int8_t v = config_.init_vol_dlna; unlock(); return v; }
   void setInitVolDlna(int8_t v);
-  uint32_t getArbGraceMs() const { return config_.arb_grace_ms; }
+  uint32_t getArbGraceMs() const { lock(); uint32_t v = config_.arb_grace_ms; unlock(); return v; }
   void setArbGraceMs(uint32_t ms);
-  uint16_t getSnapIdleSec() const { return config_.snap_idle_sec; }
+  uint16_t getSnapIdleSec() const { lock(); uint16_t v = config_.snap_idle_sec; unlock(); return v; }
   void setSnapIdleSec(uint16_t s);
-  uint16_t getAirplayIdleSec() const { return config_.airplay_idle_sec; }
+  uint16_t getAirplayIdleSec() const { lock(); uint16_t v = config_.airplay_idle_sec; unlock(); return v; }
   void setAirplayIdleSec(uint16_t s);
-  uint16_t getSpotifyIdleSec() const { return config_.spotify_idle_sec; }
+  uint16_t getSpotifyIdleSec() const { lock(); uint16_t v = config_.spotify_idle_sec; unlock(); return v; }
   void setSpotifyIdleSec(uint16_t s);
-  uint16_t getEncDoubleClickMs() const { return config_.enc_double_click_ms; }
+  uint16_t getEncDoubleClickMs() const { lock(); uint16_t v = config_.enc_double_click_ms; unlock(); return v; }
   void setEncDoubleClickMs(uint16_t ms);
-  uint16_t getEncHoldMs() const { return config_.enc_hold_ms; }
+  uint16_t getEncHoldMs() const { lock(); uint16_t v = config_.enc_hold_ms; unlock(); return v; }
   void setEncHoldMs(uint16_t ms);
   MediaAction getEncTapAction(uint8_t taps) const;
   void setEncTapAction(uint8_t taps, MediaAction act);
-  uint8_t getEncStepMaster() const { return config_.enc_step_master; }
+  uint8_t getEncStepMaster() const { lock(); uint8_t v = config_.enc_step_master; unlock(); return v; }
   void setEncStepMaster(uint8_t pct);
-  uint8_t getEncStepSnap() const { return config_.enc_step_snap; }
+  uint8_t getEncStepSnap() const { lock(); uint8_t v = config_.enc_step_snap; unlock(); return v; }
   void setEncStepSnap(uint8_t pct);
-  uint8_t getEncStepAirPlay() const { return config_.enc_step_airplay; }
+  uint8_t getEncStepAirPlay() const { lock(); uint8_t v = config_.enc_step_airplay; unlock(); return v; }
   void setEncStepAirPlay(uint8_t pct);
-  uint8_t getEncStepSpotify() const { return config_.enc_step_spotify; }
+  uint8_t getEncStepSpotify() const { lock(); uint8_t v = config_.enc_step_spotify; unlock(); return v; }
   void setEncStepSpotify(uint8_t pct);
-  uint8_t getEncStepDlna() const { return config_.enc_step_dlna; }
+  uint8_t getEncStepDlna() const { lock(); uint8_t v = config_.enc_step_dlna; unlock(); return v; }
   void setEncStepDlna(uint8_t pct);
-  uint8_t getEncStepUsb() const { return config_.enc_step_usb; }
+  uint8_t getEncStepUsb() const { lock(); uint8_t v = config_.enc_step_usb; unlock(); return v; }
   void setEncStepUsb(uint8_t pct);
   bool getZeroIsMuteProto(uint8_t idx) const {
-    return idx < 5 && ((config_.zero_mute_mask & (1u << idx)) != 0);
+    lock();
+    const bool v = idx < 5 && ((config_.zero_mute_mask & (1u << idx)) != 0);
+    unlock();
+    return v;
   }
   void setZeroIsMuteProto(uint8_t idx, bool en);
 
   // ---- Channels ---------------------------------------------------------
-  StereoMode getStereoMode() const { return config_.stereo_mode; }
-  bool getChannelLOn() const { return config_.ch_l_on; }
-  bool getChannelROn() const { return config_.ch_r_on; }
+  StereoMode getStereoMode() const { lock(); StereoMode v = config_.stereo_mode; unlock(); return v; }
+  bool getChannelLOn() const { lock(); bool v = config_.ch_l_on; unlock(); return v; }
+  bool getChannelROn() const { lock(); bool v = config_.ch_r_on; unlock(); return v; }
   void setStereoMode(StereoMode m);
   void setChannels(bool l_on, bool r_on);
 
-  uint8_t getLedR() const { return config_.led_r; }
-  uint8_t getLedG() const { return config_.led_g; }
-  uint8_t getLedB() const { return config_.led_b; }
-  uint8_t getLedBrightness() const { return config_.led_bri; }
-  bool getLedUser() const { return config_.led_user; }
-  LedColorMode getLedColorMode() const { return config_.led_color_mode; }
-  LedPattern getLedPattern() const { return config_.led_pattern; }
+  uint8_t getLedR() const { lock(); uint8_t v = config_.led_r; unlock(); return v; }
+  uint8_t getLedG() const { lock(); uint8_t v = config_.led_g; unlock(); return v; }
+  uint8_t getLedB() const { lock(); uint8_t v = config_.led_b; unlock(); return v; }
+  uint8_t getLedBrightness() const { lock(); uint8_t v = config_.led_bri; unlock(); return v; }
+  bool getLedUser() const { lock(); bool v = config_.led_user; unlock(); return v; }
+  LedColorMode getLedColorMode() const { lock(); LedColorMode v = config_.led_color_mode; unlock(); return v; }
+  LedPattern getLedPattern() const { lock(); LedPattern v = config_.led_pattern; unlock(); return v; }
   LedRgb getLedProtoColor(LedProtoSlot slot) const;
   static LedRgb defaultLedProtoColor(LedProtoSlot slot);
   void setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
@@ -294,7 +298,7 @@ class ConfigManager {
   void resetLedProtoColors();
 
   // ---- Preset (legacy) --------------------------------------------------
-  uint8_t getPresetId() const { return config_.preset_id; }
+  uint8_t getPresetId() const { lock(); uint8_t v = config_.preset_id; unlock(); return v; }
   void setPresetId(uint8_t id);
   void getEQGains(int8_t out[EQ_BANDS]) const;
   void setEQGains(const int8_t gains[EQ_BANDS]);
@@ -307,26 +311,26 @@ class ConfigManager {
   void setEqBands(const ParametricBand bands[PARAMETRIC_BANDS]);
   void getEqBandsR(ParametricBand out[PARAMETRIC_BANDS]) const;
   void setEqBandsR(const ParametricBand bands[PARAMETRIC_BANDS]);
-  EqChannelMode getEqChannelMode() const { return config_.eq_ch_mode; }
+  EqChannelMode getEqChannelMode() const { lock(); EqChannelMode v = config_.eq_ch_mode; unlock(); return v; }
   void setEqChannelMode(EqChannelMode m);
-  uint8_t getEqActiveBands() const { return config_.eq_active_bands; }
+  uint8_t getEqActiveBands() const { lock(); uint8_t v = config_.eq_active_bands; unlock(); return v; }
   void setEqActiveBands(uint8_t n);
-  bool getEqEnabled() const { return config_.eq_on; }
+  bool getEqEnabled() const { lock(); bool v = config_.eq_on; unlock(); return v; }
   void setEqEnabled(bool on);
-  uint8_t getEqActiveSlot() const { return config_.eq_active_slot; }
+  uint8_t getEqActiveSlot() const { lock(); uint8_t v = config_.eq_active_slot; unlock(); return v; }
   void setEqActiveSlot(uint8_t slot);
 
-  HeadroomMode getHeadroomMode() const { return config_.eq_hr_mode; }
-  float getHeadroomManualDb() const { return config_.eq_hr_manual_db; }
+  HeadroomMode getHeadroomMode() const { lock(); HeadroomMode v = config_.eq_hr_mode; unlock(); return v; }
+  float getHeadroomManualDb() const { lock(); float v = config_.eq_hr_manual_db; unlock(); return v; }
   void setHeadroom(HeadroomMode mode, float manual_db);
 
   // ---- Source / Snapcast / WiFi ----------------------------------------
-  AudioSource getAudioSource() const { return audio_source_; }
+  AudioSource getAudioSource() const { lock(); AudioSource v = audio_source_; unlock(); return v; }
   void setAudioSource(AudioSource s);
 
   bool getSnapcastHost(char* out, size_t max_len) const;
   void setSnapcastHost(const char* host);
-  uint16_t getSnapcastPort() const { return snapcast_port_; }
+  uint16_t getSnapcastPort() const { lock(); uint16_t v = snapcast_port_; unlock(); return v; }
   void setSnapcastPort(uint16_t port);
 
   bool getWifiSsid(char* out, size_t max_len) const;
@@ -337,8 +341,8 @@ class ConfigManager {
   // Set after the first successful STA IP (or a successful validate/commit).
   // When the flag is present and false, `WifiManager::begin` skips STA and
   // goes straight to AP so unverified credentials cannot cycle the radio.
-  bool getWifiEverConnectedOk() const { return wifi_ever_ok_; }
-  bool wifiEverConnectedFlagPresent() const { return wifi_ever_flag_present_; }
+  bool getWifiEverConnectedOk() const { lock(); bool v = wifi_ever_ok_; unlock(); return v; }
+  bool wifiEverConnectedFlagPresent() const { lock(); bool v = wifi_ever_flag_present_; unlock(); return v; }
   void setWifiEverConnectedOk(bool ok);
 
   // ---- Device name / hostname / MAC / DLNA ------------------------------
@@ -346,13 +350,13 @@ class ConfigManager {
   void setDeviceName(const char* name);
   // Effective hostname (custom, or slug of device_name, or "geelen-audio").
   bool getHostname(char* out, size_t max_len) const;
-  bool hostnameIsCustom() const { return hostname_[0] != '\0'; }
+  bool hostnameIsCustom() const { lock(); bool v = hostname_[0] != '\0'; unlock(); return v; }
   // Empty / null clears the override (slug from device name). Returns false
   // if `hostname` is non-empty and not a valid LDH label.
   bool setHostname(const char* hostname);
 
-  bool hasStaMacOverride() const { return sta_mac_set_; }
-  bool hasBtMacOverride() const { return bt_mac_set_; }
+  bool hasStaMacOverride() const { lock(); bool v = sta_mac_set_; unlock(); return v; }
+  bool hasBtMacOverride() const { lock(); bool v = bt_mac_set_; unlock(); return v; }
   bool getStaMacOverride(uint8_t out[6]) const;
   bool getBtMacOverride(uint8_t out[6]) const;
   // Copies 6 bytes, forces locally-administered unicast. False if invalid.
@@ -361,34 +365,34 @@ class ConfigManager {
   void clearStaMacOverride();
   void clearBtMacOverride();
 
-  bool getDlnaEnabled() const { return config_.dlna_on; }
+  bool getDlnaEnabled() const { lock(); bool v = config_.dlna_on; unlock(); return v; }
   void setDlnaEnabled(bool on);
 
-  bool getAutoSwitchEnabled() const { return config_.auto_switch_enabled; }
+  bool getAutoSwitchEnabled() const { lock(); bool v = config_.auto_switch_enabled; unlock(); return v; }
   void setAutoSwitchEnabled(bool on);
 
-  bool getUsbAutoSwitchEnabled() const { return config_.usb_auto_switch; }
+  bool getUsbAutoSwitchEnabled() const { lock(); bool v = config_.usb_auto_switch; unlock(); return v; }
   void setUsbAutoSwitchEnabled(bool on);
 
-  bool getArbMixAirPlay() const { return config_.arb_mix_airplay; }
+  bool getArbMixAirPlay() const { lock(); bool v = config_.arb_mix_airplay; unlock(); return v; }
   void setArbMixAirPlay(bool on);
-  bool getArbMixDlna() const { return config_.arb_mix_dlna; }
+  bool getArbMixDlna() const { lock(); bool v = config_.arb_mix_dlna; unlock(); return v; }
   void setArbMixDlna(bool on);
-  bool getArbMixSpotify() const { return config_.arb_mix_spotify; }
+  bool getArbMixSpotify() const { lock(); bool v = config_.arb_mix_spotify; unlock(); return v; }
   void setArbMixSpotify(bool on);
-  bool getArbMixSnap() const { return config_.arb_mix_snap; }
+  bool getArbMixSnap() const { lock(); bool v = config_.arb_mix_snap; unlock(); return v; }
   void setArbMixSnap(bool on);
 
-  bool getVoiceFeedbackEnabled() const { return config_.voice_feedback; }
+  bool getVoiceFeedbackEnabled() const { lock(); bool v = config_.voice_feedback; unlock(); return v; }
   void setVoiceFeedbackEnabled(bool on);
 
-  bool getAudioStatsLogEnabled() const { return config_.audio_stats_log; }
+  bool getAudioStatsLogEnabled() const { lock(); bool v = config_.audio_stats_log; unlock(); return v; }
   void setAudioStatsLogEnabled(bool on);
 
-  bool getUartLogsEnabled() const { return config_.uart_logs; }
+  bool getUartLogsEnabled() const { lock(); bool v = config_.uart_logs; unlock(); return v; }
   void setUartLogsEnabled(bool on);
 
-  bool getKnobLogsEnabled() const { return config_.knob_logs; }
+  bool getKnobLogsEnabled() const { lock(); bool v = config_.knob_logs; unlock(); return v; }
   void setKnobLogsEnabled(bool on);
 
   // Classic PIN for legacy PIN_REQ (SSP phones often never ask). Four digits.
@@ -401,25 +405,25 @@ class ConfigManager {
   // Persisted in NVS. The radio is reconfigured on next boot; we don't
   // hot-apply because flipping ps mid-stream interacts badly with active
   // BT coex.
-  WifiPsMode getWifiPsMode() const { return config_.wifi_ps; }
+  WifiPsMode getWifiPsMode() const { lock(); WifiPsMode v = config_.wifi_ps; unlock(); return v; }
   void setWifiPsMode(WifiPsMode mode);
-  bool getWifiApAutoReconnect() const { return config_.wifi_ap_auto_reconnect; }
+  bool getWifiApAutoReconnect() const { lock(); bool v = config_.wifi_ap_auto_reconnect; unlock(); return v; }
   void setWifiApAutoReconnect(bool enabled);
 
   // ---- Test tone (NVS when in TestTone mode; live via /api/test-tone) ----
-  float getTestToneFreqHz() const { return tt_freq_hz_; }
-  float getTestToneAmpDb() const { return tt_amp_db_; }
-  float getTestTonePan() const { return tt_pan_; }
-  uint8_t getTestToneMode() const { return tt_mode_; }
-  float getTestToneSweepS() const { return tt_sweep_s_; }
-  float getTestToneSweepLoHz() const { return tt_sweep_lo_hz_; }
-  float getTestToneSweepHiHz() const { return tt_sweep_hi_hz_; }
-  float getTestToneDualF2Hz() const { return tt_dual_f2_hz_; }
+  float getTestToneFreqHz() const { lock(); float v = tt_freq_hz_; unlock(); return v; }
+  float getTestToneAmpDb() const { lock(); float v = tt_amp_db_; unlock(); return v; }
+  float getTestTonePan() const { lock(); float v = tt_pan_; unlock(); return v; }
+  uint8_t getTestToneMode() const { lock(); uint8_t v = tt_mode_; unlock(); return v; }
+  float getTestToneSweepS() const { lock(); float v = tt_sweep_s_; unlock(); return v; }
+  float getTestToneSweepLoHz() const { lock(); float v = tt_sweep_lo_hz_; unlock(); return v; }
+  float getTestToneSweepHiHz() const { lock(); float v = tt_sweep_hi_hz_; unlock(); return v; }
+  float getTestToneDualF2Hz() const { lock(); float v = tt_dual_f2_hz_; unlock(); return v; }
   void setTestToneParams(float freq_hz, float amp_db, float pan, uint8_t mode, float sweep_s,
                          float sweep_lo_hz, float sweep_hi_hz, float dual_f2_hz);
 
   // ---- ETag / debounced NVS ---------------------------------------------
-  uint32_t stateVersion() const { return state_version_; }
+  uint32_t stateVersion() const { return state_version_.load(std::memory_order_relaxed); }
   void markDirtyEq();
   void markDirtyAudio();
   void markDirtyNet();
@@ -441,6 +445,9 @@ class ConfigManager {
   void resetEq();                    // both curves + all preset slots
   void resetAudio();                 // volume/channels/LED, leaves EQ
 
+  void lock() const;
+  void unlock() const;
+
  private:
   void loadDefaults();
   bool load();
@@ -452,7 +459,8 @@ class ConfigManager {
   bool dirty_{false};
   unsigned long last_change_ms_{0};
   uint8_t dirty_domains_{0};
-  uint32_t state_version_{1};
+  std::atomic<uint32_t> state_version_{1};
+  mutable void* mutex_{nullptr};
   float tt_freq_hz_{440.f};
   float tt_amp_db_{-12.f};
   float tt_pan_{0.f};
@@ -477,7 +485,8 @@ class ConfigManager {
   bool bt_mac_set_{false};
 };
 
-/** Background NVS writer; call once after ConfigManager::begin(). */
-void configStartDebouncedSaveTask(ConfigManager* cfg);
+/** Background NVS writer; call once after ConfigManager::begin().
+ *  Returns false if the cfg_save task could not be created. */
+bool configStartDebouncedSaveTask(ConfigManager* cfg);
 
 }  // namespace geelen_idf

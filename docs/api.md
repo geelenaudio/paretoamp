@@ -21,9 +21,9 @@ regular ESP32 / WROVER, `0` when the board has no AirPlay).
 
 ### GET /api/volume?v=\<0-100\>
 
-Get or set volume. If `v` is present, sets volume and returns new value.
+Get master volume. If `v` is present, sets both channels and returns the new value.
 
-**Response:** `{ "volume": number }`
+**Response:** `{ l, r, muted, volume, live? }` plus the rest of the live volume object (`mode`, `active_protocol`, encoder fields, `protocols`). `volume` is `max(l, r)`. `live` is present only when Bluetooth AVRCP has a phone level.
 
 ### POST /api/source
 
@@ -32,7 +32,7 @@ Set audio source.
 Legacy numeric setter. Prefer `POST /api/mode`. `s` uses the same IDs
 as `GET /api/status`. Unsupported sources return 400 on that board.
 
-### GET /api/eq
+### EQ (`GET /api/state` + `POST /api/eq`)
 
 EQ lives on `GET /api/state` (`eq` object) and `POST /api/eq`. There is no
 separate GET for the curve.
@@ -42,6 +42,7 @@ channel_mode, bands[], bands_r?, max_hw_slots?, hw_slots?, hw_slots_r?,
 headroom, active_slot }`.
 
 - `max_bands`: 10 on Amped software PEQ, 15 on Louder TAS hardware PEQ.
+- `band_count`: active bands, clamped to `1..max_bands` on load, set, and persist.
 - `backend`: `"software"`, `"hardware"`, or `"software (fallback)"`.
   Independent of `enabled`. When EQ is off no cascade is applied; Louder
   still reports `"hardware"` (the native path).
@@ -59,20 +60,24 @@ headroom, active_slot }`.
 
 Canonical schema: [`web/api/openapi.yaml`](../pareto-amp/web/api/openapi.yaml).
 
-### GET /api/snapcast
-
-Get Snapcast server config.
-
-**Response:** `{ "host": string, "port": number }`
+Snapcast host/port live on `GET /api/state` (`snapcast: { host, port, connected }`).
+`POST /api/snapcast` writes them. There is no `GET /api/snapcast`.
 
 ### POST /api/wifi/validate
 
-JSON `{ssid, pass}`. Does not persist. Returns `{ok, reason, detail, ip?}`.
+JSON `{ssid, pass, keep_password?}`. Does not persist. Probe timeout is **18 s**.
+A blank `pass` keeps the stored password when `ssid` matches the saved STA SSID
+and either `keep_password` is true or the device is in captive `ap_only` mode.
+A blank LAN password without `keep_password` does not reuse NVS credentials.
+`keep_pass` and `keep` are accepted aliases. Returns `{ok, reason, detail, ip?}`.
 Reasons: `AUTH_FAIL`, `NO_AP_FOUND`, `ASSOC_FAIL`, `TIMEOUT`, `FAIL`.
 
 ### POST /api/wifi/commit
 
-Persists the last successful validate and reboots. 400 if none.
+Persists the last successful validate and reboots. Optional body:
+`{ hostname, device_name, snapcast_host, snapcast_port, usb_auto_switch }`.
+Response: `{ ok, reboot: true, hostname, redirect_url, ip?, ip_url? }`.
+400 if none validated.
 
 ### POST /api/wifi
 
@@ -80,10 +85,13 @@ Form-encoded `ssid=&pass=`. Now probes first; only reboots on success.
 
 ### GET /api/system/metrics
 
-Runtime heap, Wi-Fi, CPU, post-DSP peak/RMS (`audio.out`), and engine
-health (`audio.engine`: `underruns`, `overflows`, `i2s_err`, `fill_frames`,
-`capacity_frames`, `dma_wait_pct`, `output_active`). Use the meters and
-counters to prove audio is flowing when speakers are disconnected.
+Runtime heap, Wi-Fi, CPU (`cpu.valid`, `cpu.core0_pct`, `cpu.core1_pct`),
+post-DSP peak/RMS (`audio.out`), and engine health (`audio.engine`:
+`underruns`, `overflows`, `i2s_err`, `fill_frames`, `capacity_frames`,
+`dma_wait_pct`, `output_active`). `cpu.valid` is false when the 1 Hz
+sampler task is not running; the percentages are then reported as 0.
+Use the meters and counters to prove audio is flowing when speakers are
+disconnected.
 
 ### GET /api/system/summary
 
@@ -95,9 +103,9 @@ Small metrics blob for the overview card.
 
 ### GET / POST /api/volume, /api/volume/protocol & /api/volume/settings
 
-- `GET /api/volume`: legacy/current master volume & mute (`{ l, r, muted, volume }`). Stored L/R stay independent. When Bluetooth AVRCP has a live phone level, the response also includes `live` (`0–100`).
-- `POST /api/volume`: set master L/R (`0–100`) and/or `muted` (`boolean`).
-- `POST /api/volume/protocol`: set live soft volume (`v: 0..100`) and/or `muted` for a protocol (`protocol: "snapclient" | "airplay" | "spotify" | "dlna"`).
+- `GET /api/volume`: master volume & mute (`{ l, r, muted, volume, live?, mode, active_protocol, protocols, … }`). Stored L/R stay independent. When Bluetooth AVRCP has a live phone level, the response also includes `live` (`0–100`).
+- `POST /api/volume`: set master L/R (`0–100`) and/or `muted` (`boolean`). Response is `{ l, r, muted }`.
+- `POST /api/volume/protocol`: set live soft volume with body field **`volume`** (`0..100`) and/or `muted` for a protocol (`protocol: "snapclient" | "airplay" | "spotify" | "dlna" | "usb"`). Response is `{ protocol, v, muted }`.
 - `POST /api/volume/settings`: updates NVS-backed audio/encoder behavior settings and returns the saved object:
   - `mode`: `"software"` | `"hardware"` (`Software` active app vs `Hardware` master ceiling)
   - `initial`: `{ snapclient, airplay, spotify, dlna }` (`-1` = inherit master, `0..100` = fixed initial `%`)
@@ -120,9 +128,9 @@ WS2812 RGB status LED steering. The data pin is board-specific
 animation (`led_user=true`). 404 when the image has no WS2812
 (Amped 4 MB).
 
-**Body:** `{ "mode": "off"|"solid"|"protocol"|"rainbow", "pattern": "static"|"breathing", "color": "#rrggbb", "brightness": 0-100, "proto_colors": { "spotify": "#2BFF00", ... } }` (omitted fields keep the current value).
+**Body:** `{ "color_mode": "off"|"solid"|"protocol"|"rainbow", "pattern": "static"|"breathing", "color": "#rrggbb", "brightness": 0-100, "protocol_colors": { "snapclient": "#c55000", "spotify": "#2b9800", ... }, "reset_protocol_colors": true }` (omitted fields keep the current value). Protocol colour keys are `spotify`, `airplay`, `dlna`, `snapclient`, `usb`, `muted`.
 
-**Response:** `{ present, count, phase, mode, pattern, color, brightness, proto_colors }`. `count` is compile-time `HAL_WS2812_COUNT` (not writable). 404 if this image has no WS2812.
+**Response:** `{ present, count, phase, color_mode, pattern, color, brightness, active_state, active_color, protocol_colors }`. `count` is compile-time `HAL_WS2812_COUNT` (not writable). 404 if this image has no WS2812.
 
 Also exposed on `GET /api/state` as `led`.
 
@@ -165,7 +173,7 @@ Enable or disable the periodic 1-second `[Audio] buf=... underruns=... overflows
 
 ### POST /api/uart-logs
 
-Master switch controlling forwarding of normal `ESP_LOGx` lines to UART0 (which blinks the onboard green TX LED). Persisted in NVS (`uart_log`, default `true`) and reflected on `/api/state` as `uart_logs`. When `false`, normal UART serial output stops so the green TX LED remains dark while the Web UI `/api/logs/stream` SSE ring and `encoder: Hold override` TX blinks remain active.
+Master switch controlling forwarding of normal `ESP_LOGx` lines to UART0 (which blinks the onboard green TX LED). Persisted in NVS (`uart_log`, default `false`) and reflected on `/api/state` as `uart_logs`. When `false`, normal UART serial output stops so the green TX LED remains dark while the Web UI `/api/logs/stream` SSE ring and `encoder: Hold override` TX blinks remain active.
 
 **Body:** `{ "enabled": true|false }`
 **Response:** `{ "enabled": true|false }`
@@ -176,15 +184,21 @@ Reset a scope of persistent config. Body: `{ "scope": "…" }`.
 
 | Scope | Effect | Reboot |
 | ----- | ------ | ------ |
-| `wifi` | STA credentials / power-save | yes |
+| `wifi` | STA credentials (`wifi_ssid` / `wifi_pass` / ever-connected flag). Does **not** reset Wi-Fi power-save. | yes |
 | `bluetooth` | wipe Bluedroid bonded peers | yes |
 | `snapcast` | Snapcast host/port | no |
 | `dlna` | DLNA name/enabled | no |
-
-`POST /api/dlna` starts or stops the renderer live. Dedicated DLNA mode
-keeps the renderer running even when `enabled` is false.
 | `eq` | PEQ curve + preset slots | no |
 | `audio` | volume, channels, LED user colour | no |
 | `all` / `factory` | everything | yes |
+
+`GET /api/state` `dlna` object: `{ enabled, name, state, uri, title, artist,
+album, duration_s, position_s }`. `state` is one of `NO_MEDIA_PRESENT`,
+`STOPPED`, `PLAYING`, `PAUSED_PLAYBACK`, `TRANSITIONING`.
+
+`POST /api/dlna` starts or stops the renderer live. Dedicated DLNA mode
+keeps the renderer running even when `enabled` is false. Start waits until
+STA has an IP, matching boot. Wi-Fi power-save is a separate knob:
+`POST /api/wifi/power-save`.
 
 **Response:** `{ "scope": "…", "reboot": true|false }`

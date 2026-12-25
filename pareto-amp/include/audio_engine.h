@@ -45,7 +45,7 @@ constexpr size_t RING_BUF_SAMPLES = (size_t)SAMPLE_RATE * 2;
 constexpr size_t RING_BUF_BYTES = RING_BUF_SAMPLES * sizeof(int16_t) * 2;
 
 /** PCM buffered before first I2S chunk. 1 s made voice/boot clips wait too long
- *  for first sound; 500 ms is still ample for A2DP/DLNA jitter on this ring. */
+ *  for first sound; 750 ms is still ample for A2DP/DLNA jitter on this ring. */
 constexpr uint32_t AUDIO_PREFILL_MS = 750;
 constexpr uint32_t AUDIO_LOW_WATER_MS = 150;
 
@@ -140,16 +140,19 @@ class AudioEngine {
 
   float computeEqPeakGainDbUnlocked() const;
 
-  float headroom_linear_;
-  float volume_;
-  float volume_l_;
-  float volume_r_;
-  bool muted_;
-  float soft_volume_{1.f};
-  bool soft_muted_{false};
-  bool l_on_;
-  bool r_on_;
-  bool mono_;
+  /** Gain / mute / channel state is written from control tasks and snapshotted
+   *  in `processSamples()` on the audio task. Atomics keep those reads defined
+   *  without taking a lock on the I2S path. */
+  std::atomic<float> headroom_linear_{1.f};
+  std::atomic<float> volume_{1.f};
+  std::atomic<float> volume_l_{1.f};
+  std::atomic<float> volume_r_{1.f};
+  std::atomic<bool> muted_{false};
+  std::atomic<float> soft_volume_{1.f};
+  std::atomic<bool> soft_muted_{false};
+  std::atomic<bool> l_on_{true};
+  std::atomic<bool> r_on_{true};
+  std::atomic<bool> mono_{false};
 
   int16_t* ring_buf_;
   std::atomic<size_t> ring_head_{0};
@@ -174,10 +177,10 @@ class AudioEngine {
    *  the data race on the unlocked read path. */
   std::atomic<bool> playing_;
   std::atomic<bool> stats_log_enabled_{false};
-  uint32_t underruns_;
-  uint32_t overflows_;
+  std::atomic<uint32_t> underruns_{0};
+  std::atomic<uint32_t> overflows_{0};
   /** Counts only real `i2s_channel_write` errors (`ESP_ERR_*`), not benign DMA backpressure. */
-  uint32_t i2s_tx_errors_;
+  std::atomic<uint32_t> i2s_tx_errors_{0};
   /** Monotonic µs inside `i2s_channel_write` (mostly blocked on DMA — expected pacing, not CPU burn). */
   uint64_t i2s_blocked_us_total_;
   /** Snapshot of `i2s_blocked_us_total_` at the last per-second stats line. */

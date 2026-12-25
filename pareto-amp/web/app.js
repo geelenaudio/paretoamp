@@ -52,8 +52,8 @@ function Toasts() {
     toastSubs.add(sub);
     return () => toastSubs.delete(sub);
   }, []);
-  return html`<div class="toasts">${items.map(
-    (t) => html`<div key=${t.id} class="toast toast--${t.kind}">${t.message}</div>`,
+  return html`<div class="toasts" aria-live="polite" aria-relevant="additions">${items.map(
+    (item) => html`<div key=${item.id} class="toast toast--${item.kind}" role="status">${item.message}</div>`,
   )}</div>`;
 }
 
@@ -105,12 +105,14 @@ function Nav({ active }) {
     ev.preventDefault();
     navigate(path);
   }
-  return html`<nav class="shell__nav">
+  return html`<nav class="shell__nav" aria-label=${t("shell.nav")}>
     ${ROUTES.map(
       (r) => html`<a
         key=${r.path}
         href=${r.path}
         class=${"nav-item" + (active === r.path ? " nav-item--active" : "")}
+        aria-label=${t(r.labelKey)}
+        aria-current=${active === r.path ? "page" : undefined}
         onClick=${(e) => onNavClick(e, r.path)}>
         <span class="nav-item__icon"><${r.icon} /></span>
         <span class="nav-item__label">${t(r.labelKey)}</span>
@@ -144,15 +146,17 @@ function App() {
   }, []);
   useEffect(() => {
     let cancelled = false;
-    api.getWifiState().then(
-      (s) => {
+    async function refreshWifi() {
+      try {
+        const s = await api.getWifiState();
         if (cancelled || !s) return;
         setApOnly(!!(s.ap_only || (s.ap_running && !s.sta_connected)));
         if (s.ap_ssid) setApSsid(s.ap_ssid);
-      },
-      () => {},
-    );
-    return () => { cancelled = true; };
+      } catch { /* banner stays at last known value */ }
+    }
+    refreshWifi();
+    const id = setInterval(refreshWifi, 4000);
+    return () => { cancelled = true; clearInterval(id); };
   }, []);
 
   useEffect(() => {
@@ -188,7 +192,6 @@ function App() {
       <header class="shell__header">
         <div class="shell__header-title">${t("shell.title")}</div>
         <div class="shell__header-actions">
-          <div class="shell__header-meta" id="hdr-meta"></div>
           <${LangSelect} lang=${lang} />
           <${ThemeToggle} />
         </div>
