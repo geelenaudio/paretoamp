@@ -208,7 +208,7 @@ jobs:
 
   attach-factory:
     name: Attach factory images
-    needs: [semantic, firmware, builder-image]
+    needs: [semantic, firmware]
     if: needs.semantic.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -95,13 +95,18 @@ jobs:
           fi
           docker run --rm "$IMAGE_REF" list-boards
 
-      - name: Make the GHCR package public
+      # GITHUB_TOKEN cannot change org GHCR visibility (PATCH returns 404).
+      # The package must stay public in the org Packages UI so users can pull.
+      - name: Confirm anonymous GHCR pull
         if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ${{ steps.tags.outputs.primary }}
         run: |
           set -euo pipefail
-          gh api --method PATCH \
-            "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/paretoamp-builder" \
-            -f visibility=public
-          test "$(gh api "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/paretoamp-builder" --jq .visibility)" = public
+          docker logout ghcr.io
+          if ! docker pull "$IMAGE_REF"; then
+            echo "Anonymous pull of $IMAGE_REF failed."
+            echo "Make ghcr.io/geelenaudio/paretoamp-builder public:"
+            echo "https://github.com/orgs/geelenaudio/packages/container/paretoamp-builder/settings"
+            exit 1
+          fi
