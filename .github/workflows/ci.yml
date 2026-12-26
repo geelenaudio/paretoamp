@@ -129,6 +129,17 @@ jobs:
           echo "published=false" >> "$GITHUB_OUTPUT"
           npx semantic-release
 
+  builder-image:
+    name: Publish builder image
+    needs: semantic
+    if: needs.semantic.outputs.published == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/builder-image.yml
+    with:
+      version: ${{ needs.semantic.outputs.version }}
+
   firmware:
     needs: [native, semantic]
     if: needs.semantic.outputs.published == 'true'
@@ -197,7 +208,7 @@ jobs:
 
   attach-factory:
     name: Attach factory images
-    needs: [semantic, firmware]
+    needs: [semantic, firmware, builder-image]
     if: needs.semantic.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -226,6 +237,8 @@ jobs:
           body="$(gh release view "$tag" --json body --jq .body)"
           {
             echo "Factory images (bootloader + partition table + app + SPIFFS website) are attached."
+            echo
+            echo "Custom pin-outs: clone this tag and run \`ghcr.io/geelenaudio/paretoamp-builder:v${ver}\`. See docs/custom-firmware.md."
             echo
             echo "Flashing at \`0x0\` **wipes NVS** (Wi-Fi, EQ, presets). To keep NVS, clone this tag and run \`task fw:flash\`."
             echo

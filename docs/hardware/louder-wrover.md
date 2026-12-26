@@ -94,11 +94,12 @@ this board** because amp PDN is GPIO 33, not GPIO 13.
 
 | Signal | GPIO | Notes |
 | ------ | ---- | ----- |
-| A      | 35   | Input-only; firmware enables the internal pull-up |
+| A      | 35   | Input-only; no internal pull-up. Fit an external 10k to 3.3 V |
 | B      | 14   | Firmware enables the internal pull-up |
 | SW     | 13   | Active-LOW; firmware enables the internal pull-up |
 
-External 10k + 0.1 µF RC is optional. Common of A/B/SW to GND.
+External 10k + 0.1 µF RC is required on GPIO 35 and optional on 13 / 14.
+Common of A/B/SW to GND.
 
 - Default detent step is 3% (configurable). USB software volume uses
   even 2% steps.

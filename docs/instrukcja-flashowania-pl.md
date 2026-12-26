@@ -4,6 +4,10 @@ Ta strona opisuje wgranie obrazu fabrycznego Pareto Amp. Zapis pod
 offsetem `0x0` **kasuje NVS**: Wi-Fi, EQ, presety i nazwę urządzenia.
 
 Pełna wersja angielska: [Using the firmware](using-firmware.md).
+Instalator w przeglądarce:
+[geelenaudio.github.io/flasher](https://geelenaudio.github.io/flasher/).
+Własne piny: [Custom firmware with Docker](custom-firmware.md)
+(`ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z`).
 
 ## 1. Wybierz plik dla swojej płytki
 

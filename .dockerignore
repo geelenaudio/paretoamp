@@ -1,0 +1,7 @@
+*
+!docker/Dockerfile
+!docker/custom_build.py
+!docker/server.py
+!docker/entrypoint.py
+!docker/ui/
+!docker/ui/**

@@ -26,6 +26,7 @@
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
@@ -427,29 +428,53 @@ void encoderBegin(ConfigManager* cfg) {
   gpio_reset_pin(HAL_PIN_ENC_B);
   gpio_reset_pin(HAL_PIN_ENC_SW);
 
-  uint64_t pin_mask = (1ULL << (unsigned)HAL_PIN_ENC_A) |
-                      (1ULL << (unsigned)HAL_PIN_ENC_B) |
-                      (1ULL << (unsigned)HAL_PIN_ENC_SW);
 #if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
   gpio_reset_pin(HAL_PIN_BTN_PREV);
   gpio_reset_pin(HAL_PIN_BTN_PAUSE);
   gpio_reset_pin(HAL_PIN_BTN_NEXT);
-  pin_mask |= (1ULL << (unsigned)HAL_PIN_BTN_PREV) |
-              (1ULL << (unsigned)HAL_PIN_BTN_PAUSE) |
-              (1ULL << (unsigned)HAL_PIN_BTN_NEXT);
 #endif
 
-  gpio_config_t io = {};
-  io.pin_bit_mask = pin_mask;
-  io.mode = GPIO_MODE_INPUT;
-  io.pull_up_en = GPIO_PULLUP_ENABLE;
-  io.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  io.intr_type = GPIO_INTR_DISABLE;
-  esp_err_t err = gpio_config(&io);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "gpio_config failed: %s", esp_err_to_name(err));
-    return;
+  auto configure_input = [](gpio_num_t pin, bool pull_up) -> esp_err_t {
+    gpio_config_t io = {};
+    io.pin_bit_mask = 1ULL << (unsigned)pin;
+    io.mode = GPIO_MODE_INPUT;
+    io.pull_up_en = pull_up ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+    io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    io.intr_type = GPIO_INTR_DISABLE;
+    return gpio_config(&io);
+  };
+  auto input_only_no_pull = [](gpio_num_t pin) -> bool {
+#if CONFIG_IDF_TARGET_ESP32
+    const int n = (int)pin;
+    return n >= 34 && n <= 39;
+#else
+    (void)pin;
+    return false;
+#endif
+  };
+
+  const gpio_num_t encoder_pins[] = {HAL_PIN_ENC_A, HAL_PIN_ENC_B, HAL_PIN_ENC_SW};
+  for (gpio_num_t pin : encoder_pins) {
+    const bool pull_up = !input_only_no_pull(pin);
+    if (!pull_up) {
+      ESP_LOGW(TAG, "GPIO %d is input-only; use an external pull-up", (int)pin);
+    }
+    esp_err_t err = configure_input(pin, pull_up);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "gpio_config GPIO %d failed: %s", (int)pin, esp_err_to_name(err));
+      return;
+    }
   }
+#if defined(HAL_HAS_MEDIA_BTNS) && HAL_HAS_MEDIA_BTNS
+  const gpio_num_t button_pins[] = {HAL_PIN_BTN_PREV, HAL_PIN_BTN_PAUSE, HAL_PIN_BTN_NEXT};
+  for (gpio_num_t pin : button_pins) {
+    esp_err_t err = configure_input(pin, !input_only_no_pull(pin));
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "gpio_config GPIO %d failed: %s", (int)pin, esp_err_to_name(err));
+      return;
+    }
+  }
+#endif
 
   BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
       &encoder_task, "encoder", 4096, nullptr, 4, &s_task, 0,

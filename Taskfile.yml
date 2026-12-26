@@ -33,6 +33,8 @@ vars:
   FW_DIR: pareto-amp
   SNAP_DIR: snapcast-example
   SNAP_FIFO: snapcast-example/data/testfifo
+  DOCKER_TAG:
+    sh: echo "${DOCKER_TAG:-v$(head -n1 pareto-amp/version.txt | tr -d '[:space:]')}"
 
 tasks:
   default:
@@ -221,6 +223,42 @@ tasks:
       - |
         img=$(ls -1 .pio/build/{{.PIO_ENV}}/*spiffs*.bin 2>/dev/null | head -n 1)
         [ -n "$img" ] && echo "SPIFFS image: $(pwd)/$img ($(stat -c %s "$img") bytes)"
+
+  fw:factory:all:
+    desc: Merge factory 0x0 images for all six boards into pareto-amp/dist
+    cmds:
+      - task: fw:factory
+        vars: { PIO_ENV: amped-esp32-idf }
+      - task: fw:factory
+        vars: { PIO_ENV: amped-esp32-4mb-idf }
+      - task: fw:factory
+        vars: { PIO_ENV: louder-esp32-idf }
+      - task: fw:factory
+        vars: { PIO_ENV: amped-esp32s3-idf }
+      - task: fw:factory
+        vars: { PIO_ENV: amped-esp32s3-n16r8-idf }
+      - task: fw:factory
+        vars: { PIO_ENV: louder-esp32s3-idf }
+
+  docker:builder:
+    desc: Build the local PlatformIO Docker image
+    cmds:
+      - docker build -f docker/Dockerfile -t pareto-amp-builder .
+
+  docker:pull:
+    desc: Pull the published PlatformIO builder from GHCR (DOCKER_TAG defaults to the firmware version)
+    cmds:
+      - docker pull ghcr.io/geelenaudio/paretoamp-builder:{{.DOCKER_TAG}}
+
+  docker:ui:
+    desc: Run the custom pin-out builder UI on http://127.0.0.1:8080
+    cmds:
+      - |
+        image=ghcr.io/geelenaudio/paretoamp-builder:{{.DOCKER_TAG}}
+        if ! docker pull "$image"; then
+          image=pareto-amp-builder
+        fi
+        docker run --rm -p 8080:8080 -v "{{.USER_WORKING_DIR}}:/src" -v pareto-pio-cache:/pio "$image"
 
   fw:factory:
     desc: Build app + SPIFFS and merge a factory 0x0 image (flashing it wipes NVS)
