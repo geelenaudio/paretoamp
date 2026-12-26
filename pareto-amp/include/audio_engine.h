@@ -110,6 +110,9 @@ class AudioEngine {
 
  private:
   void updateOutputMeters(const int16_t* buf, size_t num_frames);
+  /** Decay peak/RMS while `process()` is idle so `/api/system/metrics` does
+   *  not freeze on the last played buffer after the source stops. */
+  void decayOutputMeters();
   void appendPcmLocked(const uint8_t* data, size_t len_bytes);
   size_t ringFillSamples() const;
   /** Like `ringFillSamples()` but uses relaxed atomic loads (SPSC-safe). */

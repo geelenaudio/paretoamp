@@ -6,10 +6,13 @@ Ignores every LAN device that is not one of the USB serial MACs.
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import json
 import os
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -159,13 +162,27 @@ def assign_usb_amps_to_desktop(host: str, allow_all_groups: bool = False) -> str
     return ",".join(str(x) for x in assigned)
 
 
+def open_snap_fifo_writer(path: str) -> int:
+    # Snapserver's idle pipe often has no reader until a writer appears.
+    # O_NONBLOCK then fails with ENXIO; a blocking open waits for the reader.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno != errno.ENXIO:
+            raise
+        fd = os.open(path, os.O_WRONLY)
+    flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+    fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    return fd
+
+
 def write_snap_fifo(seconds: float = 3.0) -> None:
     frames = int(44100 * seconds)
     # Quiet 1 kHz-ish square so meters move without needing speakers.
     sample = (8000).to_bytes(2, "little", signed=True)
     chunk = sample * 2 * 256
+    fd = open_snap_fifo_writer(SNAP_FIFO)
     deadline = time.time() + seconds + 2.0
-    fd = os.open(SNAP_FIFO, os.O_WRONLY | os.O_NONBLOCK)
     try:
         written = 0
         target = frames * 4
@@ -477,14 +494,28 @@ def test_sources(ip: str, kind: str, rep: Report, snap: str, allow_snap_assign_a
         time.sleep(4)
         try:
             assigned = assign_usb_amps_to_desktop(snap, allow_all_groups=allow_snap_assign_all)
-            write_snap_fifo(3.0)
-            time.sleep(2)
+            # Sample while the FIFO is still feeding. Peak meters now decay
+            # after idle, so a post-write sleep can miss a successful play.
+            write_err: list[BaseException] = []
+
+            def _write() -> None:
+                try:
+                    write_snap_fifo(4.0)
+                except BaseException as e:  # noqa: BLE001 — surface in parent thread
+                    write_err.append(e)
+
+            writer = threading.Thread(target=_write)
+            writer.start()
+            time.sleep(1.8)
             m = metrics(ip)
             pl, pr = peaks(m)
+            writer.join()
+            if write_err:
+                raise write_err[0]
             expect(
                 rep,
                 "mode_snapclient",
-                pl > -50 or pr > -50,
+                (pl > -50 or pr > -50) and bool(engine(m).get("output_active")),
                 f"peaks={pl:.1f}/{pr:.1f} groups={assigned} engine={engine(m)}",
             )
         except Exception as e:

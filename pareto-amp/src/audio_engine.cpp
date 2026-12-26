@@ -588,6 +588,7 @@ bool AudioEngine::process() {
         }
 #endif
         if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+        decayOutputMeters();
         return false;
       }
       playing_.store(true, std::memory_order_release);
@@ -601,6 +602,7 @@ bool AudioEngine::process() {
         logf("[Audio] rebuffer (low-water=%lums fill=%u frames) underruns=%lu",
              (unsigned long)low_water_ms, (unsigned)fill_frames,
              (unsigned long)underruns_.load(std::memory_order_relaxed));
+        decayOutputMeters();
         return false;
       }
     }
@@ -611,6 +613,7 @@ bool AudioEngine::process() {
       underruns_.fetch_add(1, std::memory_order_relaxed);
       playing_.store(false, std::memory_order_release);
       if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+      decayOutputMeters();
       return false;
     }
 
@@ -751,6 +754,19 @@ bool AudioEngine::process() {
     }
   }
   return true;
+}
+
+void AudioEngine::decayOutputMeters() {
+  constexpr float kEma = 0.08f;
+  constexpr float kPkDecay = 0.95f;
+  const float oldL = meter_rms_ms_l_.load(std::memory_order_relaxed);
+  const float oldR = meter_rms_ms_r_.load(std::memory_order_relaxed);
+  meter_rms_ms_l_.store(oldL * (1.f - kEma), std::memory_order_relaxed);
+  meter_rms_ms_r_.store(oldR * (1.f - kEma), std::memory_order_relaxed);
+  const float pL = meter_peak_lin_l_.load(std::memory_order_relaxed) * kPkDecay;
+  const float pR = meter_peak_lin_r_.load(std::memory_order_relaxed) * kPkDecay;
+  meter_peak_lin_l_.store(pL, std::memory_order_relaxed);
+  meter_peak_lin_r_.store(pR, std::memory_order_relaxed);
 }
 
 void AudioEngine::updateOutputMeters(const int16_t* buf, size_t num_frames) {
