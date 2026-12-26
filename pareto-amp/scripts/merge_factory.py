@@ -87,12 +87,17 @@ def resolve_bin(build: Path, key: str, idf_rel: str) -> Path:
     raise SystemExit(f"missing {key} binary (looked for {pio_name} and {idf_rel} under {build})")
 
 
+def platformio_core() -> Path:
+    return Path(os.environ.get("PLATFORMIO_CORE_DIR") or (Path.home() / ".platformio"))
+
+
 def find_esptool() -> tuple[list[str], dict[str, str]]:
     """Prefer PlatformIO's esptool v5 (`merge-bin`). Distro packages are often v4."""
     env = os.environ.copy()
-    pio_py = Path.home() / ".platformio" / "penv" / "bin" / "python"
+    core = platformio_core()
+    pio_py = core / "penv" / "bin" / "python"
     python = str(pio_py) if pio_py.is_file() else sys.executable
-    pkg = Path.home() / ".platformio" / "packages" / "tool-esptoolpy"
+    pkg = core / "packages" / "tool-esptoolpy"
     if pkg.is_dir():
         env["PYTHONPATH"] = str(pkg) + os.pathsep + env.get("PYTHONPATH", "")
         return [python, "-m", "esptool"], env

@@ -5,15 +5,14 @@ Official boards should use a GitHub Release image and the
 Use this Docker runtime when you need a different pin-out or to attach
 an encoder, media buttons, or a WS2812 strip to a known module.
 
-The container runs PlatformIO on **your** computer. It does not compile
-in the browser. Chip family, flash size, PSRAM mode, USB audio, and
-Amped vs Louder stay tied to the base env you pick.
+The container is standalone. It already contains the firmware tree for
+that image tag. Pull it, run it, open the browser, and build. Chip
+family, flash size, PSRAM mode, USB audio, and Amped vs Louder stay
+tied to the base env you pick.
 
 ## What you need
 
 - Docker Engine or Docker Desktop
-- A clone of this repository, checked out at the firmware tag you want
-  to build (`vX.Y.Z`)
 - About 2 GB free disk for the image and the first toolchain download
 - Chrome, Edge, Opera, or Firefox 151+ if you will flash from the
   browser installer afterwards
@@ -24,13 +23,11 @@ Each firmware release publishes the builder to GitHub Container Registry
 with the same SemVer tag as the software:
 
 ```sh
-git clone --branch vX.Y.Z --depth 1 https://github.com/geelenaudio/paretoamp.git
-cd paretoamp
 docker pull ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
 ```
 
-`:latest` tracks `main`. Use the matching `vX.Y.Z` tag when you start
-from a release. `:X.Y.Z` is the same image without the leading `v`.
+`:latest` tracks `main`. Use the matching `vX.Y.Z` tag when you want
+that release. `:X.Y.Z` is the same image without the leading `v`.
 
 Or build the image from this tree:
 
@@ -39,14 +36,12 @@ docker build -f docker/Dockerfile -t pareto-amp-builder .
 ```
 
 The image pins PlatformIO Core 6.1.19, matching CI. The ESP-IDF platform
-itself stays pinned in `pareto-amp/platformio.ini`. You still clone this
-repository: the container mounts the firmware tree at `/src`.
+itself stays pinned in `pareto-amp/platformio.ini`.
 
 ## 2. Open the local builder UI
 
 ```sh
 docker run --rm -p 8080:8080 \
-  -v "$PWD":/src \
   -v pareto-pio-cache:/pio \
   ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
 ```
@@ -64,25 +59,47 @@ Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
    same GPIO.
 4. Click **Build factory image**. The first build downloads the
    toolchain into the `pareto-pio-cache` volume.
-5. Download the `.bin` from the page. It is also written to
-   `docker/out/`.
+5. Download the `.bin` from the page.
 
-On Windows PowerShell, replace `"$PWD"` with `${PWD}`.
+To keep the `.bin` on disk as well, mount an output folder:
+
+```sh
+mkdir -p out
+docker run --rm -p 8080:8080 \
+  -v pareto-pio-cache:/pio \
+  -v "$PWD/out":/out \
+  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
+```
+
+On Windows PowerShell, replace `"$PWD/out"` with `"${PWD}/out"`.
+
+Developers who want to compile a local checkout can still mount it over
+the baked-in tree:
+
+```sh
+docker run --rm -p 8080:8080 \
+  -v "$PWD":/src \
+  -v "$PWD/docker/out":/out \
+  -v pareto-pio-cache:/pio \
+  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
+```
 
 ## 3. Build from a JSON file
 
-Example configs live in `docker/examples/`.
+Example configs ship inside the image.
 
 ```sh
 docker run --rm \
-  -v "$PWD":/src \
   -v pareto-pio-cache:/pio \
-  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z validate docker/examples/amped-wrover-encoder.json
+  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z \
+  validate /opt/pareto-builder/examples/amped-wrover-encoder.json
 
+mkdir -p out
 docker run --rm \
-  -v "$PWD":/src \
   -v pareto-pio-cache:/pio \
-  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z build docker/examples/amped-wrover-encoder.json
+  -v "$PWD/out":/out \
+  ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z \
+  build /opt/pareto-builder/examples/amped-wrover-encoder.json
 ```
 
 `amped-wrover-encoder.json` starts from Amped-WROVER 8 MB and turns on
@@ -118,12 +135,12 @@ A factory write at `0x0` **erases NVS**.
 
 In the [browser installer](https://geelenaudio.github.io/flasher/),
 open **Flash a local image**, choose the same exact board as the base
-env (flash size and Amped vs Louder), and pick the `.bin` from
-`docker/out/`. Or use esptool:
+env (flash size and Amped vs Louder), and pick the downloaded `.bin`.
+Or use esptool:
 
 ```sh
-esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 docker/out/pareto-amp-custom-amped-esp32-vX.Y.Z.bin
-esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 docker/out/pareto-amp-custom-amped-esp32s3-vX.Y.Z.bin
+esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 pareto-amp-custom-amped-esp32-vX.Y.Z.bin
+esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 pareto-amp-custom-amped-esp32s3-vX.Y.Z.bin
 ```
 
 Use `--chip esp32s3` for every S3 base env. Use the 4 MB or 16 MB base

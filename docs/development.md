@@ -30,15 +30,15 @@ PlatformIO container and follow [Custom firmware with Docker](custom-firmware.md
 
 ```sh
 docker pull ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
-docker run --rm -p 8080:8080 -v "$PWD":/src -v pareto-pio-cache:/pio ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
+docker run --rm -p 8080:8080 -v pareto-pio-cache:/pio ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
 ```
 
-Use the same `vX.Y.Z` as the firmware tag you cloned. `:latest` tracks
-`main`.
+The image already contains that firmware version. Open
+[http://127.0.0.1:8080/](http://127.0.0.1:8080/), build, and download
+the `.bin`. `:latest` tracks `main`.
 
-The container writes `docker/out/pareto-amp-custom-….bin`. Flash that
-file at `0x0` from the browser installer (**Flash a local image**) or
-with esptool.
+Flash that file at `0x0` from the browser installer (**Flash a local
+image**) or with esptool.
 
 ## Build / flash / monitor
 
@@ -98,6 +98,7 @@ writes [`pareto-amp/version.txt`](../pareto-amp/version.txt) (`PROJECT_VER` /
 About → Version), and opens a GitHub Release. Only then does CI build the
 six factory images and attach them. The same release also publishes
 `ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z` with that SemVer.
+That image already contains the matching firmware tree.
 `docs:` / `chore:` commits skip the firmware matrix.
 
 | Commit | Release |

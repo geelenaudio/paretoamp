@@ -12,7 +12,10 @@ from urllib.parse import urlparse
 from custom_build import BOARDS, build, load_config, validate
 
 ROOT = Path(__file__).resolve().parent
-OUT = Path(os.environ.get("PARETO_ROOT", ROOT.parent)) / "docker" / "out"
+OUT = Path(
+    os.environ.get("PARETO_OUT")
+    or (Path(os.environ.get("PARETO_ROOT", ROOT.parent)) / "docker" / "out")
+)
 STATE = {"busy": False, "log": "", "image": None, "error": None}
 LOCK = threading.Lock()
 

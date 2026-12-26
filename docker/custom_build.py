@@ -350,7 +350,8 @@ def find_pio() -> str:
     found = shutil.which("pio")
     if found:
         return found
-    home = Path.home() / ".platformio" / "penv" / "bin" / "pio"
+    core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or (Path.home() / ".platformio"))
+    home = core / "penv" / "bin" / "pio"
     if home.is_file():
         return str(home)
     raise SystemExit("PlatformIO (pio) not found")
