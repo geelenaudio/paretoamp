@@ -552,15 +552,21 @@ static const char* mime_for(const char* path) {
 // The detached worker streams the file at its own pace with periodic yields
 // so lwip's TX path drains between chunks.
 //
-// Cap: at most kAsyncMaxWorkers concurrent async sends. Beyond that we
-// refuse large bodies with 503 so the single httpd worker is never pinned
-// on a multi-tens-of-KiB SPIFFS read. 2 is enough for one browser tab
-// refreshing the Swagger page while the SPA is also loading.
-// Threshold is 32 KiB so SPA fonts (~13–24 KiB) stay on the yielded inline
-// path and do not occupy both async slots. /i18n.js (~88 KiB gzipped,
-// ~242 KiB plain) and /docs/ui.js still take the async path.
+// Cap: at most kAsyncMaxWorkers concurrent async sends. 2 is enough for
+// one browser tab refreshing the Swagger page while the SPA is also
+// loading. Threshold is 32 KiB so SPA fonts (~13–24 KiB) and the
+// per-language catalogs (~11–13 KiB gzipped) stay on the yielded inline
+// path and do not occupy both async slots. /docs/ui.js (~400 KiB) still
+// takes the async path.
+//
+// If both slots stay busy, wait briefly for one to free. SPA assets under
+// kInlineFallbackMax then fall back to the yielded inline send so a busy
+// pool cannot 503 the control panel. Only huge files such as /docs/ui.js
+// still answer 503 + Retry-After; the docs page already retries from CDN.
 static constexpr size_t kAsyncThreshold = 32 * 1024;
 static constexpr size_t kAsyncMaxWorkers = 2;
+static constexpr size_t kInlineFallbackMax = 128 * 1024;
+static constexpr uint32_t kAsyncSlotWaitMs = 1500;
 static constexpr size_t kFileChunkBytes = 1024;
 static std::atomic<size_t> s_async_workers{0};
 
@@ -676,6 +682,24 @@ static esp_err_t start_async_file_send(httpd_req_t* req, int fd, size_t total_by
   return ESP_OK;
 }
 
+static bool wait_for_async_slot(uint32_t timeout_ms) {
+  const TickType_t start = xTaskGetTickCount();
+  const TickType_t limit = pdMS_TO_TICKS(timeout_ms);
+  while (s_async_workers.load(std::memory_order_relaxed) >= kAsyncMaxWorkers) {
+    if ((xTaskGetTickCount() - start) >= limit) return false;
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  return true;
+}
+
+static esp_err_t send_busy(httpd_req_t* req) {
+  httpd_resp_set_status(req, "503 Service Unavailable");
+  httpd_resp_set_hdr(req, "Retry-After", "1");
+  httpd_resp_set_hdr(req, "Content-Encoding", "identity");
+  httpd_resp_set_type(req, "text/plain; charset=utf-8");
+  return httpd_resp_send(req, "busy", HTTPD_RESP_USE_STRLEN);
+}
+
 // Inline streaming — used for small files only. Large files stay on the
 // async worker so the httpd thread is not blocked. 1 KiB chunks with a
 // yield keep even a near-threshold asset from stalling IoT Wi-Fi.
@@ -750,19 +774,24 @@ static esp_err_t serve_file(httpd_req_t* req, const char* fs_path_no_gz,
     return ESP_OK;
   }
 
-  // Refuse large bodies before headers so a busy worker pool cannot pin
-  // the single httpd thread on a 400 KiB `/docs/ui.js` send (that froze
-  // the SPA). The CDN-first docs page retries; browsers honour Retry-After.
-  if ((size_t)st.st_size >= kAsyncThreshold &&
-      s_async_workers.load(std::memory_order_relaxed) >= kAsyncMaxWorkers) {
-    httpd_resp_set_status(req, "503 Service Unavailable");
-    httpd_resp_set_hdr(req, "Retry-After", "1");
-    httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    return httpd_resp_send(req, "busy", HTTPD_RESP_USE_STRLEN);
+  const size_t file_bytes = (size_t)st.st_size;
+  const bool large = file_bytes >= kAsyncThreshold;
+  if (large) {
+    // Give an in-flight Swagger or leftover transfer a moment to finish
+    // before we decide how to send this body.
+    (void)wait_for_async_slot(kAsyncSlotWaitMs);
   }
 
   int fd = open(path, O_RDONLY);
   if (fd < 0) return ESP_FAIL;
+
+  // Huge files that still cannot get a worker must 503 before gzip headers
+  // so "busy" is not advertised as a compressed asset body.
+  if (large && file_bytes >= kInlineFallbackMax &&
+      s_async_workers.load(std::memory_order_relaxed) >= kAsyncMaxWorkers) {
+    close(fd);
+    return send_busy(req);
+  }
 
   httpd_resp_set_type(req, mime);
   if (gz) httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
@@ -780,27 +809,21 @@ static esp_err_t serve_file(httpd_req_t* req, const char* fs_path_no_gz,
   // the transfer — which manifests as "EQ page won't load" if the user
   // has a docs tab open. Async path also handles TCP backpressure more
   // gracefully (yields between chunks instead of hot-spinning send_chunk).
-  if ((size_t)st.st_size >= kAsyncThreshold) {
-    esp_err_t rc = start_async_file_send(req, fd, (size_t)st.st_size);
+  if (large) {
+    esp_err_t rc = start_async_file_send(req, fd, file_bytes);
     if (rc == ESP_OK) {
       // Worker owns fd + req from here. Returning ESP_OK frees the httpd
       // thread immediately to accept the next request.
       return ESP_OK;
     }
-    // Pool full or async setup failed. Do not pin the httpd worker on a
-    // large SPIFFS send — the client can retry. Drop gzip so "busy" is
-    // not advertised as a compressed asset body.
     ESP_LOGW(TAG, "async spawn failed for %s (%u B)",
-             path, (unsigned)st.st_size);
-    close(fd);
-    httpd_resp_set_status(req, "503 Service Unavailable");
-    httpd_resp_set_hdr(req, "Retry-After", "1");
-    httpd_resp_set_hdr(req, "Content-Encoding", "identity");
-    httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    return httpd_resp_send(req, "busy", HTTPD_RESP_USE_STRLEN);
+             path, (unsigned)file_bytes);
+    // Headers already promise the real asset, so finish the send on the
+    // httpd thread. A 503 here would advertise "busy" as a gzip body.
+    return inline_file_send(req, fd, file_bytes);
   }
 
-  return inline_file_send(req, fd, (size_t)st.st_size);
+  return inline_file_send(req, fd, file_bytes);
 }
 
 // Send the inline Wi-Fi setup page. Used both for the captive `/` redirect

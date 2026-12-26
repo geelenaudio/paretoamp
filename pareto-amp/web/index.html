@@ -51,6 +51,22 @@
     </p>
   </noscript>
   <div id="app"></div>
-  <script type="module" src="/app.js"></script>
+  <script type="module">
+    const root = document.getElementById("app");
+    async function boot(attempt) {
+      try {
+        await import(attempt ? `/app.js?r=${attempt}` : "/app.js");
+      } catch (err) {
+        if (attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+          return boot(attempt + 1);
+        }
+        root.innerHTML = '<p style="color:#FFFCF2;background:#16181A;padding:2rem;font:16px system-ui;">'
+          + 'Could not load the control panel. '
+          + '<button type="button" onclick="location.reload()">Retry</button></p>';
+      }
+    }
+    boot(0);
+  </script>
 </body>
 </html>

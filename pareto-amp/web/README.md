@@ -12,6 +12,8 @@ web/
 ├── app.js           — SPA bootstrap (mounts router + page switcher)
 ├── router.js        — History API router (`/mode`, `/dsp`, …)
 ├── api.js           — thin fetch wrappers with legacy fallbacks
+├── i18n.js          — language runtime; loads one `/locales/<lang>.js`
+├── locales/         — per-language UI catalogs
 ├── vendor/
 │   └── htm-preact.mjs   — Preact + HTM standalone bundle (~13 kB / ~6 kB gz)
 ├── pages/
@@ -31,8 +33,10 @@ web/
 
 Each page is a Preact component default-exported from its file. The shell
 dynamic-`import()`s the page on navigation, so the first paint only pulls
-`index.html`, `app.css`, `app.js`, `router.js`, `api.js`, and
-`vendor/htm-preact.mjs`. Clicking a nav item streams in that page's module.
+`index.html`, `app.css`, `app.js`, `router.js`, `api.js`, `i18n.js`,
+the active `/locales/<lang>.js` catalog, and `vendor/htm-preact.mjs`.
+Clicking a nav item streams in that page's module. Catalogs are split
+so a language pack stays small enough for the device to send inline.
 
 ## Building & flashing
 
