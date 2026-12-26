@@ -14,16 +14,20 @@ import {
 // Static registry: (hash path) -> (labelKey, icon, loader). Loader is a callable
 // returning Promise<{ default: Component }>. Each page lives in its own file so
 // the SPA ships a small shell and streams per-page chunks as the user clicks.
+function pageLoader(file) {
+  return (attempt = 0) => import(attempt ? `${file}?r=${attempt}` : file);
+}
+
 const ROUTES = [
-  { path: "/",         labelKey: "nav.overview", icon: IcoHome,    loader: () => import("/pages/overview.js") },
-  { path: "/mode",     labelKey: "nav.mode",     icon: IcoMode,    loader: () => import("/pages/mode.js") },
-  { path: "/audio",    labelKey: "nav.audio",    icon: IcoKnob,    loader: () => import("/pages/audio.js") },
-  { path: "/dsp",      labelKey: "nav.dsp",      icon: IcoNote,    loader: () => import("/pages/dsp.js") },
-  { path: "/test",     labelKey: "nav.test",     icon: IcoFlask,   loader: () => import("/pages/test.js") },
-  { path: "/wifi",     labelKey: "nav.wifi",     icon: IcoWifi,    loader: () => import("/pages/wifi.js") },
-  { path: "/reset",    labelKey: "nav.reset",    icon: IcoRefresh, loader: () => import("/pages/reset.js") },
-  { path: "/logs",     labelKey: "nav.logs",     icon: IcoLogs,    loader: () => import("/pages/logs.js") },
-  { path: "/about",    labelKey: "nav.about",    icon: IcoInfo,    loader: () => import("/pages/about.js") },
+  { path: "/",         labelKey: "nav.overview", icon: IcoHome,    loader: pageLoader("/pages/overview.js") },
+  { path: "/mode",     labelKey: "nav.mode",     icon: IcoMode,    loader: pageLoader("/pages/mode.js") },
+  { path: "/audio",    labelKey: "nav.audio",    icon: IcoKnob,    loader: pageLoader("/pages/audio.js") },
+  { path: "/dsp",      labelKey: "nav.dsp",      icon: IcoNote,    loader: pageLoader("/pages/dsp.js") },
+  { path: "/test",     labelKey: "nav.test",     icon: IcoFlask,   loader: pageLoader("/pages/test.js") },
+  { path: "/wifi",     labelKey: "nav.wifi",     icon: IcoWifi,    loader: pageLoader("/pages/wifi.js") },
+  { path: "/reset",    labelKey: "nav.reset",    icon: IcoRefresh, loader: pageLoader("/pages/reset.js") },
+  { path: "/logs",     labelKey: "nav.logs",     icon: IcoLogs,    loader: pageLoader("/pages/logs.js") },
+  { path: "/about",    labelKey: "nav.about",    icon: IcoInfo,    loader: pageLoader("/pages/about.js") },
 ];
 
 // Toast bus: page code imports `toast()` from here and gets a quick transient
@@ -87,7 +91,7 @@ function LangSelect({ lang }) {
     title=${title}
     aria-label=${title}
     value=${lang}
-    onChange=${(e) => setLang(e.target.value)}>
+    onChange=${(e) => { void setLang(e.target.value); }}>
     ${LANGS.map((item) => html`<option key=${item.id} value=${item.id}>${item.native}</option>`)}
   </select>`;
 }
@@ -165,10 +169,20 @@ function App() {
     const entry = ROUTES.find((r) => r.path === route);
     if (!entry) { setLoadError("shell.noPage"); return; }
     let cancelled = false;
-    entry
-      .loader()
-      .then((m) => { if (!cancelled) setPage(() => m.default); })
-      .catch((err) => { if (!cancelled) setLoadError(String(err)); });
+    (async () => {
+      let lastErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const m = await entry.loader(attempt);
+          if (!cancelled) setPage(() => m.default);
+          return;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+        }
+      }
+      if (!cancelled) setLoadError(String(lastErr));
+    })();
     return () => { cancelled = true; };
   }, [route]);
 

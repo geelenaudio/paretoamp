@@ -173,10 +173,12 @@ if the dispatch does not run.
 
 ## Web SPA
 
-The SPA source lives in `web/` (`api.js`, `app.js`, `pages/*.js`,
-`api/openapi.yaml`). On every build, `scripts/build_web.py` (registered
-as a pre-build step in `platformio.ini`) bundles + gzips the SPA into
-`data/web/` so the SPIFFS image picks it up.
+The SPA source lives in `web/` (`api.js`, `app.js`, `i18n.js`,
+`locales/*.js`, `pages/*.js`, `api/openapi.yaml`). On every build,
+`scripts/build_web.py` (registered as a pre-build step in
+`platformio.ini`) bundles + gzips the SPA into `data/web/` so the
+SPIFFS image picks it up. Each UI language is a separate catalog so
+the control-panel boot path stays on the small-file HTTP send path.
 
 To iterate on UI changes:
 
