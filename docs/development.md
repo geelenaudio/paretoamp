@@ -22,6 +22,24 @@ Three main layers:
 See [Architecture](architecture.md) for the task graph, the ring buffer
 invariants, and the voice-prompt state machine.
 
+## Custom pin-out (Docker)
+
+To keep the official pin maps, flash a release image. To change GPIOs or
+attach an encoder, buttons, or WS2812 on a known module, run the
+PlatformIO container and follow [Custom firmware with Docker](custom-firmware.md):
+
+```sh
+docker pull ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
+docker run --rm -p 8080:8080 -v "$PWD":/src -v pareto-pio-cache:/pio ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z
+```
+
+Use the same `vX.Y.Z` as the firmware tag you cloned. `:latest` tracks
+`main`.
+
+The container writes `docker/out/pareto-amp-custom-….bin`. Flash that
+file at `0x0` from the browser installer (**Flash a local image**) or
+with esptool.
+
 ## Build / flash / monitor
 
 Six PlatformIO envs live in `pareto-amp/platformio.ini`. The env is
@@ -78,8 +96,9 @@ runs on every push to `main` after native tests pass. It reads
 **Conventional Commits**, picks the next SemVer, tags `vMAJOR.MINOR.PATCH`,
 writes [`pareto-amp/version.txt`](../pareto-amp/version.txt) (`PROJECT_VER` /
 About → Version), and opens a GitHub Release. Only then does CI build the
-six factory images and attach them. `docs:` / `chore:` commits skip the
-firmware matrix.
+six factory images and attach them. The same release also publishes
+`ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z` with that SemVer.
+`docs:` / `chore:` commits skip the firmware matrix.
 
 | Commit | Release |
 |---|---|
@@ -108,7 +127,8 @@ release path; a tag push does not build or publish firmware. How to
 open issues and pull requests: [Contributing](../CONTRIBUTING.md).
 
 Each Release attaches six factory images (bootloader + partition table +
-app + SPIFFS website). `esptool write-flash 0x0 …` is a **factory write**:
+app + SPIFFS website) and publishes the matching builder image
+`ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z`. `esptool write-flash 0x0 …` is a **factory write**:
 NVS at `0x9000` is 0xFF, so Wi-Fi credentials and EQ presets are cleared.
 `task fw:flash` updates app + SPIFFS only and keeps NVS.
 

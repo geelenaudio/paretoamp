@@ -1,0 +1,107 @@
+# Build the PlatformIO custom-firmware image and publish it to GHCR.
+# Pull requests only build. Pushes to main publish :latest and :sha-…
+# A firmware release calls this workflow and also tags :vX.Y.Z / :X.Y.Z
+# so the builder matches the software SemVer. The firmware tree is still
+# mounted at /src; this image is the toolchain plus the pin-out UI.
+
+name: Builder image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/**
+      - .dockerignore
+      - .github/workflows/builder-image.yml
+  pull_request:
+    paths:
+      - docker/**
+      - .dockerignore
+      - .github/workflows/builder-image.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Firmware SemVer without the leading v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/geelenaudio/paretoamp-builder
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.version && format('v{0}', inputs.version) || github.sha }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Decide publish tags
+        id: tags
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          tags="${IMAGE}:sha-${GITHUB_SHA::7}"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            tags="${tags}"$'\n'"${IMAGE}:latest"
+          fi
+          if [ -n "${VERSION}" ]; then
+            ver="${VERSION#v}"
+            tags="${tags}"$'\n'"${IMAGE}:v${ver}"$'\n'"${IMAGE}:${ver}"
+          fi
+          {
+            echo "list<<EOF"
+            echo "$tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "primary=$(printf '%s\n' "$tags" | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.list }}
+          labels: |
+            org.opencontainers.image.title=Pareto Amp custom firmware builder
+            org.opencontainers.image.description=PlatformIO runtime and pin-out UI for Pareto Amp
+            org.opencontainers.image.source=https://github.com/geelenaudio/paretoamp
+            org.opencontainers.image.licenses=GPL-3.0-or-later
+            org.opencontainers.image.version=${{ inputs.version }}
+          load: ${{ github.event_name == 'pull_request' }}
+
+      - name: Smoke-test the builder
+        env:
+          IMAGE_REF: ${{ steps.tags.outputs.primary }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            docker pull "$IMAGE_REF"
+          fi
+          docker run --rm "$IMAGE_REF" list-boards
+
+      - name: Make the GHCR package public
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method PATCH \
+            "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/paretoamp-builder" \
+            -f visibility=public
+          test "$(gh api "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/paretoamp-builder" --jq .visibility)" = public

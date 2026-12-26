@@ -1,0 +1,10 @@
+{
+  "base_env": "louder-esp32-idf",
+  "board_name": "Louder-ESP32-Plus (WROVER-N8R8)",
+  "i2s": { "bck": 26, "ws": 25, "data": 22 },
+  "amp_en": 33,
+  "i2c": { "sda": 21, "scl": 27 },
+  "ws2812": { "enabled": true, "pin": 12, "count": 8, "max_duty": 50 },
+  "encoder": { "enabled": true, "a": 35, "b": 14, "sw": 13 },
+  "media_buttons": { "enabled": false, "prev": 16, "pause": 17, "next": 18 }
+}

@@ -1,0 +1,9 @@
+{
+  "base_env": "amped-esp32-idf",
+  "board_name": "Amped-ESP32 (WROVER-N8R8)",
+  "i2s": { "bck": 26, "ws": 25, "data": 22 },
+  "amp_en": 13,
+  "ws2812": { "enabled": true, "pin": 12, "count": 12, "max_duty": 10 },
+  "encoder": { "enabled": false, "a": 32, "b": 33, "sw": 14 },
+  "media_buttons": { "enabled": false, "prev": 16, "pause": 17, "next": 18 }
+}

@@ -20,6 +20,8 @@ Pinouts and HAL notes:
 On a desktop **Chrome / Edge / Opera / Firefox 151+**, open the
 [browser installer](https://geelenaudio.github.io/flasher/)
 (USB, no extra apps). Safari: download from that page, or esptool below.
+Custom pin-outs: [Docker builder](docs/custom-firmware.md)
+(`ghcr.io/geelenaudio/paretoamp-builder:vX.Y.Z`).
 
 You can also run a release binary without cloning this tree. Download the
 factory `.bin` for your board from
@@ -113,6 +115,7 @@ Issues and pull requests are welcome. Please read
 ## Contents
 
 - [Using the firmware](docs/using-firmware.md) – [browser installer](https://geelenaudio.github.io/flasher/), download, flash, first boot
+- [Custom firmware with Docker](docs/custom-firmware.md) – local PlatformIO container and pin-out JSON
 - [Operating guide](docs/operating_guide.md) – Wi-Fi, modes, Bluetooth, Snapcast, AirPlay, Spotify, encoder
 - [Contributing](CONTRIBUTING.md) – issues, PRs, Conventional Commits
 - [Hardware variants](docs/hardware/README.md) – six boards, pinouts, DAC

@@ -4,4 +4,7 @@ AGENTS.md
 firmware/*.bin
 pareto-amp/dist/
 pareto-amp/scripts/__pycache__/
+pareto-amp/src/hal/boards/custom_overlay.h
+docker/out/
+docker/__pycache__/
 

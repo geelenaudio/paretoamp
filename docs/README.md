@@ -7,6 +7,7 @@ with the page that matches what you are doing.
 | If you want to… | Read |
 | --------------- | ---- |
 | Flash a release image | [Using the firmware](using-firmware.md) |
+| Build a custom pin-out | [Custom firmware with Docker](custom-firmware.md) |
 | Set up Wi-Fi and play audio | [Operating guide](operating_guide.md) |
 | Check pins for your board | [Hardware variants](hardware/README.md) |
 | Build or change the firmware | [Development](development.md) |
@@ -16,6 +17,9 @@ with the page that matches what you are doing.
 
 - [Using the firmware](using-firmware.md) — browser installer, GitHub
   Release image, flash at `0x0`, first boot.
+- [Custom firmware with Docker](custom-firmware.md) — GHCR builder image
+  tagged with the firmware SemVer, pin-out JSON, flash the resulting
+  factory image.
 - [Instrukcja flashowania (PL)](instrukcja-flashowania-pl.md) — ta sama
   procedura po polsku.
 - [Operating guide](operating_guide.md) — boot prompts, Wi-Fi, modes,

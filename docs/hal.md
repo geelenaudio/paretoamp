@@ -152,11 +152,14 @@ Compile-gated per board:
 | Amped-S3 N16R8   | 1                 | GPIO 12 | GPIO 13 | GPIO 14 |
 | Louder-S3        | 0                 | —     | —     | until a pinout exists |
 
-Firmware sets `GPIO_MODE_INPUT` with **internal pull-ups**. Bare EC11
-switches can share GND. Breakout boards that already have pull-ups
-should still be powered from 3.3 V. External 10k + 0.1 µF RC remains
-fine on Louder-WROVER. Do not enable the encoder on Amped-WROVER 8 MB
-without moving the switch off GPIO 13.
+Firmware sets `GPIO_MODE_INPUT` with **internal pull-ups**, except
+ESP32 GPIO 34–39, which have no internal pulls. Louder-WROVER encoder A
+is GPIO 35, so that line needs an external pull-up. Bare EC11 switches
+can share GND. Breakout boards that already have pull-ups should still
+be powered from 3.3 V. External 10k + 0.1 µF RC remains required on
+Louder-WROVER GPIO 35. Do not enable the encoder on Amped-WROVER 8 MB
+without moving the switch off GPIO 13. Custom pin-outs:
+[custom-firmware.md](custom-firmware.md).
 
 Default knob step is 3% on Master and network protocols, 2% on USB.
 Switch click mutes; double click skips on Spotify or USB. Hold opens

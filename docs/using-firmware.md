@@ -6,9 +6,13 @@ the web UI. Flash that file at offset `0x0` and the board is a Pareto Amp.
 
 **Chrome, Edge, Opera, or Firefox 151+:** use the
 [browser installer](https://geelenaudio.github.io/flasher/)
-(USB, pick Amped or Louder, pick a release). Safari cannot talk to serial
+(USB, pick the exact board, pick a release). Safari cannot talk to serial
 ports; use Download on that page or esptool below. A factory write **wipes
 NVS**.
+
+Custom pin-outs and extra encoders, buttons, or LEDs: build with the
+[Docker runtime](custom-firmware.md), then flash that local image from
+the installer or with esptool.
 
 To change the code instead, see [Development](development.md) and
 [Contributing](../CONTRIBUTING.md).

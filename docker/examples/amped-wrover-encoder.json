@@ -1,0 +1,5 @@
+{
+  "base_env": "amped-esp32-idf",
+  "board_name": "Amped-ESP32 with encoder",
+  "encoder": { "enabled": true, "a": 32, "b": 33, "sw": 14 }
+}

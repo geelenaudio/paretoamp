@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pareto Amp custom firmware</title>
+    <style>
+      :root { --ink:#16181a; --cream:#fffcf2; --forest:#1d523a; --taupe:#dedcd4; --rust:#7a4223; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--cream); }
+      main { width: min(860px, calc(100% - 2rem)); margin: 0 auto; padding: 1.5rem 0 3rem; }
+      h1 { font-size: 1.6rem; margin: 0 0 0.4rem; }
+      .note { color: #3a3d40; }
+      section { background: #fff; border: 1px solid var(--taupe); border-radius: 12px; padding: 1rem 1.1rem; margin: 1rem 0; }
+      label { display: block; font-size: 0.85rem; margin: 0.55rem 0 0.2rem; }
+      input, select { width: 100%; max-width: 28rem; font: inherit; padding: 0.45rem 0.6rem; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.6rem; }
+      .row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+      button { font: inherit; border-radius: 999px; padding: 0.55rem 1rem; cursor: pointer; }
+      .primary { background: var(--forest); color: var(--cream); border: 0; }
+      .secondary { background: transparent; border: 1px solid var(--ink); }
+      .error { color: var(--rust); }
+      .ok { color: var(--forest); }
+      pre { background: var(--ink); color: var(--cream); padding: 0.8rem; overflow: auto; min-height: 8rem; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Custom firmware builder</h1>
+      <p class="note">
+        This page runs from the PlatformIO Docker image on your computer.
+        Pick a base board, change the attached devices and pins, then build.
+        Flash the resulting factory image at offset 0x0. That write erases NVS.
+      </p>
+
+      <section>
+        <h2>1. Base board</h2>
+        <label for="base_env">Hardware env</label>
+        <select id="base_env"></select>
+        <p class="note" id="board-meta"></p>
+        <label for="board_name">Board name in firmware</label>
+        <input id="board_name" />
+      </section>
+
+      <section>
+        <h2>2. Pins and devices</h2>
+        <div class="grid">
+          <div><label>I2S BCK</label><input id="i2s_bck" type="number" /></div>
+          <div><label>I2S WS</label><input id="i2s_ws" type="number" /></div>
+          <div><label>I2S DATA</label><input id="i2s_data" type="number" /></div>
+          <div><label>Amp enable / PDN</label><input id="amp_en" type="number" /></div>
+          <div id="i2c-sda-wrap"><label>I2C SDA</label><input id="i2c_sda" type="number" /></div>
+          <div id="i2c-scl-wrap"><label>I2C SCL</label><input id="i2c_scl" type="number" /></div>
+        </div>
+        <div class="row" style="margin-top:0.8rem">
+          <label><input id="led_en" type="checkbox" /> WS2812</label>
+          <label>pin <input id="led_pin" type="number" style="width:5rem" /></label>
+          <label>count <input id="led_count" type="number" style="width:5rem" /></label>
+          <label>max duty % <input id="led_duty" type="number" style="width:5rem" /></label>
+        </div>
+        <div class="row">
+          <label><input id="enc_en" type="checkbox" /> Encoder</label>
+          <label>A <input id="enc_a" type="number" style="width:5rem" /></label>
+          <label>B <input id="enc_b" type="number" style="width:5rem" /></label>
+          <label>SW <input id="enc_sw" type="number" style="width:5rem" /></label>
+        </div>
+        <div class="row">
+          <label><input id="btn_en" type="checkbox" /> Media buttons</label>
+          <label>prev <input id="btn_prev" type="number" style="width:5rem" /></label>
+          <label>pause <input id="btn_pause" type="number" style="width:5rem" /></label>
+          <label>next <input id="btn_next" type="number" style="width:5rem" /></label>
+        </div>
+      </section>
+
+      <section>
+        <h2>3. Build</h2>
+        <div class="row">
+          <button class="secondary" id="btn-validate" type="button">Validate pins</button>
+          <button class="primary" id="btn-build" type="button">Build factory image</button>
+        </div>
+        <p class="status" id="status"></p>
+        <pre id="log"></pre>
+        <p id="download" class="hidden"><a id="dl" href="#">Download factory image</a></p>
+      </section>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let boards = {};
+
+      function currentConfig() {
+        const env = $("base_env").value;
+        const tas = boards[env] && boards[env].tas;
+        return {
+          base_env: env,
+          board_name: $("board_name").value,
+          i2s: { bck: +$("i2s_bck").value, ws: +$("i2s_ws").value, data: +$("i2s_data").value },
+          amp_en: +$("amp_en").value,
+          i2c: tas ? { sda: +$("i2c_sda").value, scl: +$("i2c_scl").value } : null,
+          ws2812: { enabled: $("led_en").checked, pin: +$("led_pin").value, count: +$("led_count").value, max_duty: +$("led_duty").value },
+          encoder: { enabled: $("enc_en").checked, a: +$("enc_a").value, b: +$("enc_b").value, sw: +$("enc_sw").value },
+          media_buttons: { enabled: $("btn_en").checked, prev: +$("btn_prev").value, pause: +$("btn_pause").value, next: +$("btn_next").value },
+        };
+      }
+
+      function fill(env) {
+        const board = boards[env];
+        const d = board.defaults;
+        $("board-meta").textContent = `${board.chip} · ${board.flash_mb} MB flash · ${board.tas ? "TAS hardware EQ" : "software EQ"}`;
+        $("board_name").value = d.board_name;
+        $("i2s_bck").value = d.i2s.bck;
+        $("i2s_ws").value = d.i2s.ws;
+        $("i2s_data").value = d.i2s.data;
+        $("amp_en").value = d.amp_en;
+        $("i2c-sda-wrap").classList.toggle("hidden", !board.tas);
+        $("i2c-scl-wrap").classList.toggle("hidden", !board.tas);
+        if (d.i2c) { $("i2c_sda").value = d.i2c.sda; $("i2c_scl").value = d.i2c.scl; }
+        $("led_en").checked = !!d.ws2812.enabled;
+        $("led_pin").value = d.ws2812.pin;
+        $("led_count").value = d.ws2812.count;
+        $("led_duty").value = d.ws2812.max_duty;
+        $("enc_en").checked = !!d.encoder.enabled;
+        $("enc_a").value = d.encoder.a;
+        $("enc_b").value = d.encoder.b;
+        $("enc_sw").value = d.encoder.sw;
+        $("btn_en").checked = !!d.media_buttons.enabled;
+        $("btn_prev").value = d.media_buttons.prev;
+        $("btn_pause").value = d.media_buttons.pause;
+        $("btn_next").value = d.media_buttons.next;
+      }
+
+      async function loadBoards() {
+        boards = await (await fetch("/api/boards")).json();
+        const sel = $("base_env");
+        sel.innerHTML = "";
+        for (const env of Object.keys(boards)) {
+          const opt = document.createElement("option");
+          opt.value = env;
+          opt.textContent = `${boards[env].defaults.board_name} (${env})`;
+          sel.appendChild(opt);
+        }
+        fill(sel.value);
+      }
+
+      $("base_env").addEventListener("change", () => fill($("base_env").value));
+
+      $("btn-validate").addEventListener("click", async () => {
+        const res = await fetch("/api/validate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(currentConfig()) });
+        const data = await res.json();
+        $("status").className = res.ok ? "ok" : "error";
+        $("status").textContent = res.ok ? "Pins look usable." : (data.errors || [data.error]).join(" ");
+        $("log").textContent = [...(data.warnings || []), ...(data.errors || [])].join("\n");
+      });
+
+      $("btn-build").addEventListener("click", async () => {
+        $("download").classList.add("hidden");
+        $("status").textContent = "Building… first run downloads the toolchain.";
+        const res = await fetch("/api/build", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(currentConfig()) });
+        const data = await res.json();
+        if (!res.ok) {
+          $("status").className = "error";
+          $("status").textContent = (data.errors || [data.error]).join(" ");
+          return;
+        }
+        poll();
+      });
+
+      async function poll() {
+        const data = await (await fetch("/api/status")).json();
+        $("log").textContent = data.log || "";
+        if (data.busy) { setTimeout(poll, 1000); return; }
+        if (data.error) {
+          $("status").className = "error";
+          $("status").textContent = data.error;
+          return;
+        }
+        if (data.image) {
+          $("status").className = "ok";
+          $("status").textContent = "Build finished.";
+          $("dl").href = "/out/" + data.image;
+          $("dl").textContent = data.image;
+          $("download").classList.remove("hidden");
+        }
+      }
+
+      loadBoards();
+    </script>
+  </body>
+</html>
