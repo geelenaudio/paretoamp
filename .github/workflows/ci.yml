@@ -238,7 +238,7 @@ jobs:
           {
             echo "Factory images (bootloader + partition table + app + SPIFFS website) are attached."
             echo
-            echo "Custom pin-outs: clone this tag and run \`ghcr.io/geelenaudio/paretoamp-builder:v${ver}\`. See docs/custom-firmware.md."
+            echo "Custom pin-outs: \`docker pull ghcr.io/geelenaudio/paretoamp-builder:v${ver}\` and open http://127.0.0.1:8080/. See docs/custom-firmware.md."
             echo
             echo "Flashing at \`0x0\` **wipes NVS** (Wi-Fi, EQ, presets). To keep NVS, clone this tag and run \`task fw:flash\`."
             echo

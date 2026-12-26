@@ -258,7 +258,12 @@ tasks:
         if ! docker pull "$image"; then
           image=pareto-amp-builder
         fi
-        docker run --rm -p 8080:8080 -v "{{.USER_WORKING_DIR}}:/src" -v pareto-pio-cache:/pio "$image"
+        mkdir -p "{{.USER_WORKING_DIR}}/docker/out"
+        docker run --rm -p 8080:8080 \
+          -v "{{.USER_WORKING_DIR}}:/src" \
+          -v "{{.USER_WORKING_DIR}}/docker/out:/out" \
+          -v pareto-pio-cache:/pio \
+          "$image"
 
   fw:factory:
     desc: Build app + SPIFFS and merge a factory 0x0 image (flashing it wipes NVS)

@@ -1,8 +1,8 @@
-# Build the PlatformIO custom-firmware image and publish it to GHCR.
-# Pull requests only build. Pushes to main publish :latest and :sha-…
-# A firmware release calls this workflow and also tags :vX.Y.Z / :X.Y.Z
-# so the builder matches the software SemVer. The firmware tree is still
-# mounted at /src; this image is the toolchain plus the pin-out UI.
+# Build the standalone PlatformIO custom-firmware image and publish it to GHCR.
+# The firmware tree is baked into the image. Pull requests only build.
+# Pushes to main publish :latest and :sha-…. A firmware release calls this
+# workflow and also tags :vX.Y.Z / :X.Y.Z so the builder matches the
+# software SemVer.
 
 name: Builder image
 
@@ -11,11 +11,15 @@ on:
     branches: [main]
     paths:
       - docker/**
+      - pareto-amp/**
+      - COPYING
       - .dockerignore
       - .github/workflows/builder-image.yml
   pull_request:
     paths:
       - docker/**
+      - pareto-amp/**
+      - COPYING
       - .dockerignore
       - .github/workflows/builder-image.yml
   workflow_dispatch:
@@ -94,6 +98,9 @@ jobs:
             docker pull "$IMAGE_REF"
           fi
           docker run --rm "$IMAGE_REF" list-boards
+          docker run --rm --entrypoint test "$IMAGE_REF" -f /src/pareto-amp/platformio.ini
+          docker run --rm --entrypoint test "$IMAGE_REF" -f /src/pareto-amp/version.txt
+          docker run --rm --entrypoint test "$IMAGE_REF" -f /opt/pareto-builder/examples/amped-esp32.json
 
       # GITHUB_TOKEN cannot change org GHCR visibility (PATCH returns 404).
       # The package must stay public in the org Packages UI so users can pull.
