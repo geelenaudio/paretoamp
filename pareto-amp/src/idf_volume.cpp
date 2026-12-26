@@ -155,34 +155,6 @@ void applyFromCfgUnlocked() {
 
 }  // namespace
 
-const char* volProtoName(VolProto p) {
-  switch (p) {
-    case VolProto::Snapclient: return "snapclient";
-    case VolProto::AirPlay:    return "airplay";
-    case VolProto::Spotify:    return "spotify";
-    case VolProto::DLNA:       return "dlna";
-    case VolProto::Usb:        return "usb";
-    case VolProto::Bluetooth:  return "bluetooth";
-    case VolProto::TestTone:   return "test_tone";
-    default:                   return "snapclient";
-  }
-}
-
-bool volProtoFromName(const char* name, VolProto* out) {
-  if (!name || !out) return false;
-  if (std::strcmp(name, "snapclient") == 0) { *out = VolProto::Snapclient; return true; }
-  if (std::strcmp(name, "airplay") == 0)    { *out = VolProto::AirPlay; return true; }
-  if (std::strcmp(name, "spotify") == 0)    { *out = VolProto::Spotify; return true; }
-  if (std::strcmp(name, "dlna") == 0)       { *out = VolProto::DLNA; return true; }
-  if (std::strcmp(name, "usb") == 0)        { *out = VolProto::Usb; return true; }
-  if (std::strcmp(name, "bluetooth") == 0 || std::strcmp(name, "bt") == 0) {
-    *out = VolProto::Bluetooth;
-    return true;
-  }
-  if (std::strcmp(name, "test_tone") == 0)  { *out = VolProto::TestTone; return true; }
-  return false;
-}
-
 void volumeInit(geelen::AudioEngine* engine, ConfigManager* cfg) {
   s_engine = engine;
   s_cfg = cfg;

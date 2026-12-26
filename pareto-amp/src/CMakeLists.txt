@@ -13,6 +13,7 @@ idf_component_register(
   SRCS
     "idf_main.cpp"
     "audio_engine.cpp"
+    "audio_meters.cpp"
     "eq_coeffs.cpp"
     "audio_util.cpp"
     "idf_config_manager.cpp"

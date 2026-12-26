@@ -138,7 +138,8 @@ Pareto Amp is a networked I2S audio solution from [geelen.audio](https://geelen.
 ## CI and releases
 
 On push/PR, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
-native tests. Pushes to `main` also run
+native tests. Pull requests also compile all six firmware envs and SPIFFS
+images (no factory publish). Pushes to `main` also run
 [semantic-release](https://github.com/semantic-release/semantic-release).
 `feat:` / `fix:` / `BREAKING CHANGE:` commits become a `vMAJOR.MINOR.PATCH`
 tag and GitHub Release; only then does CI build and attach factory

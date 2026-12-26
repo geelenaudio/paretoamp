@@ -5,6 +5,7 @@
 // PSRAM ring, I2S out.
 
 #include "audio_engine.h"
+#include "audio_meters.h"
 #include "audio_util.h"
 #include "hal/hal_board.h"
 #include <driver/i2s_std.h>
@@ -756,63 +757,44 @@ bool AudioEngine::process() {
   return true;
 }
 
+namespace {
+OutputMeterState loadMeterState(const std::atomic<float>& peak_l, const std::atomic<float>& peak_r,
+                                const std::atomic<float>& rms_l, const std::atomic<float>& rms_r) {
+  OutputMeterState m;
+  m.peak_lin_l = peak_l.load(std::memory_order_relaxed);
+  m.peak_lin_r = peak_r.load(std::memory_order_relaxed);
+  m.rms_ms_l = rms_l.load(std::memory_order_relaxed);
+  m.rms_ms_r = rms_r.load(std::memory_order_relaxed);
+  return m;
+}
+
+void storeMeterState(const OutputMeterState& m, std::atomic<float>& peak_l, std::atomic<float>& peak_r,
+                     std::atomic<float>& rms_l, std::atomic<float>& rms_r) {
+  peak_l.store(m.peak_lin_l, std::memory_order_relaxed);
+  peak_r.store(m.peak_lin_r, std::memory_order_relaxed);
+  rms_l.store(m.rms_ms_l, std::memory_order_relaxed);
+  rms_r.store(m.rms_ms_r, std::memory_order_relaxed);
+}
+}  // namespace
+
 void AudioEngine::decayOutputMeters() {
-  constexpr float kEma = 0.08f;
-  constexpr float kPkDecay = 0.95f;
-  const float oldL = meter_rms_ms_l_.load(std::memory_order_relaxed);
-  const float oldR = meter_rms_ms_r_.load(std::memory_order_relaxed);
-  meter_rms_ms_l_.store(oldL * (1.f - kEma), std::memory_order_relaxed);
-  meter_rms_ms_r_.store(oldR * (1.f - kEma), std::memory_order_relaxed);
-  const float pL = meter_peak_lin_l_.load(std::memory_order_relaxed) * kPkDecay;
-  const float pR = meter_peak_lin_r_.load(std::memory_order_relaxed) * kPkDecay;
-  meter_peak_lin_l_.store(pL, std::memory_order_relaxed);
-  meter_peak_lin_r_.store(pR, std::memory_order_relaxed);
+  OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                      meter_rms_ms_r_);
+  ::geelen::decayOutputMeters(m);
+  storeMeterState(m, meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_, meter_rms_ms_r_);
 }
 
 void AudioEngine::updateOutputMeters(const int16_t* buf, size_t num_frames) {
-  if (!buf || num_frames == 0) return;
-  float cPkL = 0.f, cPkR = 0.f;
-  double sL = 0.0, sR = 0.0;
-  for (size_t f = 0; f < num_frames; ++f) {
-    const float x = (float)buf[f * 2] * (1.f / 32767.f);
-    const float y = (float)buf[f * 2 + 1] * (1.f / 32767.f);
-    const float ax = fabsf(x);
-    const float ay = fabsf(y);
-    if (ax > cPkL) cPkL = ax;
-    if (ay > cPkR) cPkR = ay;
-    sL += (double)x * (double)x;
-    sR += (double)y * (double)y;
-  }
-  const float invn = 1.f / (float)num_frames;
-  const float msL = (float)(sL * (double)invn);
-  const float msR = (float)(sR * (double)invn);
-  constexpr float kEma = 0.08f;
-  const float oldL = meter_rms_ms_l_.load(std::memory_order_relaxed);
-  const float oldR = meter_rms_ms_r_.load(std::memory_order_relaxed);
-  meter_rms_ms_l_.store(oldL * (1.f - kEma) + msL * kEma, std::memory_order_relaxed);
-  meter_rms_ms_r_.store(oldR * (1.f - kEma) + msR * kEma, std::memory_order_relaxed);
-  constexpr float kPkDecay = 0.95f;
-  float pL = meter_peak_lin_l_.load(std::memory_order_relaxed);
-  float pR = meter_peak_lin_r_.load(std::memory_order_relaxed);
-  pL = fmaxf(cPkL, pL * kPkDecay);
-  pR = fmaxf(cPkR, pR * kPkDecay);
-  meter_peak_lin_l_.store(pL, std::memory_order_relaxed);
-  meter_peak_lin_r_.store(pR, std::memory_order_relaxed);
+  OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                      meter_rms_ms_r_);
+  ::geelen::updateOutputMeters(m, buf, num_frames);
+  storeMeterState(m, meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_, meter_rms_ms_r_);
 }
 
 void AudioEngine::readOutputMeters(float& peak_l_db, float& peak_r_db, float& rms_l_db, float& rms_r_db) const {
-  auto toDb = [](float lin) {
-    lin = fmaxf(lin, 1e-8f);
-    return 20.f * log10f(lin);
-  };
-  const float pl = meter_peak_lin_l_.load(std::memory_order_relaxed);
-  const float pr = meter_peak_lin_r_.load(std::memory_order_relaxed);
-  const float rl = sqrtf(fmaxf(meter_rms_ms_l_.load(std::memory_order_relaxed), 0.f));
-  const float rr = sqrtf(fmaxf(meter_rms_ms_r_.load(std::memory_order_relaxed), 0.f));
-  peak_l_db = toDb(pl);
-  peak_r_db = toDb(pr);
-  rms_l_db = toDb(rl);
-  rms_r_db = toDb(rr);
+  const OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                            meter_rms_ms_r_);
+  ::geelen::readOutputMeters(m, peak_l_db, peak_r_db, rms_l_db, rms_r_db);
 }
 
 void AudioEngine::readEngineStats(uint32_t& underruns, uint32_t& overflows, uint32_t& i2s_tx_errors,

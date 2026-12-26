@@ -1,5 +1,6 @@
-# Pareto Amp CI — native tests on every push/PR. Six-board factory
-# images only when semantic-release publishes a new version on main.
+# Pareto Amp CI — native tests on every push/PR. PRs also compile all six
+# firmware envs (and SPIFFS images) without publishing a release. Six-board
+# factory images only when semantic-release publishes a new version on main.
 # Pin PlatformIO Core 6.1.19: 6.2.0 wants tool-scons 4.11.1; pioarduino
 # 55.03.37 wants 4.8.1. Those two delete/reinstall SCons mid-link and fail
 # with `No module named 'SCons.Tool.FortranCommon'`.
@@ -37,6 +38,63 @@ jobs:
 
       - name: Native unit tests
         run: pio test -e native
+        working-directory: pareto-amp
+
+  web:
+    name: Bundle SPA
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Bundle web assets
+        run: python3 scripts/build_web.py
+        working-directory: pareto-amp
+
+  firmware-pr:
+    name: firmware compile (${{ matrix.env }})
+    if: github.event_name == 'pull_request'
+    needs: native
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: amped-esp32-idf
+          - env: amped-esp32-4mb-idf
+          - env: louder-esp32-idf
+          - env: amped-esp32s3-idf
+          - env: amped-esp32s3-n16r8-idf
+          - env: louder-esp32s3-idf
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.platformio/.cache
+          key: ${{ runner.os }}-pio-6.1.19-${{ hashFiles('pareto-amp/platformio.ini') }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install PlatformIO Core
+        run: pip install --upgrade "platformio==6.1.19"
+
+      - name: Build firmware
+        run: pio run -e ${{ matrix.env }}
+        working-directory: pareto-amp
+
+      - name: Build SPIFFS image
+        run: pio run -e ${{ matrix.env }} -t buildfs
         working-directory: pareto-amp
 
   semantic:
@@ -215,4 +273,3 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: gh workflow run Pages --repo geelenaudio/flasher --ref main
-

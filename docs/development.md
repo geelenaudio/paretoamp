@@ -240,14 +240,21 @@ pio test -e native
 Runs Unity tests under `test/test_native/`. Current coverage:
 
 - `audio_util` — `gainDbToLinear` matches the ESP target's behaviour.
-- `snapcast_protocol` — base header parsing.
-- `eq_coeffs` — biquad coefficient generation matches the reference.
-- Mode FSM — USB↔USB Noop; USB↔any other RebootRequired; `nameForSource("USB")`.
+- `snapcast_protocol` — base header parsing, Hello frames, Time frames.
+- `eq_coeffs` — Bell / shelf / notch / LP / HP stages, freq/Q clamp, 48 kHz.
+- Output meters — peak hold, RMS EMA, idle decay, dB floor.
+- Identity helpers — hostname slug/valid, MAC parse, custom-MAC sanitize.
+- Volume protocol names — including the `bt` alias.
+- Mode FSM — USB↔USB Noop; USB↔any other RebootRequired (including
+  AirPlay/Spotify); AirPlay↔Spotify and AirPlay↔Snap RebootRequired;
+  `nameForSource("USB")`.
 - Event IDs — `EV_USB_*`, `EV_ARB_GRACE_EXPIRED`, `EV_SPOTIFY_IDLE_TIMEOUT`,
   and `EV_MDNS_ANNOUNCE` appended; `EV_COUNT_` is 25.
 
 The native env is also exercised in CI, so any change that breaks the
-host build will fail before flash.
+host build will fail before flash. Pull requests also compile all six
+firmware envs (`pio run`) and SPIFFS images (`buildfs`) without publishing
+a release.
 
 ## Toolchain dependencies
 
