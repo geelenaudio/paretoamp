@@ -89,7 +89,7 @@ Full walkthrough: [Operating guide](operating_guide.md).
 | ---- | ----- |
 | Volume, source, EQ, identity | Web UI on the LAN |
 | USB sound card (S3 only) | Mode → USB audio ([audio modes](audio_modes.md)) |
-| Spotify Connect | Mode → Spotify, or Auto-Switch |
+| Spotify Connect | Mode → Spotify, or Auto-Switch. Does not work with every Spotify account; see [Operating guide](operating_guide.md#airplay-and-spotify-connect) |
 | AirPlay | Mode → AirPlay, or Auto-Switch. S3 is AirPlay 2; WROVER is AirPlay 1 / RAOP |
 | Multi-room Snapcast | Snapserver on the LAN |
 | Serial log | 115200 8N1 on the same USB port |

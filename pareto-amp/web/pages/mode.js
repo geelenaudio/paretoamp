@@ -402,6 +402,9 @@ export default function Mode({ api, toast }) {
                 : ""}
             </div>
             <p style="color: var(--fg-1); margin: var(--sp-3) 0 0;">${t(blurbKey)}</p>
+            ${m.id === "spotify"
+              ? html`<p class="banner banner--warn" style="margin: var(--sp-3) 0 0;">${t("spotify.accountWarn")}</p>`
+              : ""}
             <div style="margin-top: var(--sp-4)">
               <button
                 class=${"btn" + (isActive ? "" : " btn--primary")}

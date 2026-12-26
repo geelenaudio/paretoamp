@@ -143,6 +143,8 @@ if the dispatch does not run.
 - `src/idf_usb_audio.{h,cpp}` — S3 UAC playback gadget.
 - `src/idf_airplay.{h,cpp}` — AirPlay 2 on S3, RAOP / AirPlay 1 on WROVER.
 - `src/idf_spotify.{h,cpp}` — on-device Spotify Connect (`cspot`).
+  Playback depends on the Spotify account; see
+  [Operating guide](operating_guide.md#airplay-and-spotify-connect).
 - `src/idf_audio_arbitrator.{h,cpp}` — Auto-Switch between USB / Snapcast
   and AirPlay / Spotify / DLNA.
 - `src/idf_volume.{h,cpp}` — Master vs protocol soft volume, mute, encoder

@@ -130,7 +130,7 @@ Pareto Amp is a networked I2S audio solution from [geelen.audio](https://geelen.
 - **USB audio** – S3 boards enumerate as a UAC playback gadget (computer sound card). WROVER USB is UART-only. See [docs/audio_modes.md](docs/audio_modes.md)
 - **Network (Snapclient)** – Snapcast client; pair with `snapserver` + `librespot`
 - **AirPlay** – AirPlay 2 on S3, AirPlay 1 / RAOP on WROVER
-- **Spotify Connect** – on-device `cspot` receiver
+- **Spotify Connect** – on-device `cspot` receiver. Playback depends on the Spotify account; newer accounts often cannot play. See [Operating guide](docs/operating_guide.md#airplay-and-spotify-connect)
 - **Parametric EQ** – Amped: 10-band software PEQ + software volume, **always ganged** (one curve on both channels). Independent L/R software curves are out of scope: the stereo cascade already fills most of Core 1 on Amped-WROVER. Louder: 15-band TAS hardware PEQ per channel + hardware volume, optional Unlink. Details: [docs/eq.md](docs/eq.md).
 - **Web control panel** – volume, source, EQ, WiFi setup, factory reset
 - **WiFi** – validate-then-commit onboarding, STA with AP fallback, captive portal at 192.168.4.1

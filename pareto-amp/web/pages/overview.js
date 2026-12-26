@@ -62,6 +62,16 @@ function rssiToPct(rssi) {
   return Math.max(0, Math.min(100, Math.round(pct)));
 }
 
+function spotifyAccountWarnVisible(state, mode) {
+  if (!state || state.supports_spotify === false) return false;
+  if (mode === "spotify" || state.active_owner === "spotify") return true;
+  const mixOn = !state.mixer || state.mixer.spotify !== false;
+  if (!mixOn) return false;
+  if ((mode === "snapclient" || state.source === 1) && state.auto_switch !== false) return true;
+  if ((mode === "usb" || state.source === 4) && state.usb_auto_switch) return true;
+  return false;
+}
+
 function modeLabel(mode, state) {
   if (mode === "bluetooth") return t("ov.mode.bt");
   if (mode === "snapclient") return t("ov.mode.snap");
@@ -267,6 +277,9 @@ export default function Overview({ api, navigate, toast }) {
     <h1 class="page__title">${t("ov.title")}</h1>
     <p class="page__subtitle">${t("ov.subtitle", { name: state.device_name || t("ov.thisDev") })}</p>
     ${metricsErr ? html`<p class="banner banner--warn" style="margin-bottom:var(--sp-4)">${t("ov.metricsErr", { err: metricsErr })}</p>` : ""}
+    ${spotifyAccountWarnVisible(state, mode)
+      ? html`<p class="banner banner--warn" style="margin-bottom:var(--sp-4)">${t("spotify.accountWarn")}</p>`
+      : ""}
 
     <div class="grid">
       <div class="card card--metric">

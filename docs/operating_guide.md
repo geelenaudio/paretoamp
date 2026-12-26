@@ -62,7 +62,7 @@ Details: [audio_modes.md](audio_modes.md), [wifi_onboarding.md](wifi_onboarding.
 | USB audio | Computer / phone as a 48 kHz UAC speaker | S3 only |
 | Snapcast | Snapserver on the LAN (`:1704`) | all |
 | AirPlay | AirPlay 2 on S3, AirPlay 1 / RAOP on WROVER | all |
-| Spotify Connect | Spotify app, on-device `cspot` | all |
+| Spotify Connect | Spotify app, on-device `cspot` (not every account) | all |
 | DLNA | UPnP controller | all |
 | Test tone | On-device generator | all |
 
@@ -118,7 +118,9 @@ The last paired phone can reconnect after the window closes.
 3. Saving host/port reconnects without a reboot.
 
 On-device Spotify Connect does not need librespot. Snapcast + librespot
-remains available if you prefer that path.
+remains available if you prefer that path. Both paths use the same
+older Spotify playback method, so an account that cannot play on the
+device usually cannot play through librespot either.
 
 ## AirPlay and Spotify Connect
 
@@ -131,6 +133,17 @@ boards run **AirPlay 1 / RAOP** on port 5000. AirPlay 2 stays off those
 chips because HAP, PTP, FairPlay, and the buffered receiver are too
 heavy for that CPU and RAM budget. The Web UI reads `airplay_version`
 from `/api/state` and labels the board accordingly.
+
+On-device Spotify Connect does **not** work with every Spotify account.
+Discovery and login can succeed even when playback cannot. Spotify is
+phasing out the older audio-key method this receiver uses. Accounts that
+still receive those keys can play. Newer accounts, and some accounts
+that have not used a compatible device recently, typically connect and
+then skip every track. The serial log then shows `Failed to get audio
+key`. There is no firmware setting that restores playback for a blocked
+account. Use an older account that still plays, or play Spotify on a
+phone or computer and send that audio over AirPlay, USB, Bluetooth, or
+Snapcast.
 
 ## DLNA / UPnP
 
@@ -177,3 +190,15 @@ A Play that arrives during the boot clip waits for the prompt to finish.
 
 Mode changes reboot the device. Wait about **15 seconds** and reload the
 Web UI.
+
+### Spotify Connect appears, but tracks skip
+
+- The speaker can show up in the Spotify app even when this account
+  cannot play on the device.
+- Check the serial log for `Failed to get audio key` after
+  `Received packet, command: 14`. That is Spotify refusing the track
+  key, not a Wi-Fi or volume problem.
+- Try an older Spotify account. If that account plays, the firmware is
+  fine and the first account is blocked from this playback method.
+- Play Spotify on a phone or computer and send the audio over AirPlay,
+  USB, Bluetooth, or Snapcast.

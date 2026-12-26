@@ -626,6 +626,9 @@ function ProtocolVolumeRow({
             toast(String(e), "err");
           }
         }} />
+      ${def.key === "spotify"
+        ? html`<p class="banner banner--warn" style="margin: var(--sp-3) 0 0;">${t("spotify.accountWarn")}</p>`
+        : ""}
     </div>
   `;
 }

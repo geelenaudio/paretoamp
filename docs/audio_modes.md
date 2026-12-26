@@ -170,6 +170,8 @@ S3 boards run AirPlay 2 on `:7000` (`supports_airplay`, `airplay_version: 2`). R
 
 On-device `cspot` advertises `_spotify-connect._tcp` and serves `/spotify_info`. Dedicated Spotify mode starts the stack at boot. With Auto-Switch, Spotify can preempt Snapcast or USB; idle disconnect defaults to `5 s`.
 
+Playback is account-dependent. `cspot` uses Spotify’s older Mercury audio-key path. Spotify is phasing that path out, so some accounts (especially newer ones) can discover the speaker and start a session, then fail with `Failed to get audio key` and skip tracks. See [Operating guide — Spotify Connect](operating_guide.md#airplay-and-spotify-connect).
+
 ### Test tone
 
 The test-tone task is spawned only after the voice boot pair drains, so
