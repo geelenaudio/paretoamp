@@ -12,12 +12,12 @@
 
 #include "audio_engine.h"
 #include "idf_config_manager.h"
+#include "idf_volume.h"
 #include "idf_identity.h"
 #include "idf_events.h"
 #include "idf_led.h"
 #include "idf_state_stream.h"
 #include "idf_voice_feedback.h"
-#include "hal/dac.h"
 
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -349,14 +349,14 @@ static void apply_deferred_volume_(geelen::AudioEngine* engine) {
   const int v = s_phone_vol_pct.exchange(-1, std::memory_order_relaxed);
   if (v >= 0 && engine) {
     const bool muted = s_cfg && s_cfg->isMuted();
-    if (geelen_hal::dacHasHwVolume()) {
-      engine->setVolumeLR(100, 100);
-      engine->setMuted(muted);
-      geelen_hal::dacSetVolume(muted ? 0 : static_cast<uint8_t>(v));
-    } else {
-      engine->setVolumeLR(static_cast<uint8_t>(v), static_cast<uint8_t>(v));
-    }
-    ledShowVolume(static_cast<uint8_t>(v), muted);
+    // Route through the volume coordinator so Master * protocol gain stays
+    // consistent. Bluetooth has no stored soft-volume slot; the coordinator
+    // forces soft_volume=100% / mute-off while BT is the active source.
+    // Live apply does not persist, so GET /api/volume keeps stored L/R and
+    // phone AVRCP remains volume.live until the rocker settles.
+    s_avrcp_from_phone.store(true, std::memory_order_relaxed);
+    volumeOnEncoderMasterLive(static_cast<uint8_t>(v), muted);
+    s_avrcp_from_phone.store(false, std::memory_order_relaxed);
     s_vol_persist.store(v, std::memory_order_relaxed);
     s_vol_persist_deadline_us.store(esp_timer_get_time() + kVolPersistUs,
                                     std::memory_order_relaxed);

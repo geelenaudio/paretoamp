@@ -27,8 +27,10 @@ body:
       label: Boards this would affect
       multiple: true
       options:
-        - Amped-ESP32 (WROVER)
-        - Amped-ESP32-S3
+        - Amped-ESP32 (WROVER 8 MB)
+        - Amped-ESP32 (WROVER 4 MB)
+        - Amped-ESP32-S3 (N8R8)
+        - Amped-ESP32-S3 (N16R8)
         - Louder-ESP32 / Plus (WROVER)
         - Louder-ESP32-S3
         - All boards

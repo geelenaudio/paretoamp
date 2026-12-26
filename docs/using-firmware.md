@@ -15,17 +15,20 @@ To change the code instead, see [Development](development.md) and
 
 ## 1. Pick the file for your board
 
-| Board | SoC | File | `--chip` |
-| ----- | --- | ---- | -------- |
-| Amped-ESP32 | ESP32-WROVER | `pareto-amp-amped-esp32-vX.Y.Z.bin` | `esp32` |
-| Louder-ESP32 / Plus | ESP32-WROVER + TAS58xx | `pareto-amp-louder-esp32-vX.Y.Z.bin` | `esp32` |
-| Amped-ESP32-S3 | ESP32-S3 | `pareto-amp-amped-esp32s3-vX.Y.Z.bin` | `esp32s3` |
-| Louder-ESP32-S3 | ESP32-S3 + TAS58xx | `pareto-amp-louder-esp32s3-vX.Y.Z.bin` | `esp32s3` |
+| Board | SoC | File | `--chip` | AirPlay |
+| ----- | --- | ---- | -------- | ------- |
+| Amped-ESP32 | ESP32-WROVER 8 MB | `pareto-amp-amped-esp32-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Amped-ESP32 4 MB | ESP32-WROVER 4 MB | `pareto-amp-amped-esp32-4mb-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Louder-ESP32 / Plus | ESP32-WROVER + TAS58xx | `pareto-amp-louder-esp32-vX.Y.Z.bin` | `esp32` | AirPlay 1 / RAOP |
+| Amped-ESP32-S3 | ESP32-S3 N8R8 | `pareto-amp-amped-esp32s3-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
+| Amped-ESP32-S3 N16R8 | ESP32-S3 16 MB | `pareto-amp-amped-esp32s3-n16r8-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
+| Louder-ESP32-S3 | ESP32-S3 + TAS58xx | `pareto-amp-louder-esp32s3-vX.Y.Z.bin` | `esp32s3` | AirPlay 2 |
 
 `X.Y.Z` is the release tag without the `v` (About on the device shows the
 same string). Amped and Louder images are **not** interchangeable: an Amped
 image never talks to the TAS, so EQ stays software if you flash it onto a
-Louder board.
+Louder board. Regular ESP32 images run AirPlay 1 / RAOP only. AirPlay 2
+needs an ESP32-S3 image.
 
 Pinouts: [hardware](hardware/README.md).
 
@@ -54,29 +57,31 @@ tap **RESET**, release **BOOT**. WROVER boards usually reset themselves
 over USB-serial.
 
 ```sh
-# ESP32 (Amped or Louder WROVER)
+# ESP32 WROVER — pick the filename from the table above
 esptool --chip esp32 --port /dev/ttyUSB0 write-flash 0x0 pareto-amp-amped-esp32-vX.Y.Z.bin
 
-# ESP32-S3 (Amped or Louder S3)
+# ESP32-S3 — pick the filename from the table above
 esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 pareto-amp-amped-esp32s3-vX.Y.Z.bin
 ```
 
-Replace the filename with the Louder image when that is your hardware.
-When it finishes, tap RESET (or power-cycle).
+Use the 4 MB or N16R8 filename when that is your module. An 8 MB image
+on a 4 MB chip, or an N16R8 image on N8R8, is the wrong flash layout
+and pin map. When the write finishes, tap RESET (or power-cycle).
 
 ## 4. First boot
 
 1. After a few seconds you should hear **Wi-Fi not connected** and a mode
-   clip (Bluetooth / Snapcast / …), unless voice feedback is off.
+   clip, unless voice feedback is off or this is the 4 MB image without
+   voice MP3s.
 2. Join the open hotspot **Geelen-Audio** (no password).
 3. The phone often pops a captive sheet. If it does not, open
    [http://192.168.4.1/](http://192.168.4.1/).
 4. Pick your home Wi-Fi, enter the password, save. Wrong passwords stay on
    the portal; a success reboots onto the LAN.
 
-Then open `http://geelen-audio.local/` (or the DHCP IP). The device
-advertises Bluetooth as **Pareto Amp**. Full walkthrough: [Operating
-guide](operating_guide.md).
+Then open `http://geelen-audio.local/` (or the DHCP IP). WROVER boards
+advertise Bluetooth as **Pareto Amp**. S3 boards start in USB audio.
+Full walkthrough: [Operating guide](operating_guide.md).
 
 ## After that
 
@@ -84,6 +89,8 @@ guide](operating_guide.md).
 | ---- | ----- |
 | Volume, source, EQ, identity | Web UI on the LAN |
 | USB sound card (S3 only) | Mode → USB audio ([audio modes](audio_modes.md)) |
-| Spotify / multi-room | Snapcast on the LAN, not on-device Connect |
+| Spotify Connect | Mode → Spotify, or Auto-Switch. Does not work with every Spotify account; see [Operating guide](operating_guide.md#airplay-and-spotify-connect) |
+| AirPlay | Mode → AirPlay, or Auto-Switch. S3 is AirPlay 2; WROVER is AirPlay 1 / RAOP |
+| Multi-room Snapcast | Snapserver on the LAN |
 | Serial log | 115200 8N1 on the same USB port |
 | Bug or idea | [Contributing](../CONTRIBUTING.md) |

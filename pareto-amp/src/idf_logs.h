@@ -5,10 +5,13 @@
 //   2. a FreeRTOS ring buffer consumed by the SSE handler.
 //
 // The ring buffer holds N most-recent formatted lines. On SSE connect the
-// handler replays the snapshot, then blocks on the ring for new entries.
-// A single-subscriber rule is enforced by CAS on a flag so an accidental
-// second EventSource doesn't fan out logs to both (which would split the
-// buffer unpredictably).
+// handler replays the current ring contents, then blocks on the ring for
+// new entries.
+//
+// Only one subscriber is active at a time. A new `/api/logs/stream`
+// connection bumps a monotonic epoch; the previous streaming task sees
+// the drift and exits (last-writer-wins). That lets a fresh reload take
+// over even if a stale tab is still holding a half-dead socket.
 //
 // Storage shape is "raw lines" rather than parsed {level, tag, msg}
 // structs: we hand the client everything the UART saw and let the JS
@@ -22,6 +25,16 @@ namespace geelen_idf {
 
 // Installs the vprintf hook. Safe to call multiple times (idempotent).
 void logsInit();
+
+// Enable/disable forwarding normal ESP_LOGx lines to UART0 (onboard green TX LED).
+// When disabled, Web UI SSE logs continue working and encoder hold override blinks remain active.
+void logsSetUartEnabled(bool enabled);
+bool logsGetUartEnabled();
+
+// Enable/disable per-step knob/UAC/protocol volume & mute logs (default false
+// to prevent TinyUSB control-path stalls during USB knob stepping).
+void logsSetKnobEnabled(bool enabled);
+bool logsGetKnobEnabled();
 
 // Register the SSE endpoint under /api/logs/stream. Called from
 // registerApiHandlers once the ring is alive.

@@ -4,6 +4,8 @@
 // ESP-IDF ConfigManager implementation (NVS + esp_littlefs).
 
 #include "idf_config_manager.h"
+#include "idf_airplay.h"
+#include "idf_spotify.h"
 #include "idf_identity.h"
 #include "hal/hal_board.h"
 
@@ -17,6 +19,8 @@
 #include "esp_vfs.h"
 #include "esp_spiffs.h"
 
+#include "freertos/semphr.h"
+
 #include <cstring>
 #include <cstdio>
 #include <cmath>
@@ -25,6 +29,13 @@
 namespace geelen_idf {
 
 static const char* TAG = "Config";
+
+static uint8_t clampEqActiveBands(uint8_t n) {
+  if (n < 1) n = 1;
+  const uint8_t maxb = (uint8_t)HAL_EQ_MAX_BANDS_ACTIVE;
+  if (n > maxb) n = maxb;
+  return n;
+}
 
 // NVS keys — keep names <=15 chars (NVS API limit).
 static const char* NVS_NAMESPACE         = "geelen";
@@ -45,6 +56,70 @@ static const char* NVS_KEY_LEGACY_SPOTIFY = "spotify_js";
 static const char* NVS_KEY_VOL_L         = "vol_l";
 static const char* NVS_KEY_VOL_R         = "vol_r";
 static const char* NVS_KEY_MUTED         = "muted";
+static const char* NVS_KEY_VOL_MODE      = "vol_mode";
+static const char* NVS_KEY_INIT_SNAP     = "init_snap";
+static const char* NVS_KEY_INIT_AP       = "init_ap";
+static const char* NVS_KEY_INIT_SPOT     = "init_spot";
+static const char* NVS_KEY_INIT_DLNA     = "init_dlna";
+static const char* NVS_KEY_ARB_GRACE_MS  = "arb_mute_ms";
+static const char* NVS_KEY_LEGACY_GRACE  = "arb_grace_ms";
+static const char* NVS_KEY_SNAP_IDLE_S   = "snap_idle_s";
+static const char* NVS_KEY_AP_IDLE_S     = "ap_idle_s";
+static const char* NVS_KEY_SPOT_IDLE_S   = "spot_idle_s";
+static const char* NVS_KEY_ENC_DBL_MS    = "enc_dbl_ms";
+static const char* NVS_KEY_ENC_HOLD_MS   = "enc_hold_ms";
+static const char* NVS_KEY_ENC_TAP2_ACT  = "enc_act_2";
+static const char* NVS_KEY_ENC_TAP3_ACT  = "enc_act_3";
+static const char* NVS_KEY_ENC_TAP4_ACT  = "enc_act_4";
+static const char* NVS_KEY_ENC_STEP_MST  = "enc_step_mst";
+static const char* NVS_KEY_ENC_STEP_SNP  = "enc_step_snp";
+static const char* NVS_KEY_ENC_STEP_AP   = "enc_step_ap";
+static const char* NVS_KEY_ENC_STEP_SPT  = "enc_step_spt";
+static const char* NVS_KEY_ENC_STEP_DLN  = "enc_step_dln";
+static const char* NVS_KEY_ENC_STEP_USB  = "enc_step_usb";
+static const char* NVS_KEY_ZERO_MUTE     = "zero_mute";
+static constexpr uint8_t kDefaultZeroMuteMask = (1u << 2) | (1u << 4);  // VolProto::Spotify | VolProto::Usb
+static constexpr uint8_t kValidZeroMuteMask   = 0x1Fu;      // 5 protocols (0..4)
+
+const char* mediaActionName(MediaAction a) {
+  switch (a) {
+    case MediaAction::Pause: return "pause";
+    case MediaAction::Next:  return "next";
+    case MediaAction::Prev:  return "prev";
+    case MediaAction::Stop:  return "stop";
+    case MediaAction::Off:
+    default:                 return "off";
+  }
+}
+
+bool parseMediaActionStr(const char* s, MediaAction* out) {
+  if (!s || !out) return false;
+  if (!strcmp(s, "off") || !strcmp(s, "none")) { *out = MediaAction::Off; return true; }
+  if (!strcmp(s, "pause") || !strcmp(s, "play_pause") || !strcmp(s, "toggle")) {
+    *out = MediaAction::Pause; return true;
+  }
+  if (!strcmp(s, "next") || !strcmp(s, "skip")) { *out = MediaAction::Next; return true; }
+  if (!strcmp(s, "prev") || !strcmp(s, "previous") || !strcmp(s, "back")) {
+    *out = MediaAction::Prev; return true;
+  }
+  if (!strcmp(s, "stop")) { *out = MediaAction::Stop; return true; }
+  return false;
+}
+
+static MediaAction sanitizeMediaAction(uint8_t raw, MediaAction fallback) {
+  return (raw <= static_cast<uint8_t>(MediaAction::Prev)) ? static_cast<MediaAction>(raw) : fallback;
+}
+
+static uint8_t sanitizeEncStep(uint8_t pct, bool even_usb) {
+  if (even_usb) {
+    if (pct <= 2u) return 2u;
+    if (pct >= 20u) return 20u;
+    return static_cast<uint8_t>((pct + 1u) & ~1u);
+  }
+  if (pct < 1u) return 1u;
+  if (pct > 50u) return 50u;
+  return pct;
+}
 static const char* NVS_KEY_CH_MODE       = "ch_mode";
 static const char* NVS_KEY_CH_L_ON       = "ch_l_on";
 static const char* NVS_KEY_CH_R_ON       = "ch_r_on";
@@ -53,6 +128,29 @@ static const char* NVS_KEY_LED_G         = "led_g";
 static const char* NVS_KEY_LED_B         = "led_b";
 static const char* NVS_KEY_LED_BRI       = "led_bri";
 static const char* NVS_KEY_LED_USER      = "led_user";
+static const char* NVS_KEY_LED_MODE      = "led_mode";
+static const char* NVS_KEY_LED_PAT       = "led_pat";
+static const char* NVS_KEY_LED_MAP       = "led_map";
+
+static constexpr LedRgb kDefaultLedProtoColors[static_cast<size_t>(LedProtoSlot::kCount)] = {
+  {0x2B, 0x98, 0x00},  // Spotify     #2B9800
+  {0x00, 0x4B, 0xBE},  // AirPlay     #004BBE
+  {0x63, 0x00, 0xC6},  // DLNA/UPnP   #6300C6
+  {0xC5, 0x50, 0x00},  // Snapclient  #C55000
+  {0xC0, 0x98, 0x00},  // USB Audio   #C09800
+  {0xC4, 0x00, 0x00},  // Muted       #C40000
+};
+
+static void loadDefaultLedSteering(Config& cfg) {
+  cfg.led_r = 255;
+  cfg.led_g = 255;
+  cfg.led_b = 255;
+  cfg.led_bri = 31;
+  cfg.led_color_mode = LedColorMode::Protocol;
+  cfg.led_user = false;
+  cfg.led_pattern = LedPattern::Static;
+  memcpy(cfg.led_proto_colors, kDefaultLedProtoColors, sizeof(cfg.led_proto_colors));
+}
 // Single-layer PEQ storage. Legacy dual-layer keys (`eq_cal*`, `eq_pref*`)
 // are read on load and migrated into `eq_bands`; the writer only touches
 // the new key set below.
@@ -79,8 +177,18 @@ static const char* NVS_KEY_BT_WIPE       = "bt_wipe";
 static const char* NVS_KEY_STA_MAC       = "sta_mac";
 static const char* NVS_KEY_BT_MAC        = "bt_mac";
 static const char* NVS_KEY_DLNA_ON       = "dlna_on";
+static const char* NVS_KEY_AUTO_SW       = "auto_sw";
+static const char* NVS_KEY_USB_ASW       = "usb_asw";
+static const char* NVS_KEY_ARB_AP        = "arb_ap";
+static const char* NVS_KEY_ARB_DLNA      = "arb_dlna";
+static const char* NVS_KEY_ARB_SPOT      = "arb_spot";
+static const char* NVS_KEY_ARB_SNAP      = "arb_snap";
 static const char* NVS_KEY_VOICE_FB     = "voice_fb";
+static const char* NVS_KEY_AUDIO_LOG    = "audio_log";
+static const char* NVS_KEY_UART_LOG     = "uart_log";
+static const char* NVS_KEY_KNOB_LOG     = "knob_log";
 static const char* NVS_KEY_WIFI_PS      = "wifi_ps";
+static const char* NVS_KEY_WIFI_AP_REC  = "wifi_ap_rec";
 static const char* NVS_KEY_TT_FREQ     = "tt_freq";
 static const char* NVS_KEY_TT_AMP      = "tt_amp";
 static const char* NVS_KEY_TT_PAN      = "tt_pan";
@@ -97,6 +205,12 @@ constexpr uint8_t D_NET = 4;
 constexpr uint8_t D_TESTTONE = 8;
 
 static unsigned long cfgWallMs() { return (unsigned long)(esp_timer_get_time() / 1000ULL); }
+
+struct CfgGuard {
+  const ConfigManager& cfg;
+  explicit CfgGuard(const ConfigManager& c) : cfg(c) { cfg.lock(); }
+  ~CfgGuard() { cfg.unlock(); }
+};
 }  // namespace
 
 static const char* MOUNT_POINT = "/spiffs";
@@ -143,7 +257,18 @@ static void mountSpiffsOnce() {
   mounted = true;
 }
 
+void ConfigManager::lock() const {
+  auto* m = static_cast<SemaphoreHandle_t>(mutex_);
+  if (m) xSemaphoreTakeRecursive(m, portMAX_DELAY);
+}
+
+void ConfigManager::unlock() const {
+  auto* m = static_cast<SemaphoreHandle_t>(mutex_);
+  if (m) xSemaphoreGiveRecursive(m);
+}
+
 ConfigManager::ConfigManager() {
+  mutex_ = xSemaphoreCreateRecursiveMutex();
   snapcast_host_[0] = '\0';
   wifi_ssid_[0] = '\0';
   wifi_pass_[0] = '\0';
@@ -211,21 +336,38 @@ void ConfigManager::loadDefaults() {
   config_.vol_l = VOLUME_DEFAULT;
   config_.vol_r = VOLUME_DEFAULT;
   config_.muted = false;
+  config_.volume_mode = VolumeMode::Software;
+  config_.init_vol_snap = 20;
+  config_.init_vol_airplay = 20;
+  config_.init_vol_spotify = 20;
+  config_.init_vol_dlna = 50;
+  config_.arb_grace_ms = 4000;
+  config_.snap_idle_sec = 1;
+  config_.airplay_idle_sec = 120;
+  config_.spotify_idle_sec = 5;
+  config_.enc_double_click_ms = 400;
+  config_.enc_hold_ms = 200;
+  config_.enc_tap2_action = MediaAction::Next;
+  config_.enc_tap3_action = MediaAction::Prev;
+  config_.enc_tap4_action = MediaAction::Pause;
+  config_.enc_step_master = 10;
+  config_.enc_step_snap = 5;
+  config_.enc_step_airplay = 5;
+  config_.enc_step_spotify = 5;
+  config_.enc_step_dlna = 5;
+  config_.enc_step_usb = 10;
+  config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
-  config_.led_r = 255;
-  config_.led_g = 255;
-  config_.led_b = 255;
-  config_.led_bri = 0;
-  config_.led_user = false;
+  loadDefaultLedSteering(config_);
   config_.preset_id = 0;
   for (size_t i = 0; i < EQ_BANDS; i++) config_.eq_gains[i] = FIXED_PRESET_EQ[0][i];
   loadDefaultEqBands(config_.eq_bands);
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
-  config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_on = false;
+  config_.eq_active_bands = clampEqActiveBands((uint8_t)PARAMETRIC_BANDS);
+  config_.eq_on = true;
   config_.eq_active_slot = 0xFF;  // "unsaved / modified"
   config_.eq_hr_mode = HeadroomMode::Auto;
   config_.eq_hr_manual_db = 0.0f;
@@ -240,10 +382,26 @@ void ConfigManager::loadDefaults() {
   memset(sta_mac_, 0, sizeof(sta_mac_));
   memset(bt_mac_, 0, sizeof(bt_mac_));
   config_.dlna_on = false;
+  config_.auto_switch_enabled = true;
+  config_.usb_auto_switch = true;
+  config_.arb_mix_airplay = true;
+  config_.arb_mix_dlna = true;
+  config_.arb_mix_spotify = true;
+  config_.arb_mix_snap = true;
   config_.voice_feedback = true;
+  config_.audio_stats_log = false;
+  config_.uart_logs = false;
+  config_.knob_logs = false;
   config_.wifi_ps = WifiPsMode::None;
+  config_.wifi_ap_auto_reconnect = true;
 
+#if HAL_HAS_USB_AUDIO
+  audio_source_ = AudioSource::Usb;
+#elif CONFIG_BT_ENABLED
   audio_source_ = AudioSource::Bluetooth;
+#else
+  audio_source_ = AudioSource::Network;
+#endif
   snapcast_host_[0] = '\0';
   snapcast_port_ = SNAPCAST_PORT_DEFAULT;
   wifi_ssid_[0] = '\0';
@@ -266,6 +424,7 @@ void ConfigManager::ensurePresetsDir() {
 }
 
 bool ConfigManager::begin() {
+  CfgGuard cfg_guard(*this);
   if (initialized_) return true;
 
   esp_err_t err = nvs_flash_init();
@@ -326,6 +485,83 @@ bool ConfigManager::load() {
   if (nvs_get_u8(h, NVS_KEY_VOL_L, &tmp8) == ESP_OK) config_.vol_l = tmp8;
   if (nvs_get_u8(h, NVS_KEY_VOL_R, &tmp8) == ESP_OK) config_.vol_r = tmp8;
   config_.muted = nvsGetBool(h, NVS_KEY_MUTED, false);
+  if (nvs_get_u8(h, NVS_KEY_VOL_MODE, &tmp8) == ESP_OK && tmp8 <= 1u) {
+    config_.volume_mode = (VolumeMode)tmp8;
+  }
+  const auto load_init_vol = [&](const char* key, int8_t& out) {
+    uint8_t raw = 255;
+    if (nvs_get_u8(h, key, &raw) == ESP_OK) {
+      out = (raw <= VOLUME_MAX) ? (int8_t)raw : -1;
+    }
+  };
+  load_init_vol(NVS_KEY_INIT_SNAP, config_.init_vol_snap);
+  load_init_vol(NVS_KEY_INIT_AP, config_.init_vol_airplay);
+  load_init_vol(NVS_KEY_INIT_SPOT, config_.init_vol_spotify);
+  load_init_vol(NVS_KEY_INIT_DLNA, config_.init_vol_dlna);
+  uint32_t grace_raw = 0;
+  uint16_t legacy_grace_u16 = 0;
+  if (nvs_get_u32(h, NVS_KEY_ARB_GRACE_MS, &grace_raw) == ESP_OK) {
+    if (grace_raw < 1000u) grace_raw = 1000u;
+    if (grace_raw > 1200000u) grace_raw = 1200000u;
+    config_.arb_grace_ms = grace_raw;
+  } else if (nvs_get_u16(h, NVS_KEY_LEGACY_GRACE, &legacy_grace_u16) == ESP_OK) {
+    uint32_t v = legacy_grace_u16;
+    if (v < 1000u) v = 1000u;
+    if (v > 1200000u) v = 1200000u;
+    config_.arb_grace_ms = v;
+  }
+  const auto load_idle_range = [&](const char* key, uint16_t& out, uint16_t min_s, uint16_t max_s) {
+    uint16_t raw = 0;
+    if (nvs_get_u16(h, key, &raw) == ESP_OK) {
+      if (raw > 0) {
+        if (raw < min_s) raw = min_s;
+        if (raw > max_s) raw = max_s;
+      }
+      out = raw;
+    }
+  };
+  load_idle_range(NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec, 1u, 600u);
+  load_idle_range(NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec, 30u, 3600u);
+  load_idle_range(NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec, 1u, 600u);
+  {
+    uint16_t raw = 0;
+    if (nvs_get_u16(h, NVS_KEY_ENC_DBL_MS, &raw) == ESP_OK) {
+      if (raw < 100u) raw = 100u;
+      if (raw > 2000u) raw = 2000u;
+      config_.enc_double_click_ms = raw;
+    }
+    if (nvs_get_u16(h, NVS_KEY_ENC_HOLD_MS, &raw) == ESP_OK) {
+      if (raw < 150u) raw = 150u;
+      if (raw > 3000u) raw = 3000u;
+      config_.enc_hold_ms = raw;
+    }
+  }
+  {
+    uint8_t a = 0;
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP2_ACT, &a) == ESP_OK) {
+      config_.enc_tap2_action = sanitizeMediaAction(a, MediaAction::Next);
+    }
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP3_ACT, &a) == ESP_OK) {
+      config_.enc_tap3_action = sanitizeMediaAction(a, MediaAction::Prev);
+    }
+    if (nvs_get_u8(h, NVS_KEY_ENC_TAP4_ACT, &a) == ESP_OK) {
+      config_.enc_tap4_action = sanitizeMediaAction(a, MediaAction::Pause);
+    }
+  }
+  const auto load_step = [&](const char* key, uint8_t& out, bool even_usb) {
+    if (nvs_get_u8(h, key, &tmp8) == ESP_OK) {
+      out = sanitizeEncStep(tmp8, even_usb);
+    }
+  };
+  load_step(NVS_KEY_ENC_STEP_MST, config_.enc_step_master, false);
+  load_step(NVS_KEY_ENC_STEP_SNP, config_.enc_step_snap, false);
+  load_step(NVS_KEY_ENC_STEP_AP,  config_.enc_step_airplay, false);
+  load_step(NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify, false);
+  load_step(NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna, false);
+  load_step(NVS_KEY_ENC_STEP_USB, config_.enc_step_usb, true);
+  if (nvs_get_u8(h, NVS_KEY_ZERO_MUTE, &tmp8) == ESP_OK) {
+    config_.zero_mute_mask = tmp8 & kValidZeroMuteMask;
+  }
 
   if (nvs_get_u8(h, NVS_KEY_CH_MODE, &tmp8) == ESP_OK)
     config_.stereo_mode = (tmp8 == 1) ? StereoMode::Mono : StereoMode::Stereo;
@@ -338,6 +574,28 @@ bool ConfigManager::load() {
     config_.led_bri = tmp8 > 100 ? 100 : tmp8;
   }
   config_.led_user = nvsGetBool(h, NVS_KEY_LED_USER, false);
+  if (nvs_get_u8(h, NVS_KEY_LED_MODE, &tmp8) == ESP_OK) {
+    if (tmp8 <= static_cast<uint8_t>(LedColorMode::Rainbow)) {
+      config_.led_color_mode = static_cast<LedColorMode>(tmp8);
+    }
+  } else if (config_.led_user) {
+    config_.led_color_mode = (config_.led_bri == 0) ? LedColorMode::Off : LedColorMode::Solid;
+#if CONFIG_IDF_TARGET_ESP32S3
+  } else if (config_.led_bri == 0) {
+    config_.led_bri = 31;
+#endif
+  }
+  if (nvs_get_u8(h, NVS_KEY_LED_PAT, &tmp8) == ESP_OK &&
+      tmp8 <= static_cast<uint8_t>(LedPattern::Breathing)) {
+    config_.led_pattern = static_cast<LedPattern>(tmp8);
+  }
+  {
+    size_t map_len = sizeof(config_.led_proto_colors);
+    if (nvs_get_blob(h, NVS_KEY_LED_MAP, config_.led_proto_colors, &map_len) != ESP_OK ||
+        map_len != sizeof(config_.led_proto_colors)) {
+      memcpy(config_.led_proto_colors, kDefaultLedProtoColors, sizeof(config_.led_proto_colors));
+    }
+  }
 
   if (nvs_get_u8(h, NVS_KEY_PRESET, &config_.preset_id) != ESP_OK) ok = false;
 
@@ -483,6 +741,15 @@ bool ConfigManager::load() {
       markDirtyEq();
     }
   }
+  {
+    const uint8_t clamped = clampEqActiveBands(config_.eq_active_bands);
+    if (clamped != config_.eq_active_bands) {
+      ESP_LOGW(TAG, "Clamping eq_nb %u -> %u (board max)",
+               (unsigned)config_.eq_active_bands, (unsigned)clamped);
+      config_.eq_active_bands = clamped;
+      markDirtyEq();
+    }
+  }
 
   // Active preset slot.
   if (nvs_get_u8(h, NVS_KEY_EQ_SLOT, &tmp8) == ESP_OK) {
@@ -549,23 +816,57 @@ bool ConfigManager::load() {
   }
 
   config_.dlna_on = nvsGetBool(h, NVS_KEY_DLNA_ON, false);
+  config_.auto_switch_enabled = nvsGetBool(h, NVS_KEY_AUTO_SW, true);
+  config_.usb_auto_switch = nvsGetBool(h, NVS_KEY_USB_ASW, true);
+  config_.arb_mix_airplay = nvsGetBool(h, NVS_KEY_ARB_AP, true);
+  config_.arb_mix_dlna = nvsGetBool(h, NVS_KEY_ARB_DLNA, true);
+  config_.arb_mix_spotify = nvsGetBool(h, NVS_KEY_ARB_SPOT, true);
+  config_.arb_mix_snap = nvsGetBool(h, NVS_KEY_ARB_SNAP, true);
   config_.voice_feedback = nvsGetBool(h, NVS_KEY_VOICE_FB, true);
+  config_.audio_stats_log = nvsGetBool(h, NVS_KEY_AUDIO_LOG, false);
+  config_.uart_logs = nvsGetBool(h, NVS_KEY_UART_LOG, false);
+  config_.knob_logs = nvsGetBool(h, NVS_KEY_KNOB_LOG, false);
   if (nvs_get_u8(h, NVS_KEY_WIFI_PS, &tmp8) == ESP_OK && tmp8 <= 2u) {
     config_.wifi_ps = (WifiPsMode)tmp8;
   } else {
     config_.wifi_ps = WifiPsMode::None;
   }
+  config_.wifi_ap_auto_reconnect = nvsGetBool(h, NVS_KEY_WIFI_AP_REC, true);
 
   uint8_t src = 0;
   bool source_needs_migration = false;
   if (nvs_get_u8(h, NVS_KEY_SOURCE, &src) == ESP_OK) {
-    if (src > (uint8_t)AudioSource::Usb) {
-      ESP_LOGW(TAG, "Migrating unknown audio source %u -> Bluetooth", (unsigned)src);
-      audio_source_ = AudioSource::Bluetooth;
+#if HAL_HAS_USB_AUDIO
+    constexpr AudioSource kFallbackSource = AudioSource::Usb;
+    constexpr const char* kFallbackName = "USB";
+#elif CONFIG_BT_ENABLED
+    constexpr AudioSource kFallbackSource = AudioSource::Bluetooth;
+    constexpr const char* kFallbackName = "Bluetooth";
+#else
+    constexpr AudioSource kFallbackSource = AudioSource::Network;
+    constexpr const char* kFallbackName = "Snapcast";
+#endif
+    if (src > (uint8_t)AudioSource::Spotify) {
+      ESP_LOGW(TAG, "Migrating unknown audio source %u -> %s", (unsigned)src, kFallbackName);
+      audio_source_ = kFallbackSource;
       source_needs_migration = true;
+#if !CONFIG_BT_ENABLED
+    } else if (src == (uint8_t)AudioSource::Bluetooth) {
+      ESP_LOGW(TAG, "Bluetooth source disabled on this build; migrating to %s", kFallbackName);
+      audio_source_ = kFallbackSource;
+      source_needs_migration = true;
+#endif
     } else if (src == (uint8_t)AudioSource::Usb && !HAL_HAS_USB_AUDIO) {
-      ESP_LOGW(TAG, "USB audio source not supported on this board; migrating to Bluetooth");
-      audio_source_ = AudioSource::Bluetooth;
+      ESP_LOGW(TAG, "USB audio source not supported on this board; migrating to %s", kFallbackName);
+      audio_source_ = kFallbackSource;
+      source_needs_migration = true;
+    } else if (src == (uint8_t)AudioSource::AirPlay && !HAL_HAS_AIRPLAY) {
+      ESP_LOGW(TAG, "AirPlay source not supported on this board; migrating to %s", kFallbackName);
+      audio_source_ = kFallbackSource;
+      source_needs_migration = true;
+    } else if (src == (uint8_t)AudioSource::Spotify && !HAL_HAS_SPOTIFY) {
+      ESP_LOGW(TAG, "Spotify source not supported on this board; migrating to %s", kFallbackName);
+      audio_source_ = kFallbackSource;
       source_needs_migration = true;
     } else {
       audio_source_ = (AudioSource)src;
@@ -632,6 +933,7 @@ bool ConfigManager::load() {
 }
 
 bool ConfigManager::save() {
+  CfgGuard cfg_guard(*this);
   if (!dirty_) return true;
   nvs_handle_t h;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return false;
@@ -653,7 +955,7 @@ bool ConfigManager::save() {
     nvs_set_blob(h, NVS_KEY_EQ_BANDS_R, config_.eq_bands_r, sizeof(config_.eq_bands_r));
     nvs_set_u8(h, NVS_KEY_EQ_CH_MODE, config_.eq_ch_mode == EqChannelMode::Split ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_EQ_ON, config_.eq_on ? 1 : 0);
-    nvs_set_u8(h, NVS_KEY_EQ_NB, config_.eq_active_bands);
+    nvs_set_u8(h, NVS_KEY_EQ_NB, clampEqActiveBands(config_.eq_active_bands));
     nvs_set_u8(h, NVS_KEY_EQ_SLOT, config_.eq_active_slot);
     nvs_set_u8(h, NVS_KEY_EQ_HR_MODE, config_.eq_hr_mode == HeadroomMode::Manual ? 1 : 0);
     nvs_set_blob(h, NVS_KEY_EQ_HR_MANUAL, &config_.eq_hr_manual_db, sizeof(float));
@@ -663,6 +965,30 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_VOL_L, config_.vol_l);
     nvs_set_u8(h, NVS_KEY_VOL_R, config_.vol_r);
     nvs_set_u8(h, NVS_KEY_MUTED, config_.muted ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_VOL_MODE, (uint8_t)config_.volume_mode);
+    const auto enc_init = [](int8_t v) -> uint8_t {
+      return (v >= 0 && v <= (int8_t)VOLUME_MAX) ? (uint8_t)v : 255u;
+    };
+    nvs_set_u8(h, NVS_KEY_INIT_SNAP, enc_init(config_.init_vol_snap));
+    nvs_set_u8(h, NVS_KEY_INIT_AP, enc_init(config_.init_vol_airplay));
+    nvs_set_u8(h, NVS_KEY_INIT_SPOT, enc_init(config_.init_vol_spotify));
+    nvs_set_u8(h, NVS_KEY_INIT_DLNA, enc_init(config_.init_vol_dlna));
+    nvs_set_u32(h, NVS_KEY_ARB_GRACE_MS, config_.arb_grace_ms);
+    nvs_set_u16(h, NVS_KEY_SNAP_IDLE_S, config_.snap_idle_sec);
+    nvs_set_u16(h, NVS_KEY_AP_IDLE_S, config_.airplay_idle_sec);
+    nvs_set_u16(h, NVS_KEY_SPOT_IDLE_S, config_.spotify_idle_sec);
+    nvs_set_u16(h, NVS_KEY_ENC_DBL_MS, config_.enc_double_click_ms);
+    nvs_set_u16(h, NVS_KEY_ENC_HOLD_MS, config_.enc_hold_ms);
+    nvs_set_u8(h, NVS_KEY_ENC_TAP2_ACT, static_cast<uint8_t>(config_.enc_tap2_action));
+    nvs_set_u8(h, NVS_KEY_ENC_TAP3_ACT, static_cast<uint8_t>(config_.enc_tap3_action));
+    nvs_set_u8(h, NVS_KEY_ENC_TAP4_ACT, static_cast<uint8_t>(config_.enc_tap4_action));
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_MST, config_.enc_step_master);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_SNP, config_.enc_step_snap);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_AP,  config_.enc_step_airplay);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_SPT, config_.enc_step_spotify);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_DLN, config_.enc_step_dlna);
+    nvs_set_u8(h, NVS_KEY_ENC_STEP_USB, config_.enc_step_usb);
+    nvs_set_u8(h, NVS_KEY_ZERO_MUTE, config_.zero_mute_mask & kValidZeroMuteMask);
     nvs_set_u8(h, NVS_KEY_CH_MODE, config_.stereo_mode == StereoMode::Mono ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_L_ON, config_.ch_l_on ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_CH_R_ON, config_.ch_r_on ? 1 : 0);
@@ -671,6 +997,9 @@ bool ConfigManager::save() {
     nvs_set_u8(h, NVS_KEY_LED_B, config_.led_b);
     nvs_set_u8(h, NVS_KEY_LED_BRI, config_.led_bri);
     nvs_set_u8(h, NVS_KEY_LED_USER, config_.led_user ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_LED_MODE, static_cast<uint8_t>(config_.led_color_mode));
+    nvs_set_u8(h, NVS_KEY_LED_PAT, static_cast<uint8_t>(config_.led_pattern));
+    nvs_set_blob(h, NVS_KEY_LED_MAP, config_.led_proto_colors, sizeof(config_.led_proto_colors));
   }
   if (dm & D_NET) {
     nvs_set_u8(h, NVS_KEY_SOURCE, (uint8_t)audio_source_);
@@ -700,8 +1029,18 @@ bool ConfigManager::save() {
       nvs_erase_key(h, NVS_KEY_BT_MAC);
     }
     nvs_set_u8(h, NVS_KEY_DLNA_ON, config_.dlna_on ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_AUTO_SW, config_.auto_switch_enabled ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_USB_ASW, config_.usb_auto_switch ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_ARB_AP, config_.arb_mix_airplay ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_ARB_DLNA, config_.arb_mix_dlna ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_ARB_SPOT, config_.arb_mix_spotify ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_ARB_SNAP, config_.arb_mix_snap ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_VOICE_FB, config_.voice_feedback ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_AUDIO_LOG, config_.audio_stats_log ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_UART_LOG, config_.uart_logs ? 1 : 0);
+    nvs_set_u8(h, NVS_KEY_KNOB_LOG, config_.knob_logs ? 1 : 0);
     nvs_set_u8(h, NVS_KEY_WIFI_PS, (uint8_t)config_.wifi_ps);
+    nvs_set_u8(h, NVS_KEY_WIFI_AP_REC, config_.wifi_ap_auto_reconnect ? 1u : 0u);
   }
   if (dm & D_TESTTONE) {
     nvs_set_blob(h, NVS_KEY_TT_FREQ, &tt_freq_hz_, sizeof(tt_freq_hz_));
@@ -724,43 +1063,50 @@ bool ConfigManager::save() {
 }
 
 void ConfigManager::tick(unsigned long now_ms) {
+  CfgGuard cfg_guard(*this);
   if (!initialized_ || !dirty_) return;
   if (now_ms - last_change_ms_ >= SAVE_DEBOUNCE_MS) save();
 }
 
 void ConfigManager::markDirtyEq() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_EQ;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyAudio() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_AUDIO;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyNet() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_NET;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyTestTone() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ |= D_TESTTONE;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 void ConfigManager::markDirtyAll() {
+  CfgGuard cfg_guard(*this);
   dirty_ = true;
   dirty_domains_ = 0xFF;
   last_change_ms_ = cfgWallMs();
-  state_version_++;
+  state_version_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void ConfigManager::setTestToneParams(float freq_hz, float amp_db, float pan, uint8_t mode, float sweep_s,
                                       float sweep_lo_hz, float sweep_hi_hz, float dual_f2_hz) {
+  CfgGuard cfg_guard(*this);
   if (freq_hz < 20.f) freq_hz = 20.f;
   if (freq_hz > 20000.f) freq_hz = 20000.f;
   if (amp_db < -60.f) amp_db = -60.f;
@@ -791,6 +1137,7 @@ void ConfigManager::setTestToneParams(float freq_hz, float amp_db, float pan, ui
 // ---- Volume ---------------------------------------------------------------
 
 void ConfigManager::setVolume(uint8_t v) {
+  CfgGuard cfg_guard(*this);
   if (v > VOLUME_MAX) v = VOLUME_MAX;
   config_.volume = v;
   config_.vol_l = v;
@@ -799,6 +1146,7 @@ void ConfigManager::setVolume(uint8_t v) {
 }
 
 void ConfigManager::setVolumeLR(uint8_t l, uint8_t r) {
+  CfgGuard cfg_guard(*this);
   if (l > VOLUME_MAX) l = VOLUME_MAX;
   if (r > VOLUME_MAX) r = VOLUME_MAX;
   config_.vol_l = l;
@@ -810,24 +1158,177 @@ void ConfigManager::setVolumeLR(uint8_t l, uint8_t r) {
 }
 
 void ConfigManager::setMuted(bool m) {
+  CfgGuard cfg_guard(*this);
   config_.muted = m;
+  markDirtyAudio();
+}
+
+static int8_t sanitizeInitVol(int8_t v) {
+  if (v < 0) return -1;
+  if (v > (int8_t)VOLUME_MAX) return (int8_t)VOLUME_MAX;
+  return v;
+}
+
+void ConfigManager::setVolumeMode(VolumeMode m) {
+  CfgGuard cfg_guard(*this);
+  config_.volume_mode = m;
+  markDirtyAudio();
+}
+void ConfigManager::setInitVolSnap(int8_t v) {
+  CfgGuard cfg_guard(*this);
+  config_.init_vol_snap = sanitizeInitVol(v);
+  markDirtyAudio();
+}
+void ConfigManager::setInitVolAirPlay(int8_t v) {
+  CfgGuard cfg_guard(*this);
+  config_.init_vol_airplay = sanitizeInitVol(v);
+  markDirtyAudio();
+}
+void ConfigManager::setInitVolSpotify(int8_t v) {
+  CfgGuard cfg_guard(*this);
+  config_.init_vol_spotify = sanitizeInitVol(v);
+  markDirtyAudio();
+}
+void ConfigManager::setInitVolDlna(int8_t v) {
+  CfgGuard cfg_guard(*this);
+  config_.init_vol_dlna = sanitizeInitVol(v);
+  markDirtyAudio();
+}
+void ConfigManager::setArbGraceMs(uint32_t ms) {
+  CfgGuard cfg_guard(*this);
+  if (ms < 1000u) ms = 1000u;
+  if (ms > 1200000u) ms = 1200000u;
+  config_.arb_grace_ms = ms;
+  markDirtyAudio();
+}
+static uint16_t sanitizeIdleSec(uint16_t s, uint16_t min_s, uint16_t max_s) {
+  if (s == 0) return 0;
+  if (s < min_s) return min_s;
+  if (s > max_s) return max_s;
+  return s;
+}
+void ConfigManager::setSnapIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
+  config_.snap_idle_sec = sanitizeIdleSec(s, 1u, 600u);
+  markDirtyAudio();
+}
+void ConfigManager::setAirplayIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
+  config_.airplay_idle_sec = sanitizeIdleSec(s, 30u, 3600u);
+  markDirtyAudio();
+}
+void ConfigManager::setSpotifyIdleSec(uint16_t s) {
+  CfgGuard cfg_guard(*this);
+  config_.spotify_idle_sec = sanitizeIdleSec(s, 1u, 600u);
+  markDirtyAudio();
+}
+void ConfigManager::setEncDoubleClickMs(uint16_t ms) {
+  CfgGuard cfg_guard(*this);
+  if (ms < 100u) ms = 100u;
+  if (ms > 2000u) ms = 2000u;
+  config_.enc_double_click_ms = ms;
+  markDirtyAudio();
+}
+void ConfigManager::setEncHoldMs(uint16_t ms) {
+  CfgGuard cfg_guard(*this);
+  if (ms < 150u) ms = 150u;
+  if (ms > 3000u) ms = 3000u;
+  config_.enc_hold_ms = ms;
+  markDirtyAudio();
+}
+MediaAction ConfigManager::getEncTapAction(uint8_t taps) const {
+  CfgGuard cfg_guard(*this);
+  switch (taps) {
+    case 2:  return config_.enc_tap2_action;
+    case 3:  return config_.enc_tap3_action;
+    case 4:  return config_.enc_tap4_action;
+    default: return MediaAction::Off;
+  }
+}
+void ConfigManager::setEncTapAction(uint8_t taps, MediaAction act) {
+  CfgGuard cfg_guard(*this);
+  const MediaAction clean = sanitizeMediaAction(static_cast<uint8_t>(act), MediaAction::Off);
+  switch (taps) {
+    case 2: config_.enc_tap2_action = clean; break;
+    case 3: config_.enc_tap3_action = clean; break;
+    case 4: config_.enc_tap4_action = clean; break;
+    default: return;
+  }
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepMaster(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_master = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepSnap(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_snap = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepAirPlay(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_airplay = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepSpotify(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_spotify = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepDlna(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_dlna = sanitizeEncStep(pct, false);
+  markDirtyAudio();
+}
+void ConfigManager::setEncStepUsb(uint8_t pct) {
+  CfgGuard cfg_guard(*this);
+  config_.enc_step_usb = sanitizeEncStep(pct, true);
+  markDirtyAudio();
+}
+void ConfigManager::setZeroIsMuteProto(uint8_t idx, bool en) {
+  CfgGuard cfg_guard(*this);
+  if (idx >= 5) return;
+  const uint8_t bit = static_cast<uint8_t>(1u << idx);
+  if (en) {
+    config_.zero_mute_mask |= bit;
+  } else {
+    config_.zero_mute_mask &= static_cast<uint8_t>(~bit);
+  }
+  config_.zero_mute_mask &= kValidZeroMuteMask;
   markDirtyAudio();
 }
 
 // ---- Channels -------------------------------------------------------------
 
 void ConfigManager::setStereoMode(StereoMode m) {
+  CfgGuard cfg_guard(*this);
   config_.stereo_mode = m;
   markDirtyAudio();
 }
 
 void ConfigManager::setChannels(bool l_on, bool r_on) {
+  CfgGuard cfg_guard(*this);
   config_.ch_l_on = l_on;
   config_.ch_r_on = r_on;
   markDirtyAudio();
 }
 
+LedRgb ConfigManager::defaultLedProtoColor(LedProtoSlot slot) {
+  const size_t idx = static_cast<size_t>(slot);
+  if (idx >= static_cast<size_t>(LedProtoSlot::kCount)) return kDefaultLedProtoColors[3];
+  return kDefaultLedProtoColors[idx];
+}
+
+LedRgb ConfigManager::getLedProtoColor(LedProtoSlot slot) const {
+  CfgGuard cfg_guard(*this);
+  const size_t idx = static_cast<size_t>(slot);
+  if (idx >= static_cast<size_t>(LedProtoSlot::kCount)) return kDefaultLedProtoColors[3];
+  return config_.led_proto_colors[idx];
+}
+
 void ConfigManager::setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) {
+  CfgGuard cfg_guard(*this);
   config_.led_r = r;
   config_.led_g = g;
   config_.led_b = b;
@@ -836,19 +1337,50 @@ void ConfigManager::setLed(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) 
   markDirtyAudio();
 }
 
+void ConfigManager::setLedSteering(LedColorMode mode, LedPattern pattern,
+                                   uint8_t r, uint8_t g, uint8_t b, uint8_t brightness) {
+  CfgGuard cfg_guard(*this);
+  config_.led_color_mode = mode;
+  config_.led_pattern = pattern;
+  config_.led_r = r;
+  config_.led_g = g;
+  config_.led_b = b;
+  config_.led_bri = brightness > 100 ? 100 : brightness;
+  config_.led_user = true;
+  markDirtyAudio();
+}
+
+void ConfigManager::setLedProtoColor(LedProtoSlot slot, LedRgb rgb) {
+  CfgGuard cfg_guard(*this);
+  const size_t idx = static_cast<size_t>(slot);
+  if (idx >= static_cast<size_t>(LedProtoSlot::kCount)) return;
+  config_.led_proto_colors[idx] = rgb;
+  config_.led_user = true;
+  markDirtyAudio();
+}
+
+void ConfigManager::resetLedProtoColors() {
+  CfgGuard cfg_guard(*this);
+  memcpy(config_.led_proto_colors, kDefaultLedProtoColors, sizeof(config_.led_proto_colors));
+  markDirtyAudio();
+}
+
 // ---- Preset (legacy) ------------------------------------------------------
 
 void ConfigManager::setPresetId(uint8_t id) {
+  CfgGuard cfg_guard(*this);
   if (id >= NUM_FIXED_PRESETS + NUM_CUSTOM_SLOTS) return;
   config_.preset_id = id;
   markDirtyEq();
 }
 
 void ConfigManager::getEQGains(int8_t out[EQ_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < EQ_BANDS; i++) out[i] = config_.eq_gains[i];
 }
 
 void ConfigManager::setEQGains(const int8_t gains[EQ_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < EQ_BANDS; i++) {
     int8_t g = gains[i];
     if (g < EQ_GAIN_MIN) g = EQ_GAIN_MIN;
@@ -877,9 +1409,11 @@ static void clampBand(ParametricBand& b) {
 }
 
 void ConfigManager::getEqBands(ParametricBand out[PARAMETRIC_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) out[i] = config_.eq_bands[i];
 }
 void ConfigManager::setEqBands(const ParametricBand bands[PARAMETRIC_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) {
     config_.eq_bands[i] = bands[i];
     clampBand(config_.eq_bands[i]);
@@ -891,9 +1425,11 @@ void ConfigManager::setEqBands(const ParametricBand bands[PARAMETRIC_BANDS]) {
   markDirtyEq();
 }
 void ConfigManager::getEqBandsR(ParametricBand out[PARAMETRIC_BANDS]) const {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) out[i] = config_.eq_bands_r[i];
 }
 void ConfigManager::setEqBandsR(const ParametricBand bands[PARAMETRIC_BANDS]) {
+  CfgGuard cfg_guard(*this);
   for (size_t i = 0; i < PARAMETRIC_BANDS; ++i) {
     config_.eq_bands_r[i] = bands[i];
     clampBand(config_.eq_bands_r[i]);
@@ -905,6 +1441,7 @@ void ConfigManager::setEqBandsR(const ParametricBand bands[PARAMETRIC_BANDS]) {
   markDirtyEq();
 }
 void ConfigManager::setEqChannelMode(EqChannelMode m) {
+  CfgGuard cfg_guard(*this);
 #if !HAL_HAS_HW_PEQ
   m = EqChannelMode::Ganged;
 #endif
@@ -915,21 +1452,23 @@ void ConfigManager::setEqChannelMode(EqChannelMode m) {
   markDirtyEq();
 }
 void ConfigManager::setEqEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.eq_on = on;
   markDirtyEq();
 }
 void ConfigManager::setEqActiveSlot(uint8_t slot) {
+  CfgGuard cfg_guard(*this);
   config_.eq_active_slot = slot;
   markDirtyEq();
 }
 void ConfigManager::setEqActiveBands(uint8_t n) {
-  if (n < 1) n = 1;
-  if (n > (uint8_t)PARAMETRIC_BANDS) n = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_active_bands = n;
+  CfgGuard cfg_guard(*this);
+  config_.eq_active_bands = clampEqActiveBands(n);
   markDirtyEq();
 }
 
 void ConfigManager::setHeadroom(HeadroomMode mode, float manual_db) {
+  CfgGuard cfg_guard(*this);
   config_.eq_hr_mode = mode;
   if (manual_db > 0.0f) manual_db = 0.0f;
   if (manual_db < -60.0f) manual_db = -60.0f;
@@ -940,14 +1479,28 @@ void ConfigManager::setHeadroom(HeadroomMode mode, float manual_db) {
 // ---- Audio source / Snapcast / WiFi --------------------------------------
 
 void ConfigManager::setAudioSource(AudioSource s) {
+  CfgGuard cfg_guard(*this);
+#if CONFIG_BT_ENABLED
+  constexpr AudioSource kFallbackSource = AudioSource::Bluetooth;
+#else
+  constexpr AudioSource kFallbackSource = AudioSource::Network;
+  if (s == AudioSource::Bluetooth) s = kFallbackSource;
+#endif
 #if !HAL_HAS_USB_AUDIO
-  if (s == AudioSource::Usb) s = AudioSource::Bluetooth;
+  if (s == AudioSource::Usb) s = kFallbackSource;
+#endif
+#if !HAL_HAS_AIRPLAY
+  if (s == AudioSource::AirPlay) s = kFallbackSource;
+#endif
+#if !HAL_HAS_SPOTIFY
+  if (s == AudioSource::Spotify) s = kFallbackSource;
 #endif
   audio_source_ = s;
   markDirtyNet();
 }
 
 bool ConfigManager::getSnapcastHost(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, snapcast_host_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -955,6 +1508,7 @@ bool ConfigManager::getSnapcastHost(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setSnapcastHost(const char* host) {
+  CfgGuard cfg_guard(*this);
   if (!host) return;
   strncpy(snapcast_host_, host, SNAPCAST_HOST_MAX - 1);
   snapcast_host_[SNAPCAST_HOST_MAX - 1] = '\0';
@@ -962,11 +1516,13 @@ void ConfigManager::setSnapcastHost(const char* host) {
 }
 
 void ConfigManager::setSnapcastPort(uint16_t port) {
+  CfgGuard cfg_guard(*this);
   snapcast_port_ = port;
   markDirtyNet();
 }
 
 bool ConfigManager::getWifiSsid(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, wifi_ssid_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -974,6 +1530,7 @@ bool ConfigManager::getWifiSsid(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setWifiSsid(const char* ssid) {
+  CfgGuard cfg_guard(*this);
   if (!ssid) return;
   strncpy(wifi_ssid_, ssid, WIFI_SSID_MAX - 1);
   wifi_ssid_[WIFI_SSID_MAX - 1] = '\0';
@@ -981,6 +1538,7 @@ void ConfigManager::setWifiSsid(const char* ssid) {
 }
 
 bool ConfigManager::getWifiPass(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, wifi_pass_, max_len - 1);
   out[max_len - 1] = '\0';
@@ -988,6 +1546,7 @@ bool ConfigManager::getWifiPass(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setWifiPass(const char* pass) {
+  CfgGuard cfg_guard(*this);
   if (!pass) return;
   strncpy(wifi_pass_, pass, WIFI_PASS_MAX - 1);
   wifi_pass_[WIFI_PASS_MAX - 1] = '\0';
@@ -995,6 +1554,7 @@ void ConfigManager::setWifiPass(const char* pass) {
 }
 
 void ConfigManager::setWifiEverConnectedOk(bool ok) {
+  CfgGuard cfg_guard(*this);
   wifi_ever_ok_ = ok;
   wifi_ever_flag_present_ = true;
   markDirtyNet();
@@ -1003,6 +1563,7 @@ void ConfigManager::setWifiEverConnectedOk(bool ok) {
 // ---- Device name / DLNA ---------------------------------------------------
 
 bool ConfigManager::getDeviceName(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, config_.dev_name, max_len - 1);
   out[max_len - 1] = '\0';
@@ -1010,6 +1571,7 @@ bool ConfigManager::getDeviceName(char* out, size_t max_len) const {
 }
 
 void ConfigManager::setDeviceName(const char* name) {
+  CfgGuard cfg_guard(*this);
   if (!name) return;
   strncpy(config_.dev_name, name, DEV_NAME_MAX - 1);
   config_.dev_name[DEV_NAME_MAX - 1] = '\0';
@@ -1017,6 +1579,7 @@ void ConfigManager::setDeviceName(const char* name) {
 }
 
 bool ConfigManager::getHostname(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   if (hostname_[0]) {
     strncpy(out, hostname_, max_len - 1);
@@ -1027,6 +1590,7 @@ bool ConfigManager::getHostname(char* out, size_t max_len) const {
 }
 
 bool ConfigManager::setHostname(const char* hostname) {
+  CfgGuard cfg_guard(*this);
   if (!hostname || !hostname[0]) {
     hostname_[0] = '\0';
     markDirtyNet();
@@ -1041,18 +1605,21 @@ bool ConfigManager::setHostname(const char* hostname) {
 }
 
 bool ConfigManager::getStaMacOverride(uint8_t out[6]) const {
+  CfgGuard cfg_guard(*this);
   if (!sta_mac_set_ || !out) return false;
   memcpy(out, sta_mac_, 6);
   return true;
 }
 
 bool ConfigManager::getBtMacOverride(uint8_t out[6]) const {
+  CfgGuard cfg_guard(*this);
   if (!bt_mac_set_ || !out) return false;
   memcpy(out, bt_mac_, 6);
   return true;
 }
 
 bool ConfigManager::setStaMacOverride(const uint8_t mac[6]) {
+  CfgGuard cfg_guard(*this);
   if (!mac) return false;
   uint8_t tmp[6];
   memcpy(tmp, mac, 6);
@@ -1064,6 +1631,7 @@ bool ConfigManager::setStaMacOverride(const uint8_t mac[6]) {
 }
 
 bool ConfigManager::setBtMacOverride(const uint8_t mac[6]) {
+  CfgGuard cfg_guard(*this);
   if (!mac) return false;
   uint8_t tmp[6];
   memcpy(tmp, mac, 6);
@@ -1075,28 +1643,87 @@ bool ConfigManager::setBtMacOverride(const uint8_t mac[6]) {
 }
 
 void ConfigManager::clearStaMacOverride() {
+  CfgGuard cfg_guard(*this);
   sta_mac_set_ = false;
   memset(sta_mac_, 0, sizeof(sta_mac_));
   markDirtyNet();
 }
 
 void ConfigManager::clearBtMacOverride() {
+  CfgGuard cfg_guard(*this);
   bt_mac_set_ = false;
   memset(bt_mac_, 0, sizeof(bt_mac_));
   markDirtyNet();
 }
 
 void ConfigManager::setDlnaEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.dlna_on = on;
   markDirtyNet();
 }
 
+void ConfigManager::setAutoSwitchEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.auto_switch_enabled = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setUsbAutoSwitchEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.usb_auto_switch = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setArbMixAirPlay(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.arb_mix_airplay = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setArbMixDlna(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.arb_mix_dlna = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setArbMixSpotify(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.arb_mix_spotify = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setArbMixSnap(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.arb_mix_snap = on;
+  markDirtyNet();
+}
+
 void ConfigManager::setVoiceFeedbackEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
   config_.voice_feedback = on;
   markDirtyNet();
 }
 
+void ConfigManager::setAudioStatsLogEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.audio_stats_log = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setUartLogsEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.uart_logs = on;
+  markDirtyNet();
+}
+
+void ConfigManager::setKnobLogsEnabled(bool on) {
+  CfgGuard cfg_guard(*this);
+  config_.knob_logs = on;
+  markDirtyNet();
+}
+
 bool ConfigManager::getBtPin(char* out, size_t max_len) const {
+  CfgGuard cfg_guard(*this);
   if (!out || max_len == 0) return false;
   strncpy(out, bt_pin_[0] ? bt_pin_ : "1234", max_len - 1);
   out[max_len - 1] = '\0';
@@ -1104,6 +1731,7 @@ bool ConfigManager::getBtPin(char* out, size_t max_len) const {
 }
 
 bool ConfigManager::setBtPin(const char* pin) {
+  CfgGuard cfg_guard(*this);
   if (!pin || strlen(pin) != 4) return false;
   for (int i = 0; i < 4; ++i) {
     if (pin[i] < '0' || pin[i] > '9') return false;
@@ -1115,6 +1743,7 @@ bool ConfigManager::setBtPin(const char* pin) {
 }
 
 bool ConfigManager::consumeBtWipeBonds() {
+  CfgGuard cfg_guard(*this);
   if (!bt_wipe_bonds_) return false;
   bt_wipe_bonds_ = false;
   markDirtyNet();
@@ -1123,13 +1752,22 @@ bool ConfigManager::consumeBtWipeBonds() {
 }
 
 void ConfigManager::requestBtWipeBonds() {
+  CfgGuard cfg_guard(*this);
   bt_wipe_bonds_ = true;
   markDirtyNet();
 }
 
 void ConfigManager::setWifiPsMode(WifiPsMode mode) {
+  CfgGuard cfg_guard(*this);
   if (config_.wifi_ps == mode) return;
   config_.wifi_ps = mode;
+  markDirtyNet();
+}
+
+void ConfigManager::setWifiApAutoReconnect(bool enabled) {
+  CfgGuard cfg_guard(*this);
+  if (config_.wifi_ap_auto_reconnect == enabled) return;
+  config_.wifi_ap_auto_reconnect = enabled;
   markDirtyNet();
 }
 
@@ -1143,7 +1781,16 @@ static void nvsErase(const char* key) {
   nvs_close(h);
 }
 
+static void deleteSpiffsEqPresets() {
+  for (size_t i = 0; i < PRESET_SLOT_COUNT; ++i) {
+    char p[64];
+    snprintf(p, sizeof(p), "%s/pref_%u.bin", PRESETS_DIR, (unsigned)i);
+    (void)remove(p);
+  }
+}
+
 void ConfigManager::factoryReset() {
+  CfgGuard cfg_guard(*this);
   loadDefaults();
   nvs_handle_t h;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
@@ -1151,29 +1798,37 @@ void ConfigManager::factoryReset() {
     (void)nvs_commit(h);
     nvs_close(h);
   }
+  deleteSpiffsEqPresets();
   requestBtWipeBonds();
   markDirtyAll();
   save();
 }
 
 void ConfigManager::resetWifi() {
+  CfgGuard cfg_guard(*this);
   wifi_ssid_[0] = '\0';
   wifi_pass_[0] = '\0';
   wifi_ever_ok_ = false;
   wifi_ever_flag_present_ = true;  // persist the "never verified" marker
+  config_.wifi_ps = WifiPsMode::None;
+  config_.wifi_ap_auto_reconnect = true;
   nvsErase(NVS_KEY_WIFI_SSID);
   nvsErase(NVS_KEY_WIFI_PASS);
   nvsErase(NVS_KEY_WIFI_EVER);
+  nvsErase(NVS_KEY_WIFI_PS);
+  nvsErase(NVS_KEY_WIFI_AP_REC);
   markDirtyNet();
   save();
 }
 
 void ConfigManager::resetBluetoothPairings() {
+  CfgGuard cfg_guard(*this);
   requestBtWipeBonds();
   save();
 }
 
 void ConfigManager::resetSnapcast() {
+  CfgGuard cfg_guard(*this);
   snapcast_host_[0] = '\0';
   snapcast_port_ = SNAPCAST_PORT_DEFAULT;
   nvsErase(NVS_KEY_SNAP_HOST);
@@ -1183,6 +1838,7 @@ void ConfigManager::resetSnapcast() {
 }
 
 void ConfigManager::resetDlna() {
+  CfgGuard cfg_guard(*this);
   config_.dlna_on = false;
   nvsErase(NVS_KEY_DLNA_ON);
   markDirtyNet();
@@ -1190,11 +1846,12 @@ void ConfigManager::resetDlna() {
 }
 
 void ConfigManager::resetEq() {
+  CfgGuard cfg_guard(*this);
   loadDefaultEqBands(config_.eq_bands);
   memcpy(config_.eq_bands_r, config_.eq_bands, sizeof(config_.eq_bands_r));
   config_.eq_ch_mode = EqChannelMode::Ganged;
-  config_.eq_active_bands = (uint8_t)PARAMETRIC_BANDS;
-  config_.eq_on = false;
+  config_.eq_active_bands = clampEqActiveBands((uint8_t)PARAMETRIC_BANDS);
+  config_.eq_on = true;
   config_.eq_active_slot = 0xFF;
   config_.eq_hr_mode = HeadroomMode::Auto;
   config_.eq_hr_manual_db = 0.0f;
@@ -1220,39 +1877,53 @@ void ConfigManager::resetEq() {
   nvsErase(NVS_KEY_LEGACY_EQ_PREF_SLOT);
 
   // Also clear all SPIFFS preset files so "reset presets" restores factory.
-  for (size_t i = 0; i < PRESET_SLOT_COUNT; ++i) {
-    char p[64];
-    snprintf(p, sizeof(p), "%s/pref_%u.bin", PRESETS_DIR, (unsigned)i);
-    (void)remove(p);
-  }
+  deleteSpiffsEqPresets();
 
   markDirtyEq();
   save();
 }
 
 void ConfigManager::resetAudio() {
+  CfgGuard cfg_guard(*this);
   config_.volume = VOLUME_DEFAULT;
   config_.vol_l = VOLUME_DEFAULT;
   config_.vol_r = VOLUME_DEFAULT;
   config_.muted = false;
+  config_.volume_mode = VolumeMode::Software;
+  config_.init_vol_snap = 20;
+  config_.init_vol_airplay = 20;
+  config_.init_vol_spotify = 20;
+  config_.init_vol_dlna = 50;
+  config_.arb_grace_ms = 4000;
+  config_.snap_idle_sec = 1;
+  config_.airplay_idle_sec = 120;
+  config_.spotify_idle_sec = 5;
+  config_.enc_double_click_ms = 400;
+  config_.enc_hold_ms = 200;
+  config_.enc_tap2_action = MediaAction::Next;
+  config_.enc_tap3_action = MediaAction::Prev;
+  config_.enc_tap4_action = MediaAction::Pause;
+  config_.enc_step_master = 10;
+  config_.enc_step_snap = 5;
+  config_.enc_step_airplay = 5;
+  config_.enc_step_spotify = 5;
+  config_.enc_step_dlna = 5;
+  config_.enc_step_usb = 10;
+  config_.zero_mute_mask = kDefaultZeroMuteMask;
   config_.stereo_mode = StereoMode::Stereo;
   config_.ch_l_on = true;
   config_.ch_r_on = true;
-  config_.led_r = 255;
-  config_.led_g = 255;
-  config_.led_b = 255;
-  config_.led_bri = 0;
-  config_.led_user = false;
+  loadDefaultLedSteering(config_);
   markDirtyAudio();
   save();
 }
 
-void configStartDebouncedSaveTask(ConfigManager* cfg) {
-  if (!cfg) return;
+bool configStartDebouncedSaveTask(ConfigManager* cfg) {
+  if (!cfg) return false;
   // Stack MUST stay in internal DRAM. tick() → save() → nvs_set_* →
   // spi_flash_read with the cache disabled. A PSRAM stack panics:
   //   esp_task_stack_is_sane_cache_disabled() at cache_utils.c:127
-  xTaskCreatePinnedToCore(
+  const BaseType_t ok = xTaskCreatePinnedToCore(
       [](void* arg) {
         auto* c = static_cast<ConfigManager*>(arg);
         for (;;) {
@@ -1261,6 +1932,11 @@ void configStartDebouncedSaveTask(ConfigManager* cfg) {
         }
       },
       "cfg_save", 3072, cfg, 3, nullptr, 0);
+  if (ok != pdPASS) {
+    ESP_LOGE(TAG, "cfg_save task create failed");
+    return false;
+  }
+  return true;
 }
 
 }  // namespace geelen_idf

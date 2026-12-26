@@ -1,191 +1,204 @@
 # Operating guide
 
-A practical guide for using the device once it is powered on. To put a
-release binary on the board, use the
-[browser installer](https://geelenaudio.github.io/flasher/)
-or [Using the firmware](using-firmware.md).
-For how the firmware works under the hood, see [Architecture](architecture.md).
+A practical guide for using Pareto Amp after it is powered on. Flash a
+release image with [Using the firmware](using-firmware.md). Pinouts are
+under [Hardware variants](hardware/README.md). Internals:
+[Architecture](architecture.md).
+
+Fresh-flash defaults depend on the board:
+
+| Board family | Default source | Bluetooth A2DP | USB audio |
+| ------------ | -------------- | -------------- | --------- |
+| WROVER (Amped 8 MB / 4 MB, Louder) | Bluetooth | yes | no |
+| S3 (Amped N8R8 / N16R8, Louder-S3) | USB audio | no | yes |
+
+The 4 MB Amped image has no voice clips. Missing prompts are silent and
+do not stop playback.
 
 ## What you should hear at boot
 
-Around 3–5 seconds after power-up, the device speaks two short clips
-back-to-back:
+Around 3–5 seconds after power-up, boards with voice clips speak two
+short prompts:
 
-1. **Either "Wi-Fi connected" or "Wi-Fi not connected"** — depending on
-   whether the saved Wi-Fi credentials worked.
-2. **The mode clip for the currently selected source** — one of
-   "Bluetooth mode", "Snapcast mode", "DLNA mode", or the USB-mode ident
-   clip on Amped-S3 / Louder-S3. Test-tone mode is silent (no spoken
-   mode clip).
+1. **Wi-Fi connected** or **Wi-Fi not connected**.
+2. The mode clip for the current source: Bluetooth, Snapcast, DLNA, or
+   the USB ident on S3. Test-tone mode is silent after the Wi-Fi clip.
 
-If you turn voice feedback off in the Web UI, the device starts silent.
+If voice feedback is off in the Web UI, the device starts silent.
 
 ## First-time setup
 
-1. **Power on.** No Wi-Fi credentials are saved on a fresh device, so it
-   immediately starts the captive hotspot:
-   - SSID: `Geelen-Audio` (open, no password)
-2. You should hear "Wi-Fi not connected" + the mode clip a few seconds
-   in.
-3. **Connect your phone or laptop** to `Geelen-Audio`. Most operating
-   systems pop a captive-portal browser within ~10 s and land you on the
-   Wi-Fi setup sheet. That page links into the full app. If yours does
-   not pop a sheet, open
-   [http://192.168.4.1/](http://192.168.4.1/) for Overview, Mode, Audio,
-   EQ, Test, Wi-Fi, Reset, Logs, and About — the same SPA as on the LAN.
-   Snapcast to a home-LAN server, mDNS `*.local`, and DLNA from a phone
-   that is still on home Wi-Fi do not work until this device joins STA.
-4. **Pick your home network** from the SSID list (or type one in) and
-   enter the Wi-Fi password. Click Save.
-5. The device restarts (~500 ms). On the next boot you should hear
-   "Wi-Fi connected" + the mode clip, and the device is reachable on
-   your home network at the IP address your router assigned. mDNS
-   hostname defaults to `geelen-audio.local` (the factory friendly name
-   **Pareto Amp** is not slugged). Open `http://geelen-audio.local/` if your client
-   supports multicast DNS, or use the DHCP IP. Rename hostname on
+1. **Power on.** A fresh device has no Wi-Fi credentials, so it starts
+   the open hotspot **Geelen-Audio**. After a later fallback, the AP SSID
+   is the friendly name when that name is custom or the device has
+   previously joined STA; otherwise it stays `Geelen-Audio`.
+2. You should hear **Wi-Fi not connected** plus the mode clip, unless
+   this is a 4 MB image without voice files.
+3. **Connect your phone or laptop** to the setup hotspot (`Geelen-Audio`
+   on a fresh flash, or the friendly-name SSID after a later fallback).
+   Most systems pop a captive sheet. If yours does not, open
+   [http://192.168.4.1/](http://192.168.4.1/).
+4. On the setup sheet, pick the home 2.4 GHz SSID, enter the password,
+   optionally set hostname / friendly name / Snapserver, and tap
+   **Validate & save**. Credentials are probed without dropping the
+   hotspot. Wrong passwords stay on the portal.
+5. On success the device reboots onto the LAN. Open
+   `http://geelen-audio.local/` or the DHCP IP. Rename the hostname on
    **About → Identity** — see [identity.md](identity.md).
 
-If the new credentials are wrong, the device will fall back to the AP
-again on the next boot and you can retry.
+Windows with Ethernet plugged in may skip the captive redirect. Open
+`http://192.168.4.1/` directly.
 
-## Switching modes
+## Modes and Auto-Switch
 
-The device has five audio sources (USB is S3-only; hidden on WROVER):
+The **Mode** page selects one source. Changing source persists NVS and
+**reboots**. The **Test** page runs the on-device generator and meters.
+The **Wi-Fi** page validates credentials, power-save, and AP auto-reconnect.
+Details: [audio_modes.md](audio_modes.md), [wifi_onboarding.md](wifi_onboarding.md).
 
-| Mode | Who plays | When to use |
-|---|---|---|
-| Bluetooth | Your phone over BT Classic A2DP | One-tap audio from a phone |
-| Snapcast | A Snapcast server on your LAN | Multi-room sync, librespot/Spotify, custom pipes |
-| DLNA | Any UPnP control point (BubbleUPnP, Hi-Fi Cast, VLC, foobar2000, Linn Kazoo, …) | Casting from apps that speak DLNA/UPnP |
-| USB audio | A computer over USB Audio Class (S3 native USB PHY) | This device as a sound card. Not on WROVER. |
-| Test tone | On-device generator | Diagnostic / speaker check |
+| Mode | Who plays | Boards |
+| ---- | --------- | ------ |
+| Bluetooth | One phone over A2DP | WROVER only |
+| USB audio | Computer / phone as a 48 kHz UAC speaker | S3 only |
+| Snapcast | Snapserver on the LAN (`:1704`) | all |
+| AirPlay | AirPlay 2 on S3, AirPlay 1 / RAOP on WROVER | all |
+| Spotify Connect | Spotify app, on-device `cspot` (not every account) | all |
+| DLNA | UPnP controller | all |
+| Test tone | On-device generator | all |
 
-Switch modes from the Web UI ("Mode" page). The device persists the new
-mode and **reboots** to rebuild its task graph cleanly. This takes ~1 s
-plus the boot voice prompts.
+**Auto-Switch** lets AirPlay, Spotify, or DLNA take over Snapcast in
+place. Snapcast then returns after the session ends, the AirPlay idle
+timer, or the mute wait. Fresh firmware uses a **4 s** mute / stop grace
+and a **120 s** AirPlay idle disconnect. On S3, **USB + Auto-Switch**
+keeps the USB sound card as the idle source. Timers live on the
+**Audio** page. Encoder details:
+[encoder_steering.md](encoder_steering.md).
 
-On Amped-S3 / Louder-S3, USB mode takes over the USB-C PHY (TinyUSB UAC
-speaker). Serial/flash that port with USB-Serial-JTAG in other modes;
-in USB mode hold BOOT for ROM download, or use a UART adapter. WROVER
-USB jacks are UART bridges and cannot become a sound card.
+The Web UI and the captive setup portal offer English, Polish, Japanese, German, French, Spanish, Italian, Dutch, and Chinese. On first visit they follow the browser language; a later choice in the language menu is remembered.
 
-See [audio_modes.md](audio_modes.md) for the full breakdown.
+## Encoder
+
+The knob is present only when the board header sets `HAL_HAS_ENCODER=1`:
+Louder-WROVER, Amped 4 MB, and Amped-S3 N16R8. Pin maps:
+[hal.md](hal.md). Amped-WROVER 8 MB has no encoder because GPIO 13 is
+amp enable.
+
+Typical gestures: rotate changes volume, short click mutes, double click
+skips on Spotify or USB, hold opens Bluetooth pairing on WROVER or
+toggles Master / Active App steering.
+
+## Status LED
+
+WS2812 is optional and pin-mapped per board. Amped 4 MB leaves it off.
+N16R8 uses the onboard LED on GPIO 48. Other boards use Sonocotta
+`RGB OUT`. Overview → Status LED appears only when the image has a
+strip.
 
 ## Pairing Bluetooth
 
-The stack stays **one phone** (`CONFIG_BT_ACL_CONNECTIONS=1`). It is
-inquiry-visible only during a **3-minute pairing window** after A2DP
-starts, after the phone disconnects, or when you tap **Pair new device**
-on Overview. While connected it is connectable but hidden from scan
-lists. After the window it is quiet: the last bonded phone can still
-reconnect; nobody new will see it in a scan.
+WROVER only. The stack stays **one phone**. It is inquiry-visible during
+a **3-minute pairing window** after A2DP starts, after the phone
+disconnects, or when you tap **Pair new device** on Overview.
 
 1. Put the device in Bluetooth mode. It advertises as the friendly name
    (default `Pareto Amp`).
-2. During the pairing window, choose it from the phone's Bluetooth
-   settings.
+2. During the pairing window, choose it from the phone.
    - Modern phones often use SSP and never ask for a PIN.
-   - For legacy PIN_REQ, the PIN is set under **About → Identity**
-     (default `1234`). Changing the PIN does not unpair phones;
-     **Reset → Bluetooth pairings** does.
-   - You will hear a "Pairing" voice prompt while a PIN request is in
-     flight.
-3. On successful connect, you will hear "Bluetooth connected". The LED
-   pairing pulse stops; the device drops out of scan lists.
-4. Phone volume keys (AVRCP Target absolute volume) move the amp's
-   ganged 0–100% level and persist like the Web UI. On Amped that is
-   software gain; on Louder it is the TAS digital fader — the phone icon
-   still tracks the same percent. Play/pause stays on the phone (A2DP
-   audio-state); this firmware does not handle transport keys.
-5. Music plays only AFTER the connect prompt finishes — that is by
-   design so you don't lose the first second of a song.
+   - Legacy PIN_REQ uses **About → Identity** (default `1234`).
+3. On connect you hear **Bluetooth connected**. Music starts after that
+   prompt.
+4. Phone volume keys move the same 0–100% level as the Web UI.
 
-The last paired device is remembered and will reconnect on next
-power-on (quiet mode still accepts that bond).
+The last paired phone can reconnect after the window closes.
 
-## Snapcast quick-start
+## Snapcast
 
-1. Set up snapserver somewhere on your LAN. A Raspberry Pi running
-   `snapserver` + `librespot` (for Spotify) is a popular choice.
-2. In the Web UI, set Mode to Snapcast and enter your snapserver host /
-   port. Default port is `1704` (the audio stream port; not 1705 which
-   is the JSON-RPC control channel).
-3. The snap task reconnects automatically when you save host/port — no
-   reboot needed.
+1. Run snapserver on the LAN.
+2. Set Mode to Snapcast and enter host / port. Default port is `1704`.
+3. Saving host/port reconnects without a reboot.
+
+On-device Spotify Connect does not need librespot. Snapcast + librespot
+remains available if you prefer that path. Both paths use the same
+older Spotify playback method, so an account that cannot play on the
+device usually cannot play through librespot either.
+
+## AirPlay and Spotify Connect
+
+Both appear as receivers on the LAN after Wi-Fi is up. Pick the matching
+Mode, or leave Auto-Switch on so they can preempt Snapcast or USB.
+
+S3 boards run **AirPlay 2** on port 7000, with PTP grouping and HAP
+pairing. Classic RAOP clients can still connect. Regular ESP32 / WROVER
+boards run **AirPlay 1 / RAOP** on port 5000. AirPlay 2 stays off those
+chips because HAP, PTP, FairPlay, and the buffered receiver are too
+heavy for that CPU and RAM budget. The Web UI reads `airplay_version`
+from `/api/state` and labels the board accordingly.
+
+On-device Spotify Connect does **not** work with every Spotify account.
+Discovery and login can succeed even when playback cannot. Spotify is
+phasing out the older audio-key method this receiver uses. Accounts that
+still receive those keys can play. Newer accounts, and some accounts
+that have not used a compatible device recently, typically connect and
+then skip every track. The serial log then shows `Failed to get audio
+key`. There is no firmware setting that restores playback for a blocked
+account. Use an older account that still plays, or play Spotify on a
+phone or computer and send that audio over AirPlay, USB, Bluetooth, or
+Snapcast.
 
 ## DLNA / UPnP
 
-DLNA is always available when `dlna_enabled` is on, regardless of the
-selected mode (except test tone). To play to the device:
-
-1. From your phone or laptop, open a DLNA controller app and choose
-   `Pareto Amp` (or whatever you renamed it to).
-2. Pick a track and hit Play. The device acknowledges within a second.
-3. Volume / pause / next-track all work through standard UPnP
-   AVTransport / RenderingControl actions.
-
-A DLNA `Play` arriving during the boot mode clip waits up to 15 s for
-the prompt to finish before starting music — so the user always gets
-the spoken mode confirmation.
+Dedicated DLNA mode starts the renderer even when background
+advertisement (`dlna_on`) is off. The Mode page toggle keeps DLNA
+visible while another source is selected. Test-tone mode leaves the
+renderer stopped. Choose the device in a controller app and press Play.
+A Play that arrives during the boot clip waits for the prompt to finish.
 
 ## Troubleshooting
 
-### "I don't hear the boot prompts"
+### No boot prompts
 
-- Check Voice Feedback in the Web UI Settings page; if it is off, no
-  prompts are spoken.
-- Check the amp enable line — GPIO 13 must go HIGH within ~50 ms of
-  I2S init. If you are seeing audio later but not at boot, this might
-  be a hardware mod issue.
-- Boot prompts play as soon as the PCM cache is ready (no Bluedroid
-  settle delay). If you only hear silence past 10 s, look at the serial
-  log for `voice-fb` warnings.
+- Voice feedback may be off.
+- The 4 MB image ships without voice MP3s.
+- Check the serial log for `voice-fb` or `voice-cache` warnings.
 
-### "Bluetooth connects but I don't hear music"
+### Bluetooth connects but there is no music
 
-- Did you hear "Bluetooth connected" first? If yes, the prompt path
-  works; check that the phone is actually streaming (and not muted on
-  the phone side).
-- If you hear nothing after the connect prompt, look at the serial log
-  for `A2DP Audio state: 1` (started). No started → the phone is not
-  streaming yet.
-- If the prompt is also missing, the boot pair may still be in flight —
-  wait 10 s and try again.
+- Confirm you heard **Bluetooth connected**.
+- Check the serial log for `A2DP Audio state: 1`.
+- Wait for the boot pair to finish.
 
-### "192.168.4.1 doesn't load"
+### `192.168.4.1` does not load
 
-- Make sure your phone is connected to `Geelen-Audio` (not your home
-  Wi-Fi). Most phones automatically switch to the network that has
-  Internet, which is the wrong direction here — turn cellular data off
-  while you set up.
-- Try the URL of any HTTP site (e.g. `http://example.com/`); the
-  captive DNS will redirect to the setup page.
-- If your OS is iOS / Android and refuses to follow the captive prompt,
-  go directly to `http://192.168.4.1/` once connected to the AP — that
-  is the full SPA, not only the Wi-Fi sheet.
+- Confirm the phone is on the setup hotspot (`Geelen-Audio` or the
+  friendly-name SSID), not home Wi-Fi. Turn cellular data off during setup.
+- Open `http://192.168.4.1/` directly if the captive sheet does not
+  appear.
 
-### "Wi-Fi keeps falling back to AP"
+### Wi-Fi keeps falling back to the AP
 
-- Double-check the saved password. ESP32 does not log the wrong-password
-  error very loudly; on the SETUP HTML page you can re-enter it.
-- 5 GHz-only networks will not work (this is an ESP32, 2.4 GHz only).
-- If your router's 2.4 GHz radio is on a non-default channel (12 / 13)
-  and you are in a country where the ESP32 region is locked to 1–11,
-  STA association fails silently. Move the AP to channel 1 / 6 / 11.
+- Re-enter the password on the setup page.
+- ESP32 is 2.4 GHz only.
+- Prefer AP channels 1 / 6 / 11 if the ESP32 region is locked to 1–11.
 
-### "Sound is glitchy / pulsing"
+### Sound is glitchy
 
-- Test-tone log sweep stuttered briefly in earlier firmware; current
-  builds use a fast multiplicative step that should not stutter on a
-  healthy board. If it does, check CPU usage with `/api/system/metrics`.
-- Snapcast jitter usually comes from the network — wired backhaul
-  to the snapserver is the easiest fix.
-- Bluetooth pulsing tends to be coexistence with 2.4 GHz Wi-Fi. Move
-  the device away from the router or switch the AP to channel 1 if
-  the router defaults to channel 6 / 11.
+- Snapcast jitter is usually the network. Wired backhaul helps.
+- Bluetooth pulsing is often Wi-Fi coexistence. Move the device or
+  change the AP channel.
 
-### "Mode change didn't take effect"
+### Mode change did not take effect
 
-The device reboots after any mode change. If you are on the Web UI you
-will see a brief "device is restarting" indication; wait ~5 s and
-reload. The boot prompts will tell you which mode it landed in.
+Mode changes reboot the device. Wait about **15 seconds** and reload the
+Web UI.
+
+### Spotify Connect appears, but tracks skip
+
+- The speaker can show up in the Spotify app even when this account
+  cannot play on the device.
+- Check the serial log for `Failed to get audio key` after
+  `Received packet, command: 14`. That is Spotify refusing the track
+  key, not a Wi-Fi or volume problem.
+- Try an older Spotify account. If that account plays, the firmware is
+  fine and the first account is blocked from this playback method.
+- Play Spotify on a phone or computer and send the audio over AirPlay,
+  USB, Bluetooth, or Snapcast.

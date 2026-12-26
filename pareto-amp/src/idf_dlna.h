@@ -32,8 +32,9 @@
 //      Transitions between Stopped / Playing / Paused / Transitioning
 //      triggered by SOAP actions. The only "loaded" content is a
 //      currentURI + metadata blob; the actual bytes are pulled by the
-//      MP3 streamer (idf_mp3_streamer) which is started from `play()`
-//      and stopped from `stop()` / `pause()`.
+//      MP3 streamer (idf_mp3_streamer) which is started from `play()`,
+//      paused (keeping byte offset and position) from `pause()`,
+//      resumed from `resume()`, and stopped from `stop()`.
 //
 // Thread model:
 //   - SSDP runs in its own LWIP-safe task (prio 4 on core 0, tied to the
@@ -44,7 +45,8 @@
 //     start/stop APIs.
 //
 // Config integration:
-//   - ConfigManager::getDlnaEnabled() controls whether we advertise.
+//   - Dedicated DLNA mode always starts the renderer. getDlnaEnabled()
+//     is the "advertise while in other modes" switch.
 //   - ConfigManager::getDeviceName() supplies the friendly name.
 //   - Volume / mute changes from RenderingControl update the shared
 //     ConfigManager (so the SPA sees the slider move) and call the weak
@@ -93,6 +95,9 @@ bool start(httpd_handle_t server, ConfigManager* cfg);
 // registered so any in-flight control point GETs still get a 410 from
 // the router.
 void stop();
+
+// Stop active MP3 playback in-place (used when preempted or auto-switch disabled).
+void stopPlayback();
 
 // Snapshot the current renderer state for display in the Web UI.
 Snapshot snapshot();

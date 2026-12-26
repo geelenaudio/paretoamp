@@ -13,10 +13,13 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 namespace geelen_idf {
 
 namespace {
+
+constexpr const char* TAG = "idf-logs";
 
 // Size chosen so a burst of a few hundred lines survives the interval
 // between client poll and SSE reconnect. 16 KiB in PSRAM keeps roughly
@@ -25,6 +28,11 @@ constexpr size_t kRingBytes = 16 * 1024;
 
 // Per-line cap. Matches ESP-IDF's internal logger line cap.
 constexpr size_t kMaxLine = 400;
+
+// Worst-case JSON escape is `\u00XX` (6 bytes) per input byte.
+constexpr size_t kEscapedCap = kMaxLine * 6 + 1;
+// `data: {"t":<uint64>,"line":"<escaped>"}\n\n` plus slack.
+constexpr size_t kFrameCap = kEscapedCap + 64;
 
 RingbufHandle_t g_ring = nullptr;
 vprintf_like_t  g_prev_vprintf = nullptr;
@@ -41,6 +49,8 @@ std::atomic<bool> g_subscriber_active{false};
 // browser tab keeping a dead socket open can't block a fresh reload
 // from re-subscribing.
 std::atomic<uint32_t> g_subscriber_epoch{0};
+std::atomic<bool> g_uart_logs_enabled{false};
+std::atomic<bool> g_knob_logs_enabled{false};
 
 // Hook invoked by ESP_LOGx. Runs in whatever task emitted the log.
 int log_vprintf_hook(const char* fmt, va_list ap) {
@@ -48,37 +58,44 @@ int log_vprintf_hook(const char* fmt, va_list ap) {
   va_list ap_copy;
   va_copy(ap_copy, ap);
 
+  const bool uart_on = g_uart_logs_enabled.load(std::memory_order_relaxed);
   int uart_ret = 0;
-  if (g_prev_vprintf) {
-    uart_ret = g_prev_vprintf(fmt, ap);
-  } else {
-    uart_ret = vprintf(fmt, ap);
+  if (uart_on) {
+    uart_ret = g_prev_vprintf ? g_prev_vprintf(fmt, ap) : vprintf(fmt, ap);
   }
 
-  if (g_ring) {
-    char line[kMaxLine];
-    int n = vsnprintf(line, sizeof(line), fmt, ap_copy);
-    if (n > 0) {
-      size_t len = (n >= (int)sizeof(line)) ? sizeof(line) - 1 : (size_t)n;
-      // Strip trailing newline; the SSE framing adds its own.
-      while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-        --len;
-      }
-      if (len > 0) {
-        // Non-blocking send; if full, drop oldest until we fit. The ring
-        // does not auto-evict, so we loop a small number of receives.
-        for (int attempt = 0; attempt < 8; ++attempt) {
-          if (xRingbufferSend(g_ring, line, len, 0) == pdTRUE) break;
-          size_t victim_size = 0;
-          void* victim = xRingbufferReceive(g_ring, &victim_size, 0);
-          if (!victim) break;
-          vRingbufferReturnItem(g_ring, victim);
-        }
+  char line[kMaxLine];
+  const int n = vsnprintf(line, sizeof(line), fmt, ap_copy);
+  va_end(ap_copy);
+
+  if (!uart_on && n > 0) {
+    // Keep the onboard green TX LED active for encoder hold override at all times.
+    if (std::strstr(line, "encoder: Hold override ") != nullptr) {
+      uart_ret = g_prev_vprintf ? g_prev_vprintf(fmt, ap) : vprintf(fmt, ap);
+    } else {
+      uart_ret = n;
+    }
+  }
+
+  if (g_ring && n > 0) {
+    size_t len = (n >= (int)sizeof(line)) ? sizeof(line) - 1 : (size_t)n;
+    // Strip trailing newline; the SSE framing adds its own.
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+      --len;
+    }
+    if (len > 0) {
+      // Non-blocking send; if full, drop oldest until we fit. The ring
+      // does not auto-evict, so we loop a small number of receives.
+      for (int attempt = 0; attempt < 8; ++attempt) {
+        if (xRingbufferSend(g_ring, line, len, 0) == pdTRUE) break;
+        size_t victim_size = 0;
+        void* victim = xRingbufferReceive(g_ring, &victim_size, 0);
+        if (!victim) break;
+        vRingbufferReturnItem(g_ring, victim);
       }
     }
   }
 
-  va_end(ap_copy);
   return uart_ret;
 }
 
@@ -88,25 +105,68 @@ bool sse_send(httpd_req_t* req, const char* data, size_t n) {
   return httpd_resp_send_chunk(req, data, n) == ESP_OK;
 }
 
+size_t utf8_seq_len(unsigned char c) {
+  if (c < 0x80) return 1;
+  if ((c & 0xE0) == 0xC0) return 2;
+  if ((c & 0xF0) == 0xE0) return 3;
+  if ((c & 0xF8) == 0xF0) return 4;
+  return 0;
+}
+
+bool utf8_cont(unsigned char c) { return (c & 0xC0) == 0x80; }
+
 // Escape a raw log line into a JSON string body (no surrounding quotes).
-// Very small subset: \ " \n \r \t plus control chars as \uXXXX.
+// Stops on a complete code-point / escape boundary so truncation cannot
+// emit a dangling backslash, a partial `\uXXXX`, or a split UTF-8 sequence.
 size_t json_escape(const char* src, size_t n, char* out, size_t cap) {
+  if (!out || cap == 0) return 0;
   size_t o = 0;
-  for (size_t i = 0; i < n && o + 8 < cap; ++i) {
+  size_t i = 0;
+  while (i < n) {
     unsigned char c = (unsigned char)src[i];
+    char tmp[8];
+    size_t need = 0;
+    size_t consume = 1;
+
     switch (c) {
-      case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
-      case '"':  out[o++] = '\\'; out[o++] = '"';  break;
-      case '\n': out[o++] = '\\'; out[o++] = 'n';  break;
-      case '\r': out[o++] = '\\'; out[o++] = 'r';  break;
-      case '\t': out[o++] = '\\'; out[o++] = 't';  break;
+      case '\\': tmp[0] = '\\'; tmp[1] = '\\'; need = 2; break;
+      case '"':  tmp[0] = '\\'; tmp[1] = '"';  need = 2; break;
+      case '\n': tmp[0] = '\\'; tmp[1] = 'n';  need = 2; break;
+      case '\r': tmp[0] = '\\'; tmp[1] = 'r';  need = 2; break;
+      case '\t': tmp[0] = '\\'; tmp[1] = 't';  need = 2; break;
       default:
         if (c < 0x20) {
-          o += snprintf(out + o, cap - o, "\\u%04x", c);
+          need = (size_t)snprintf(tmp, sizeof(tmp), "\\u%04x", c);
+        } else if (c < 0x80) {
+          tmp[0] = (char)c;
+          need = 1;
         } else {
-          out[o++] = (char)c;
+          const size_t seq = utf8_seq_len(c);
+          bool valid = seq >= 2 && i + seq <= n;
+          if (valid) {
+            for (size_t k = 1; k < seq; ++k) {
+              if (!utf8_cont((unsigned char)src[i + k])) {
+                valid = false;
+                break;
+              }
+            }
+          }
+          if (!valid) {
+            need = (size_t)snprintf(tmp, sizeof(tmp), "\\u%04x", 0xFFFD);
+            consume = 1;
+          } else {
+            for (size_t k = 0; k < seq; ++k) tmp[k] = src[i + k];
+            need = seq;
+            consume = seq;
+          }
         }
+        break;
     }
+
+    if (need == 0 || o + need + 1 > cap) break;
+    memcpy(out + o, tmp, need);
+    o += need;
+    i += consume;
   }
   out[o] = '\0';
   return o;
@@ -121,6 +181,43 @@ struct SseTaskArgs {
   uint32_t epoch;
 };
 
+bool send_log_item(httpd_req_t* req, const char* item, size_t item_size,
+                   char* frame, size_t frame_cap, char* escaped, size_t escaped_cap) {
+  size_t n = json_escape(item, item_size, escaped, escaped_cap);
+  uint64_t t_ms = esp_timer_get_time() / 1000ULL;
+  int fn = snprintf(frame, frame_cap,
+                    "data: {\"t\":%llu,\"line\":\"%.*s\"}\n\n",
+                    (unsigned long long)t_ms, (int)n, escaped);
+  if (fn <= 0) return true;  // skip a line we could not format
+  size_t send_n = (size_t)fn;
+  if (send_n >= frame_cap) {
+    // snprintf reports the would-be length; never send past the buffer.
+    ESP_LOGW(TAG, "log SSE frame truncated (need=%d cap=%u); skip",
+             fn, (unsigned)frame_cap);
+    return true;
+  }
+  return sse_send(req, frame, send_n);
+}
+
+// Drain currently queued ring items and send them. Timeout 0 so we only
+// replay what is already buffered, then the live loop waits for new lines.
+bool replay_ring(httpd_req_t* req, uint32_t my_epoch,
+                 char* frame, size_t frame_cap, char* escaped, size_t escaped_cap) {
+  if (!g_ring) return true;
+  for (;;) {
+    if (g_subscriber_epoch.load(std::memory_order_relaxed) != my_epoch) {
+      return true;
+    }
+    size_t item_size = 0;
+    char* item = (char*)xRingbufferReceive(g_ring, &item_size, 0);
+    if (!item) return true;
+    const bool ok = send_log_item(req, item, item_size, frame, frame_cap,
+                                  escaped, escaped_cap);
+    vRingbufferReturnItem(g_ring, item);
+    if (!ok) return false;
+  }
+}
+
 // The streaming loop. Runs on its own task (see handle_logs_stream), NOT on
 // the httpd worker, so a long-lived SSE connection can't starve other HTTP
 // requests. `req` here is a *detached* copy produced by
@@ -133,12 +230,32 @@ void sse_stream_task(void* arg) {
   const uint32_t my_epoch = args->epoch;
   delete args;
 
-  char frame[kMaxLine + 80];
-  char escaped[kMaxLine * 2];
+  char* escaped = static_cast<char*>(
+      heap_caps_malloc(kEscapedCap, MALLOC_CAP_SPIRAM));
+  char* frame = static_cast<char*>(
+      heap_caps_malloc(kFrameCap, MALLOC_CAP_SPIRAM));
+  if (!escaped || !frame) {
+    ESP_LOGE(TAG, "log SSE frame alloc failed");
+    heap_caps_free(escaped);
+    heap_caps_free(frame);
+    if (g_subscriber_epoch.load(std::memory_order_relaxed) == my_epoch) {
+      g_subscriber_active.store(false);
+    }
+    httpd_req_async_handler_complete(req);
+    vTaskDelete(nullptr);
+    return;
+  }
+
   TickType_t heartbeat_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
 
   // Kick with a comment so the browser fires onopen immediately.
   if (!sse_send(req, ": connected\n\n", 13)) {
+    goto done;
+  }
+
+  // Replay whatever is already in the ring so a late subscriber sees the
+  // same history OpenAPI / the mock device advertise.
+  if (!replay_ring(req, my_epoch, frame, kFrameCap, escaped, kEscapedCap)) {
     goto done;
   }
 
@@ -150,21 +267,21 @@ void sse_stream_task(void* arg) {
       break;
     }
 
-    size_t item_size = 0;
-    char* item = (char*)xRingbufferReceive(
-        g_ring, &item_size, pdMS_TO_TICKS(1000));
+    if (!g_ring) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+    } else {
+      size_t item_size = 0;
+      char* item = (char*)xRingbufferReceive(
+          g_ring, &item_size, pdMS_TO_TICKS(1000));
 
-    if (item) {
-      size_t n = json_escape(item, item_size, escaped, sizeof(escaped));
-      vRingbufferReturnItem(g_ring, item);
-
-      uint64_t t_ms = esp_timer_get_time() / 1000ULL;
-      int fn = snprintf(frame, sizeof(frame),
-                        "data: {\"t\":%llu,\"line\":\"%.*s\"}\n\n",
-                        (unsigned long long)t_ms, (int)n, escaped);
-      if (fn <= 0 || !sse_send(req, frame, (size_t)fn)) break;
-      heartbeat_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
-      continue;
+      if (item) {
+        const bool ok = send_log_item(req, item, item_size, frame, kFrameCap,
+                                      escaped, kEscapedCap);
+        vRingbufferReturnItem(g_ring, item);
+        if (!ok) break;
+        heartbeat_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(10000);
+        continue;
+      }
     }
 
     // No data in the last second — keep the connection alive with an SSE
@@ -176,6 +293,8 @@ void sse_stream_task(void* arg) {
   }
 
 done:
+  heap_caps_free(escaped);
+  heap_caps_free(frame);
   // Only clear the "active" latch if we're still the current subscriber.
   // Otherwise the new task that just took over is the rightful owner and
   // has already set it to true for itself; we'd be clobbering it.
@@ -258,10 +377,30 @@ void logsInit() {
   g_ring = xRingbufferCreateWithCaps(kRingBytes, RINGBUF_TYPE_NOSPLIT,
                                      MALLOC_CAP_SPIRAM);
   if (!g_ring) {
+    ESP_LOGW(TAG, "PSRAM log ring alloc failed; falling back to default heap");
     g_ring = xRingbufferCreate(kRingBytes, RINGBUF_TYPE_NOSPLIT);
   }
-  if (!g_ring) return;
+  if (!g_ring) {
+    ESP_LOGE(TAG, "log ring alloc failed; SSE log hook not installed");
+    return;
+  }
   g_prev_vprintf = esp_log_set_vprintf(&log_vprintf_hook);
+}
+
+void logsSetUartEnabled(bool enabled) {
+  g_uart_logs_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool logsGetUartEnabled() {
+  return g_uart_logs_enabled.load(std::memory_order_relaxed);
+}
+
+void logsSetKnobEnabled(bool enabled) {
+  g_knob_logs_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool logsGetKnobEnabled() {
+  return g_knob_logs_enabled.load(std::memory_order_relaxed);
 }
 
 void logsRegisterStream(httpd_handle_t server) {

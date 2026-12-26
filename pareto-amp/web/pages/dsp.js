@@ -16,6 +16,7 @@
 // budget. Amped omits the field.
 
 import { html, useEffect, useState, useRef, useMemo, useCallback } from "/vendor/htm-preact.mjs";
+import { t, useLang } from "/i18n.js";
 
 const SR = 44100;
 const MIN_FREQ = 20, MAX_FREQ = 20000;
@@ -391,19 +392,19 @@ function EqPlot({ curve, curveR, activeCh, maxBands, onDrag, onDragEnd }) {
         return html`
           <circle key=${i} cx=${cx} cy=${cy} r="9" fill=${handleFill} stroke="var(--bg-1)" stroke-width="2"
                   style="cursor: grab; touch-action: none;" onPointerDown=${(e) => onPointerDown(i, e)}>
-            <title>Band ${i + 1}: ${nb.type} ${formatHz(nb.freq)}, ${nb.gain_db.toFixed(1)} dB</title>
+            <title>${t("dsp.band", { n: i + 1 })}: ${t(`dsp.filter.${nb.type}`)} ${formatHz(nb.freq)}, ${nb.gain_db.toFixed(1)} dB</title>
           </circle>`;
       })}
     </svg>`;
 }
 
 const FILTER_OPTIONS = [
-  ["bell", "Bell"],
-  ["low_shelf", "Low shelf"],
-  ["high_shelf", "High shelf"],
-  ["notch", "Notch"],
-  ["low_pass", "Low-pass"],
-  ["high_pass", "High-pass"],
+  "bell",
+  "low_shelf",
+  "high_shelf",
+  "notch",
+  "low_pass",
+  "high_pass",
 ];
 
 function BandRow({ band, idx, onChange, idPrefix = "b", swatch = "var(--eq-pref)", allow24 = true }) {
@@ -421,19 +422,19 @@ function BandRow({ band, idx, onChange, idPrefix = "b", swatch = "var(--eq-pref)
   return html`
     <div class="eq-band">
       <div class="eq-band__head">
-        <span class="eq-band__idx"><span style="color:${swatch}">●</span> Band ${idx + 1}</span>
-        <span>${b.type} · ${formatHz(b.freq)}${showGain ? ` · ${b.gain_db >= 0 ? "+" : ""}${b.gain_db.toFixed(1)} dB` : ""}${showQ ? ` · Q ${b.q.toFixed(2)}` : ""}</span>
+        <span class="eq-band__idx"><span style="color:${swatch}">●</span> ${t("dsp.band", { n: idx + 1 })}</span>
+        <span>${t(`dsp.filter.${b.type}`)} · ${formatHz(b.freq)}${showGain ? ` · ${b.gain_db >= 0 ? "+" : ""}${b.gain_db.toFixed(1)} dB` : ""}${showQ ? ` · Q ${b.q.toFixed(2)}` : ""}</span>
       </div>
       <div class="eq-band__row">
-        <label>Type</label>
+        <label>${t("dsp.type")}</label>
         <select class="btn" style="flex:1; min-height:2rem" value=${b.type}
                 onChange=${(e) => onChange({ type: e.target.value, slope_db_oct: ["low_pass", "high_pass"].includes(e.target.value) ? b.slope_db_oct : 12 })}>
-          ${FILTER_OPTIONS.map(([v, lab]) => html`<option value=${v} selected=${v === b.type}>${lab}</option>`)}
+          ${FILTER_OPTIONS.map((v) => html`<option value=${v} selected=${v === b.type}>${t(`dsp.filter.${v}`)}</option>`)}
         </select>
       </div>
       ${showSlope ? html`
         <div class="eq-band__row">
-          <label>Slope</label>
+          <label>${t("dsp.slope")}</label>
           <select class="btn" style="flex:1" value=${String(b.slope_db_oct)}
                   onChange=${(e) => onChange({ slope_db_oct: parseInt(e.target.value, 10) })}>
             <option value="6">6 dB/oct</option>
@@ -442,7 +443,7 @@ function BandRow({ band, idx, onChange, idPrefix = "b", swatch = "var(--eq-pref)
           </select>
         </div>` : ""}
       <div class="eq-band__row">
-        <label for=${`${fid}-f`}>Freq</label>
+        <label for=${`${fid}-f`}>${t("dsp.freq")}</label>
         <input id=${`${fid}-f`} class="slider" type="range" min="0" max=${FREQ_POS_MAX} step="1" value=${freqPos}
                style=${`--fill:${freqPct}`}
                onInput=${(e) => onChange({ freq: posToFreq(parseInt(e.target.value, 10)) })} />
@@ -450,7 +451,7 @@ function BandRow({ band, idx, onChange, idPrefix = "b", swatch = "var(--eq-pref)
       </div>
       ${showGain ? html`
         <div class="eq-band__row">
-          <label for=${`${fid}-g`}>Gain</label>
+          <label for=${`${fid}-g`}>${t("dsp.gain")}</label>
           <input id=${`${fid}-g`} class="slider" type="range" min=${MIN_GAIN} max=${MAX_GAIN} step="0.1" value=${b.gain_db}
                  style=${`--fill:${gainPct}`}
                  onInput=${(e) => onChange({ gain_db: clamp(parseFloat(e.target.value), MIN_GAIN, MAX_GAIN) })} />
@@ -474,25 +475,25 @@ function Presets({ api, toast, activeSlot, onLoaded }) {
   }
   useEffect(() => { refresh(); }, []);
   async function save(idx) {
-    const name = prompt(`Name for slot ${idx + 1}:`, list?.slots?.[idx]?.name || `Preset ${idx + 1}`);
+    const name = prompt(t("dsp.presets.promptSave", { n: idx + 1 }), list?.slots?.[idx]?.name || `Preset ${idx + 1}`);
     if (name == null) return;
-    try { await api.savePreset(idx, name.slice(0, 32)); toast("Preset saved", "ok"); await refresh(); }
+    try { await api.savePreset(idx, name.slice(0, 32)); toast(t("dsp.presets.saved"), "ok"); await refresh(); }
     catch (e) { toast(String(e), "err"); }
   }
   async function load(idx) {
-    try { await api.loadPreset(idx); toast("Preset loaded", "ok"); onLoaded?.(); await refresh(); }
+    try { await api.loadPreset(idx); toast(t("dsp.presets.loaded"), "ok"); onLoaded?.(); await refresh(); }
     catch (e) { toast(String(e), "err"); }
   }
   async function rename(idx) {
-    const name = prompt(`Rename slot ${idx + 1}:`, list?.slots?.[idx]?.name || "");
+    const name = prompt(t("dsp.presets.promptRename", { n: idx + 1 }), list?.slots?.[idx]?.name || "");
     if (!name) return;
     try { await api.renamePreset(idx, name.slice(0, 32)); await refresh(); } catch (e) { toast(String(e), "err"); }
   }
   async function del(idx) {
-    if (!confirm(`Delete slot ${idx + 1}?`)) return;
-    try { await api.deletePreset(idx); toast("Slot cleared", "ok"); await refresh(); } catch (e) { toast(String(e), "err"); }
+    if (!confirm(t("dsp.presets.confirmDel", { n: idx + 1 }))) return;
+    try { await api.deletePreset(idx); toast(t("dsp.presets.cleared"), "ok"); await refresh(); } catch (e) { toast(String(e), "err"); }
   }
-  if (!list) return html`<div class="stub">Loading presets…</div>`;
+  if (!list) return html`<div class="stub">${t("dsp.loadingPresets")}</div>`;
   return html`
     <div class="presets">
       ${list.slots.map((slot, i) => {
@@ -502,13 +503,13 @@ function Presets({ api, toast, activeSlot, onLoaded }) {
           <div key=${i} class=${"preset" + (act ? " preset--active" : "")}>
             <div class="preset__idx">${i + 1}</div>
             <div class="preset__body">
-              <div class="preset__name">${saved ? slot.name : html`<span style="color:var(--fg-2)">empty</span>`}</div>
-              ${act ? html`<span class="pill pill--ok">active</span>` : ""}
+              <div class="preset__name">${saved ? slot.name : html`<span style="color:var(--fg-2)">${t("dsp.presets.empty")}</span>`}</div>
+              ${act ? html`<span class="pill pill--ok">${t("common.active")}</span>` : ""}
             </div>
             <div class="preset__actions">
-              ${saved ? html`<button class="btn" onClick=${() => load(i)}>Load</button>` : ""}
-              <button class="btn" onClick=${() => save(i)}>${saved ? "Overwrite" : "Save"}</button>
-              ${saved ? html`<button class="btn" onClick=${() => rename(i)}>Rename</button>` : ""}
+              ${saved ? html`<button class="btn" onClick=${() => load(i)}>${t("dsp.presets.load")}</button>` : ""}
+              <button class="btn" onClick=${() => save(i)}>${t(saved ? "dsp.presets.overwrite" : "common.save")}</button>
+              ${saved ? html`<button class="btn" onClick=${() => rename(i)}>${t("dsp.presets.rename")}</button>` : ""}
               ${saved ? html`<button class="btn btn--danger" onClick=${() => del(i)}>×</button>` : ""}
             </div>
           </div>`;
@@ -540,13 +541,14 @@ function normalizeEqState(eq) {
 }
 
 function backendBadge(backend, enabled) {
-  if (!enabled) return html`<span class="pill">off</span>`;
-  if (backend === "hardware") return html`<span class="pill pill--ok">hardware on</span>`;
-  if (backend === "software (fallback)") return html`<span class="pill pill--warn">SW fallback</span>`;
-  return html`<span class="pill pill--ok">software on</span>`;
+  if (!enabled) return html`<span class="pill">${t("dsp.badge.off")}</span>`;
+  if (backend === "hardware") return html`<span class="pill pill--ok">${t("dsp.badge.hw")}</span>`;
+  if (backend === "software (fallback)") return html`<span class="pill pill--warn">${t("dsp.badge.swFb")}</span>`;
+  return html`<span class="pill pill--ok">${t("dsp.badge.sw")}</span>`;
 }
 
 export default function Dsp({ api, toast }) {
+  useLang();
   const [state, setState] = useState(null);
   const [editCh, setEditCh] = useState("L");
   const commitT = useRef(null);
@@ -558,6 +560,10 @@ export default function Dsp({ api, toast }) {
   useEffect(() => {
     let seeded = false;
     const stop = api.subscribeState((s) => {
+      if (s && s._state_error) {
+        setState(s);
+        return;
+      }
       if (seeded) return;
       seeded = true;
       setState({ ...s, eq: normalizeEqState(s.eq || {}) });
@@ -574,7 +580,8 @@ export default function Dsp({ api, toast }) {
     } catch (e) { toast(String(e), "err"); }
   }
 
-  if (!state || !state.eq) return html`<div class="stub">Loading EQ…</div>`;
+  if (state && state._state_error) return html`<div class="stub">${t("shell.stateErr", { err: state._state_error })}</div>`;
+  if (!state || !state.eq) return html`<div class="stub">${t("dsp.loading")}</div>`;
 
   const eq = state.eq;
   const headroom = eq.headroom || { mode: "auto", manual_db: 0, auto_db: 0 };
@@ -618,7 +625,7 @@ export default function Dsp({ api, toast }) {
         (split && curveSlotTotal(other, idx + 1) > cap);
       if (prefixOver) {
         if (slotRelated) {
-          toast("24 dB/oct uses two TAS biquads; active bands reduced to " + bc + ".", "warn");
+          toast(t("dsp.hwSlotsWarn", { n: bc }), "warn");
         }
         return;
       }
@@ -628,7 +635,7 @@ export default function Dsp({ api, toast }) {
         bc--;
       }
       if (slotRelated && bc < before) {
-        toast("24 dB/oct uses two TAS biquads; active bands reduced to " + bc + ".", "warn");
+        toast(t("dsp.hwSlotsWarn", { n: bc }), "warn");
       }
     }
     patchCurve({ bands, bands_r, band_count: bc });
@@ -686,7 +693,7 @@ export default function Dsp({ api, toast }) {
   }
 
   function relink() {
-    if (!confirm("Relink channels? Right will match Left.")) return;
+    if (!confirm(t("dsp.relinkConfirm"))) return;
     const bands_r = eq.bands.map((b) => ({ ...b }));
     patchCurve({ channel_mode: "ganged", bands_r });
     setEditCh("L");
@@ -733,10 +740,9 @@ export default function Dsp({ api, toast }) {
   const plotL = { ...eq, bands: eq.bands };
 
   return html`
-    <h1 class="page__title">DSP / EQ</h1>
+    <h1 class="page__title">${t("dsp.title")}</h1>
     <p class="page__subtitle">
-      ${split ? "Independent left and right parametric curves" : "Single parametric cascade"}, up to ${maxBands} bands on this device.
-      Filter types, per-band frequency / gain / Q, and slope on HP/LP filters.
+      ${t(split ? "dsp.subSplit" : "dsp.subSingle")}${t("dsp.subTail", { max: maxBands })}
       ${backendBadge(eq.backend, eq.enabled)}
     </p>
 
@@ -746,36 +752,36 @@ export default function Dsp({ api, toast }) {
         onDragEnd=${() => {}} />
       ${split ? html`
         <div style="display:flex; gap: var(--sp-4); margin-top: var(--sp-2); font-size: 0.85rem; color: var(--fg-1)">
-          <span><span style="color:var(--eq-pref)">●</span> Left</span>
-          <span><span style="color:var(--eq-cal)">●</span> Right</span>
+          <span><span style="color:var(--eq-pref)">●</span> ${t("aud.left")}</span>
+          <span><span style="color:var(--eq-cal)">●</span> ${t("aud.right")}</span>
         </div>` : ""}
     </div>
 
     <div class=${"card" + (eq.enabled ? "" : " card--muted")}>
       <div style="display:flex; justify-content:space-between; align-items:center; gap: var(--sp-4); flex-wrap: wrap">
         <div>
-          <div class="card__title">Parametric EQ</div>
+          <div class="card__title">${t("dsp.peq.title")}</div>
           <p style="color: var(--fg-1); margin: var(--sp-2) 0 0;">
-            Room correction and personal preference.
-            ${eq.enabled ? `Backend: ${eq.backend}.` : `EQ is off (${eq.backend}).`}
+            ${t("dsp.peq.desc")}${" "}
+            ${t(eq.enabled ? "dsp.peq.backendOn" : "dsp.peq.backendOff", { b: eq.backend })}
           </p>
         </div>
         <div style="display:flex; align-items:center; gap: var(--sp-3); flex-wrap: wrap; justify-content: flex-end">
           ${eq.supports_split ? html`
             ${split ? html`
               <div class="pill-group">
-                <button class=${"btn" + (editCh === "L" ? " btn--primary" : "")} onClick=${() => setEditCh("L")}>Left</button>
-                <button class=${"btn" + (editCh === "R" ? " btn--primary" : "")} onClick=${() => setEditCh("R")}>Right</button>
+                <button class=${"btn" + (editCh === "L" ? " btn--primary" : "")} onClick=${() => setEditCh("L")}>${t("aud.left")}</button>
+                <button class=${"btn" + (editCh === "R" ? " btn--primary" : "")} onClick=${() => setEditCh("R")}>${t("aud.right")}</button>
               </div>
-              <button class="btn" onClick=${copyLR}>Copy L→R</button>
-              <button class="btn" onClick=${copyRL}>Copy R→L</button>
-              <button class="btn" onClick=${relink}>Relink</button>
+              <button class="btn" onClick=${copyLR}>${t("dsp.copyLR")}</button>
+              <button class="btn" onClick=${copyRL}>${t("dsp.copyRL")}</button>
+              <button class="btn" onClick=${relink}>${t("dsp.relink")}</button>
             ` : html`
-              <button class="btn" onClick=${unlink}>Unlink L/R</button>
+              <button class="btn" onClick=${unlink}>${t("dsp.unlink")}</button>
             `}
           ` : ""}
           <label style="display:flex; align-items:center; gap: var(--sp-3)">
-            <span style="color:var(--fg-1)">Enabled</span>
+            <span style="color:var(--fg-1)">${t("dsp.enabled")}</span>
             <span class="switch">
               <input type="checkbox" checked=${eq.enabled} onChange=${toggleEq} />
               <span class="switch__slider"></span>
@@ -786,19 +792,18 @@ export default function Dsp({ api, toast }) {
 
       ${!eq.enabled ? html`
         <div class="banner banner--warn" style="margin-top: var(--sp-3)">
-          <strong>EQ is off.</strong> Edits are saved but not applied until you enable the EQ.
-          <button class="btn btn--primary" style="margin-left: var(--sp-3)" onClick=${toggleEq}>Enable now</button>
+          <strong>${t("dsp.offWarn")}</strong>${t("dsp.offHint")}
+          <button class="btn btn--primary" style="margin-left: var(--sp-3)" onClick=${toggleEq}>${t("dsp.enableNow")}</button>
         </div>` : ""}
 
       ${hwMax ? html`
         <p style="color: var(--fg-1); margin: var(--sp-3) 0 0; font-size: 0.9rem;">
-          Hardware biquads: <strong>${editorSlots} / ${hwMax}</strong>
-          ${split ? (editCh === "R" ? " (right)" : " (left)") : ""}.
-          24 dB/oct high-pass / low-pass uses two TAS biquads.
+          ${t("dsp.hwBiquads")} <strong>${editorSlots} / ${hwMax}</strong>
+          ${split ? ` (${editCh === "R" ? t("aud.right") : t("aud.left")})` : ""}.${t("dsp.hwBiquadsHint")}
         </p>` : ""}
 
       <div class="eq-band__row" style="margin-top: var(--sp-3)">
-        <label>Active bands</label>
+        <label>${t("dsp.activeBands")}</label>
         <input class="slider" type="range" min="1" max=${sliderMax} step="1" value=${bc}
                style=${`--fill:${pct(bc, 1, sliderMax)}`}
                onInput=${(e) => setBandCount(parseInt(e.target.value, 10))} />
@@ -816,23 +821,23 @@ export default function Dsp({ api, toast }) {
     </div>
 
     <div class="card">
-      <div class="card__title">Headroom</div>
+      <div class="card__title">${t("dsp.hr.title")}</div>
       <p style="color: var(--fg-1); margin: var(--sp-2) 0 var(--sp-3);">
-        EQ can push above 0 dBFS. Auto headroom pre-attenuates from the measured peak (+ inter-sample margin on device).
+        ${t("dsp.hr.desc")}
       </p>
       <div style="display: flex; gap: var(--sp-2); margin-bottom: var(--sp-3);">
-        <button class=${"btn" + (headroom.mode === "auto" ? " btn--primary" : "")} onClick=${() => setHeadroomMode("auto")}>Auto</button>
-        <button class=${"btn" + (headroom.mode === "manual" ? " btn--primary" : "")} onClick=${() => setHeadroomMode("manual")}>Manual</button>
+        <button class=${"btn" + (headroom.mode === "auto" ? " btn--primary" : "")} onClick=${() => setHeadroomMode("auto")}>${t("dsp.hr.auto")}</button>
+        <button class=${"btn" + (headroom.mode === "manual" ? " btn--primary" : "")} onClick=${() => setHeadroomMode("manual")}>${t("dsp.hr.manual")}</button>
       </div>
       <dl class="kv" style="margin-bottom: var(--sp-3)">
-        <dt>Auto attenuation</dt>
-        <dd>${Number(headroom.auto_db || 0).toFixed(1)} dB ${headroom.auto_db < 0 ? "(EQ peaks above 0 dB, attenuating)" : "(no attenuation needed)"}</dd>
-        <dt>Effective</dt>
+        <dt>${t("dsp.hr.autoAttn")}</dt>
+        <dd>${Number(headroom.auto_db || 0).toFixed(1)} dB ${t(headroom.auto_db < 0 ? "dsp.hr.attenuating" : "dsp.hr.none")}</dd>
+        <dt>${t("dsp.hr.effective")}</dt>
         <dd>${(headroom.mode === "auto" ? (headroom.auto_db || 0) : headroom.manual_db).toFixed(1)} dB</dd>
       </dl>
       ${headroom.mode === "manual" ? html`
         <div class="field">
-          <label class="field__label" for="hr-manual">Manual cap</label>
+          <label class="field__label" for="hr-manual">${t("dsp.hr.manualCap")}</label>
           <div class="row" style="gap: var(--sp-3)">
             <input id="hr-manual" class="slider" type="range" min="-24" max="0" step="0.5" value=${headroom.manual_db}
                    style=${`--fill:${pct(headroom.manual_db, -24, 0)}`}
@@ -843,11 +848,9 @@ export default function Dsp({ api, toast }) {
     </div>
 
     <div class="card">
-      <div class="card__title">Presets</div>
+      <div class="card__title">${t("dsp.presets.title")}</div>
       <p style="color: var(--fg-1); margin: var(--sp-2) 0 var(--sp-3);">
-        10 slots. Save/load the full EQ curve including band count, filter types,
-        and on Louder both L/R curves. Presets round-trip across boards; loading a
-        15-band Louder preset on Amped activates the first ${maxBands} bands (left only).
+        ${t("dsp.presets.desc", { max: maxBands })}
       </p>
       <${Presets} api=${api} toast=${toast}
                   activeSlot=${eq.active_slot < 10 ? eq.active_slot : null}

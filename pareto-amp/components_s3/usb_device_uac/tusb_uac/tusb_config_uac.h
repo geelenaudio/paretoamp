@@ -19,8 +19,11 @@ extern "C" {
 // AUDIO CLASS DRIVER CONFIGURATION
 //--------------------------------------------------------------------
 
-// Enable feedback EP
-#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             1
+// Disable explicit async feedback EP: use Adaptive Isochronous OUT so
+// Windows, macOS, iOS, and Android share one compliant stream descriptor
+// without Full-Speed 10.14 vs 16.16 feedback mismatches; usb_pump's PI
+// resampler handles host/I2S clock drift cleanly.
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP                             0
 
 // Enable/disable conversion from 16.16 to 10.14 format on full-speed devices
 #if CONFIG_UAC_SUPPORT_MACOS
@@ -68,7 +71,10 @@ extern "C" {
 // SPK OUT EP (host-to-device = RX): keep EP size aligned to one complete audio frame.
 #define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT   ((CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE / 1000 * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_RX) + CFG_TUD_AUDIO_FUNC_1_FORMAT_1_FRAME_SZ_RX)
 
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ     CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT * (SPK_INTERVAL_MS + 1)
+// Hold >=32 ms of Full-Speed UAC OUT frames so Core 0 Wi-Fi/httpd bursts
+// cannot overrun TinyUSB's software FIFO while rx_done still drains immediately
+// packet-by-packet (0 ms added steady-state latency).
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ     CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT * 32
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX        CFG_TUD_AUDIO_FUNC_1_FORMAT_1_EP_SZ_OUT // Maximum EP OUT size for all AS alternate settings used
 
 // Number of Standard AS Interface Descriptors (4.9.1) defined per audio function - this is required to be able to remember the current alternate settings of these interfaces - We restrict us here to have a constant number for all audio functions (which means this has to be the maximum number of AS interfaces an audio function has and a second audio function with less AS interfaces just wastes a few bytes)

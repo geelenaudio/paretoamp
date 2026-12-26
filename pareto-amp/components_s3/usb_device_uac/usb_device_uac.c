@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
@@ -60,7 +62,7 @@ typedef struct {
     uint8_t mic_resolution;
     uint32_t current_sample_rate;                                // Current resolution, update on format change
     TaskHandle_t mic_task_handle;
-    TaskHandle_t spk_task_handle;
+    TaskHandle_t tusb_task_handle;
     size_t spk_bytes_per_ms;
     size_t mic_bytes_per_ms;
     bool spk_active;
@@ -68,6 +70,9 @@ typedef struct {
 } uac_device_t;
 
 static uac_device_t *s_uac_device = NULL;
+static volatile bool s_uac_knob_logs = false;
+static volatile bool s_tusb_run = false;
+static uac_device_mount_cb_t s_mount_cb = NULL;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define UAC_ENTER_CRITICAL()    portENTER_CRITICAL(&s_mux)
 #define UAC_EXIT_CRITICAL()     portEXIT_CRITICAL(&s_mux)
@@ -88,24 +93,34 @@ static void usb_phy_init(void)
 
 static void tusb_device_task(void *arg)
 {
-    while (1) {
+    (void)arg;
+    while (s_tusb_run) {
         tud_task();
     }
+    vTaskDelete(NULL);
 }
 
 #if !CONFIG_USB_DEVICE_UAC_AS_PART
 // Invoked when device is mounted
 void tud_mount_cb(void)
 {
-    s_uac_device->spk_active = false;
-    s_uac_device->mic_active = false;
+    if (s_uac_device) {
+        s_uac_device->spk_active = false;
+        s_uac_device->mic_active = false;
+    }
     ESP_LOGI(TAG, "USB mounted");
+    if (s_mount_cb) {
+        s_mount_cb(true);
+    }
 }
 
 // Invoked when device is unmounted
 void tud_umount_cb(void)
 {
     ESP_LOGI(TAG, "USB unmounted");
+    if (s_mount_cb) {
+        s_mount_cb(false);
+    }
 }
 
 // Invoked when usb bus is suspended
@@ -177,9 +192,11 @@ static bool tud_audio_clock_set_request(uint8_t rhport, audio_control_request_t 
         TU_LOG1("Clock set current freq: %ld\r\n", target_sample_rate);
 
         if (target_sample_rate != s_uac_device->current_sample_rate) {
+            ESP_LOGW(TAG, "UAC clk reject unsupported freq %lu", (unsigned long)target_sample_rate);
             // For now, we only support one sample rate
             return false;
         }
+        ESP_LOGI(TAG, "UAC clk set %lu Hz", (unsigned long)target_sample_rate);
 
         return true;
     } else {
@@ -189,16 +206,40 @@ static bool tud_audio_clock_set_request(uint8_t rhport, audio_control_request_t 
     }
 }
 
+#if CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP
 void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf, audio_feedback_params_t* feedback_param)
 {
-    (void)func_id;
     (void)alt_itf;
-    // Set feedback method to fifo counting
-    feedback_param->method = AUDIO_FEEDBACK_METHOD_FIFO_COUNT;
-    feedback_param->sample_freq = s_uac_device->current_sample_rate;
+    // Disable TinyUSB's FIFO_COUNT loop (our rx_done drains immediately into
+    // StreamBuffer, which otherwise pegs FIFO_COUNT at max +1.7% rate).
+    // Seed nominal 16.16 feedback; idf_usb_audio adjusts it smoothly via
+    // uac_device_set_feedback_ppm() from AudioEngine's I2S ring fill.
+    feedback_param->method = AUDIO_FEEDBACK_METHOD_DISABLED;
+    feedback_param->sample_freq = s_uac_device ? s_uac_device->current_sample_rate : DEFAULT_SAMPLE_RATE;
+    uint32_t nom = (uint32_t)(((uint64_t)feedback_param->sample_freq << 16) / 1000ULL);
+    tud_audio_n_fb_set(func_id, nom);
 
-    ESP_LOGD(TAG, "Feedback method: %d, sample freq: %"PRIu32"", feedback_param->method, feedback_param->sample_freq);
+    ESP_LOGD(TAG, "Feedback method: disabled (app-driven), sample freq: %"PRIu32"", feedback_param->sample_freq);
 }
+
+void uac_device_set_feedback_ppm(int32_t ppm)
+{
+    if (!s_uac_device) {
+        return;
+    }
+    if (ppm > 3000) ppm = 3000;
+    if (ppm < -3000) ppm = -3000;
+    uint64_t rate = (uint64_t)s_uac_device->current_sample_rate;
+    uint64_t adj_rate = (uint64_t)((int64_t)rate * (1000000LL + ppm) / 1000000LL);
+    uint32_t fb = (uint32_t)((adj_rate << 16) / 1000ULL);
+    tud_audio_n_fb_set(0, fb);
+}
+#else
+void uac_device_set_feedback_ppm(int32_t ppm)
+{
+    (void)ppm;
+}
+#endif
 
 // Helper for feature unit get requests
 static bool tud_audio_feature_unit_get_request(uint8_t rhport, audio_control_request_t const *request)
@@ -215,7 +256,7 @@ static bool tud_audio_feature_unit_get_request(uint8_t rhport, audio_control_req
         if (request->bRequest == AUDIO_CS_REQ_RANGE) {
             audio_control_range_2_n_t(1) range_vol = {
                 .wNumSubRanges = tu_htole16(1),
-                .subrange[0] = { .bMin = tu_htole16(-VOLUME_CTRL_50_DB), tu_htole16(VOLUME_CTRL_0_DB), tu_htole16(256) }
+                .subrange[0] = { .bMin = tu_htole16(-VOLUME_CTRL_50_DB), tu_htole16(VOLUME_CTRL_0_DB), tu_htole16(32) }
             };
             TU_LOG1("Get channel %u volume range (%d, %d, %u) dB\r\n", request->bChannelNumber,
                     range_vol.subrange[0].bMin / 256, range_vol.subrange[0].bMax / 256, range_vol.subrange[0].bRes / 256);
@@ -244,7 +285,9 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
     if (request->bControlSelector == AUDIO_FU_CTRL_MUTE) {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_1_t));
         s_uac_device->mute[request->bChannelNumber] = ((audio_control_cur_1_t const *)buf)->bCur;
-        TU_LOG1("Set speaker channel %d Mute: %d\r\n", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
+        if (s_uac_knob_logs) {
+            ESP_LOGI(TAG, "UAC mute ch=%u val=%d", request->bChannelNumber, s_uac_device->mute[request->bChannelNumber]);
+        }
         if (s_uac_device->user_cfg.set_mute_cb) {
             s_uac_device->user_cfg.set_mute_cb(s_uac_device->mute[request->bChannelNumber], s_uac_device->user_cfg.cb_ctx);
         }
@@ -253,9 +296,23 @@ static bool tud_audio_feature_unit_set_request(uint8_t rhport, audio_control_req
     } else if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
         TU_VERIFY(request->wLength == sizeof(audio_control_cur_2_t));
         s_uac_device->volume[request->bChannelNumber] = ((audio_control_cur_2_t const *)buf)->bCur;
-        int volume_db = s_uac_device->volume[request->bChannelNumber] / 256; // Convert to dB
-        int volume = (volume_db + 50) * 2; // Map to range 0 to 100
-        TU_LOG1("Set speaker channel %d volume: %d dB (%d)\r\n", request->bChannelNumber, volume_db, volume);
+        // Windows AudioSes maps 0..100% perceptually over [-50 dB, 0 dB] (e.g. 50% -> -10 dB).
+        // Invert that curve so host percentage and ESP/panel percentage track linearly.
+        float db_f = (float)s_uac_device->volume[request->bChannelNumber] / 256.0f;
+        int volume = 0;
+        if (db_f >= 0.0f) {
+            volume = 100;
+        } else if (db_f > -50.0f) {
+            const float floor_s = 0.03727594f; // 10^(-50 / 35)
+            float p = 100.0f * (powf(10.0f, db_f / 35.0f) - floor_s) / (1.0f - floor_s);
+            volume = (int)(p + 0.5f);
+            if (volume < 1) volume = 1;
+            if (volume > 100) volume = 100;
+        }
+        if (s_uac_knob_logs) {
+            ESP_LOGI(TAG, "UAC vol ch=%u raw=0x%04x (%.2f dB -> %d%%)", request->bChannelNumber,
+                     (unsigned)(uint16_t)s_uac_device->volume[request->bChannelNumber], db_f, volume);
+        }
         if (s_uac_device->user_cfg.set_volume_cb) {
             s_uac_device->user_cfg.set_volume_cb(volume, s_uac_device->user_cfg.cb_ctx);
         }
@@ -314,7 +371,7 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const 
 
 #if SPEAK_CHANNEL_NUM
     if (s_uac_device->spk_itf_num == itf && alt == 0) {
-        TU_LOG2("Speaker interface closed");
+        ESP_LOGI(TAG, "UAC spk closed itf=%d alt=%d", itf, alt);
         s_uac_device->spk_data_size = 0;
         s_uac_device->spk_active = false;
     }
@@ -345,9 +402,8 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
         s_uac_device->spk_resolution = spk_resolutions_per_format[alt - 1];
         s_uac_device->spk_active = true;
         s_uac_device->spk_bytes_per_ms = s_uac_device->current_sample_rate / 1000 * SPEAK_CHANNEL_NUM * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX;
-        xTaskNotifyGive(s_uac_device->spk_task_handle);
-        TU_LOG1("Speaker interface %d-%d opened", itf, alt);
-        printf("Speaker interface %d-%d opened\n", itf, alt);
+        ESP_LOGI(TAG, "UAC spk opened itf=%d alt=%d bytes_per_ms=%u",
+                 itf, alt, (unsigned)s_uac_device->spk_bytes_per_ms);
     }
 #endif
 
@@ -385,39 +441,38 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
 bool tud_audio_rx_done_isr(uint8_t rhport, uint16_t n_bytes_received, uint8_t func_id, uint8_t ep_out, uint8_t cur_alt_setting)
 {
     (void)rhport;
+    (void)n_bytes_received;
     (void)ep_out;
     (void)cur_alt_setting;
-
-    static bool new_play = false;
-    static int64_t last_time = 0;
-    int64_t now = esp_timer_get_time();
-
-    /**
-     * @brief If no data is received for a certain period, it is considered as the initiation
-     *        of a new audio transmission. At this point, the FIFO data is cleared, and a segment
-     *        of data is buffered in the I2S.
-     */
-    if (now - last_time > 100 * CONFIG_UAC_SPK_NEW_PLAY_INTERVAL) {
-        new_play = true;
-        tud_audio_n_clear_ep_out_ff(func_id);
-    }
-    last_time = now;
 
     int bytes_remained = tud_audio_n_available(func_id);
 
     size_t bytes_require = s_uac_device->spk_bytes_per_ms;
 
-    if (new_play) {
-        /*!< Buffer a segment of data in the I2S and control the data size to be half of the UAC FIFO size. */
-        bytes_require = SPK_INTERVAL_MS * s_uac_device->spk_bytes_per_ms / 2;
-        if (bytes_remained < bytes_require) {
-            return true;
+    // Drain available audio directly into output_cb without artificial holdback
+    // bursts (AudioEngine's prefill ring handles initial buffering cleanly).
+    const size_t frame_sz = SPEAK_CHANNEL_NUM * CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX;
+    while (bytes_remained >= (int)bytes_require) {
+        size_t chunk = (size_t)bytes_remained;
+        if (chunk > sizeof(s_uac_device->spk_buf)) {
+            chunk = sizeof(s_uac_device->spk_buf);
         }
-        new_play = false;
+        if (frame_sz > 0) {
+            chunk -= chunk % frame_sz;
+        }
+        if (chunk == 0) {
+            break;
+        }
+        int got = tud_audio_n_read(func_id, s_uac_device->spk_buf, (uint16_t)chunk);
+        if (got <= 0) {
+            break;
+        }
+        if (s_uac_device->spk_active && s_uac_device->user_cfg.output_cb) {
+            s_uac_device->user_cfg.output_cb((uint8_t *)s_uac_device->spk_buf, (size_t)got, s_uac_device->user_cfg.cb_ctx);
+        }
+        bytes_remained = tud_audio_n_available(func_id);
+        bytes_require = s_uac_device->spk_bytes_per_ms;
     }
-
-    s_uac_device->spk_data_size = tud_audio_n_read(func_id, s_uac_device->spk_buf, bytes_require);
-    xTaskNotifyGive(s_uac_device->spk_task_handle);
     return true;
 }
 
@@ -445,28 +500,6 @@ bool tud_audio_tx_done_isr(uint8_t rhport, uint16_t n_bytes_sent, uint8_t func_i
 
     return true;
 }
-
-#if SPEAK_CHANNEL_NUM
-static void usb_spk_task(void *pvParam)
-{
-    while (1) {
-        if (s_uac_device->spk_active == false) {
-            ulTaskNotifyTake(pdFAIL, portMAX_DELAY);
-            continue;
-        }
-        // clear the notification
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (s_uac_device->spk_data_size == 0) {
-            continue;
-        }
-        // playback the data from the ring buffer chunk by chunk
-        if (s_uac_device->user_cfg.output_cb) {
-            s_uac_device->user_cfg.output_cb((uint8_t *)s_uac_device->spk_buf, s_uac_device->spk_data_size, s_uac_device->user_cfg.cb_ctx);
-        }
-        s_uac_device->spk_data_size = 0;
-    }
-}
-#endif
 
 #if MIC_CHANNEL_NUM
 static void usb_mic_task(void *pvParam)
@@ -540,8 +573,9 @@ esp_err_t uac_device_init(uac_device_config_t *config)
             ESP_LOGE(TAG, "USB Device Stack Init Fail");
             return ESP_FAIL;
         }
+        s_tusb_run = true;
         ret_val = xTaskCreatePinnedToCore(tusb_device_task, "TinyUSB", 4096, NULL, CONFIG_UAC_TINYUSB_TASK_PRIORITY,
-                                          NULL, CONFIG_UAC_TINYUSB_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_TINYUSB_TASK_CORE);
+                                          &s_uac_device->tusb_task_handle, CONFIG_UAC_TINYUSB_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_TINYUSB_TASK_CORE);
         ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create TinyUSB task");
     }
 
@@ -551,12 +585,77 @@ esp_err_t uac_device_init(uac_device_config_t *config)
     ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create usb_mic task");
 #endif
 
-#if SPEAK_CHANNEL_NUM
-    ret_val = xTaskCreatePinnedToCore(usb_spk_task, "usb_spk_task", 4096, NULL, CONFIG_UAC_SPK_TASK_PRIORITY,
-                                      &s_uac_device->spk_task_handle, CONFIG_UAC_SPK_TASK_CORE == -1 ? tskNO_AFFINITY : CONFIG_UAC_SPK_TASK_CORE);
-    ESP_RETURN_ON_FALSE(ret_val == pdPASS, ESP_FAIL, TAG, "Failed to create usb_spk task");
-#endif
-
     ESP_LOGI(TAG, "UAC Device Start, Version: %d.%d.%d", USB_DEVICE_UAC_VER_MAJOR, USB_DEVICE_UAC_VER_MINOR, USB_DEVICE_UAC_VER_PATCH);
     return ESP_OK;
+}
+
+esp_err_t uac_device_deinit(void)
+{
+    if (s_uac_device == NULL) {
+        return ESP_OK;
+    }
+    if (s_mount_cb) {
+        s_mount_cb(false);
+    }
+    s_uac_device->spk_active = false;
+    s_uac_device->mic_active = false;
+    if (tusb_inited()) {
+        (void)tud_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    s_tusb_run = false;
+    if (s_uac_device->tusb_task_handle) {
+        for (int i = 0; i < 20 && eTaskGetState(s_uac_device->tusb_task_handle) != eDeleted; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (eTaskGetState(s_uac_device->tusb_task_handle) != eDeleted) {
+            vTaskDelete(s_uac_device->tusb_task_handle);
+        }
+        s_uac_device->tusb_task_handle = NULL;
+    }
+#if MIC_CHANNEL_NUM
+    if (s_uac_device->mic_task_handle) {
+        vTaskDelete(s_uac_device->mic_task_handle);
+        s_uac_device->mic_task_handle = NULL;
+    }
+#endif
+    if (tusb_inited()) {
+        (void)tusb_deinit(0);
+    }
+    if (s_uac_device->phy_hdl) {
+        (void)usb_del_phy(s_uac_device->phy_hdl);
+        s_uac_device->phy_hdl = NULL;
+    }
+    free(s_uac_device);
+    s_uac_device = NULL;
+    ESP_LOGI(TAG, "UAC Device stopped");
+    return ESP_OK;
+}
+
+void uac_device_set_mount_cb(uac_device_mount_cb_t cb)
+{
+    s_mount_cb = cb;
+}
+
+bool uac_device_mounted(void)
+{
+    return tusb_inited() && tud_mounted();
+}
+
+bool uac_device_hid_consumer_report(uint16_t usage_code)
+{
+#if CFG_TUD_HID
+    if (!tud_mounted() || !tud_hid_ready()) {
+        return false;
+    }
+    return tud_hid_report(0, &usage_code, sizeof(usage_code));
+#else
+    (void) usage_code;
+    return false;
+#endif
+}
+
+void uac_device_set_knob_logs_enabled(bool enabled)
+{
+    s_uac_knob_logs = enabled;
 }

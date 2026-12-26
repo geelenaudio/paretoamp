@@ -22,10 +22,12 @@
 #include "idf_dlna.h"
 #include "dlna_ssdp.h"
 
+#include "idf_audio_arbitrator.h"
 #include "idf_config_manager.h"
 #include "idf_identity.h"
 #include "idf_mp3_streamer.h"
 #include "idf_voice_feedback.h"
+#include "idf_volume.h"
 #include "audio_engine.h"
 
 #include "freertos/FreeRTOS.h"
@@ -62,9 +64,10 @@ ConfigManager* s_cfg = nullptr;
 httpd_handle_t s_http = nullptr;
 SemaphoreHandle_t s_mutex = nullptr;
 TaskHandle_t s_ssdp_task = nullptr;
-bool s_running = false;
+std::atomic<bool> s_running{false};
 bool s_uris_registered = false;
 int s_ssdp_sock = -1;
+std::atomic<bool> s_dlna_explicit_vol{false};
 
 // ============================ [UUID] ================================
 
@@ -166,14 +169,54 @@ void unescape_inplace(char* s) {
   *w = 0;
 }
 
+// Escape `& < > " '` for embedding in XML text / attributes. Returns
+// bytes written excluding NUL. Truncates if `cap` is too small.
+size_t xml_escape(const char* in, char* out, size_t cap) {
+  if (!out || cap == 0) return 0;
+  size_t o = 0;
+  if (!in) { out[0] = 0; return 0; }
+  for (; *in; ++in) {
+    const char* rep = nullptr;
+    switch (*in) {
+      case '&':  rep = "&amp;";  break;
+      case '<':  rep = "&lt;";   break;
+      case '>':  rep = "&gt;";   break;
+      case '"':  rep = "&quot;"; break;
+      case '\'': rep = "&apos;"; break;
+      default: break;
+    }
+    if (rep) {
+      const size_t n = strlen(rep);
+      if (o + n + 1 > cap) break;
+      memcpy(out + o, rep, n);
+      o += n;
+    } else {
+      if (o + 2 > cap) break;
+      out[o++] = *in;
+    }
+  }
+  out[o] = 0;
+  return o;
+}
+
+int clamp_snprintf_len(int n, size_t cap) {
+  if (n < 0) return 0;
+  if (cap == 0) return 0;
+  if ((size_t)n >= cap) return (int)cap - 1;
+  return n;
+}
+
+esp_err_t send_soap_fault(httpd_req_t* req, int code, const char* desc);
+
 esp_err_t send_soap_response(httpd_req_t* req, const char* service_type,
                              const char* action, const char* body_xml) {
   httpd_resp_set_type(req, "text/xml; charset=\"utf-8\"");
   httpd_resp_set_hdr(req, "EXT", "");
   httpd_resp_set_hdr(req, "Server", "Geelen/1.0 UPnP/1.0 Geelen-DLNA/1.0");
-  char* buf = (char*)malloc(4096 + strlen(body_xml) + strlen(action) + strlen(service_type));
-  if (!buf) return ESP_FAIL;
-  int n = sprintf(buf,
+  const size_t cap = 4096 + strlen(body_xml) + strlen(action) + strlen(service_type);
+  char* buf = (char*)malloc(cap);
+  if (!buf) return send_soap_fault(req, 501, "Out of memory");
+  int n = snprintf(buf, cap,
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
     "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
     "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
@@ -183,6 +226,7 @@ esp_err_t send_soap_response(httpd_req_t* req, const char* service_type,
     "</u:%sResponse>"
     "</s:Body></s:Envelope>",
     action, service_type, body_xml, action);
+  n = clamp_snprintf_len(n, cap);
   esp_err_t r = httpd_resp_send(req, buf, n);
   free(buf);
   return r;
@@ -201,24 +245,52 @@ esp_err_t send_soap_fault(httpd_req_t* req, int code, const char* desc) {
     "<detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">"
     "<errorCode>%d</errorCode><errorDescription>%s</errorDescription>"
     "</UPnPError></detail></s:Fault></s:Body></s:Envelope>", code, desc);
+  n = clamp_snprintf_len(n, sizeof(buf));
   return httpd_resp_send(req, buf, n);
 }
 
+void drain_body(httpd_req_t* req) {
+  char dump[256];
+  size_t left = req->content_len;
+  while (left > 0) {
+    int want = left > sizeof(dump) ? (int)sizeof(dump) : (int)left;
+    int r = httpd_req_recv(req, dump, want);
+    if (r <= 0) break;
+    left -= (size_t)r;
+  }
+}
+
 // Read entire body. DLNA SOAP bodies are never larger than a few KB
-// (DIDL-Lite metadata is the only thing that can balloon).
+// (DIDL-Lite metadata is the only thing that can balloon). Returns
+// nullptr on OOM or if the body exceeds the 32 KiB cap; `*out_len` is
+// then 0. On success the caller owns the buffer.
 char* read_body(httpd_req_t* req, size_t* out_len) {
-  size_t cap = req->content_len > 0 ? (size_t)req->content_len + 1 : 4096;
-  if (cap > 32 * 1024) cap = 32 * 1024;
+  *out_len = 0;
+  const size_t want = req->content_len;
+  if (want > 32 * 1024) {
+    drain_body(req);
+    return nullptr;
+  }
+  size_t cap = want > 0 ? want + 1 : 4096;
   char* buf = (char*)malloc(cap);
-  if (!buf) return nullptr;
+  if (!buf) {
+    drain_body(req);
+    return nullptr;
+  }
   size_t got = 0;
-  while (got < cap - 1) {
-    int r = httpd_req_recv(req, buf + got, cap - 1 - got);
+  const size_t target = want > 0 ? want : cap - 1;
+  while (got < target) {
+    int r = httpd_req_recv(req, buf + got, target - got);
     if (r <= 0) break;
     got += (size_t)r;
   }
   buf[got] = 0;
   *out_len = got;
+  if (want > 0 && got < want) {
+    free(buf);
+    *out_len = 0;
+    return nullptr;
+  }
   return buf;
 }
 
@@ -263,6 +335,7 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = (uri[0] != 0) ? TransportState::Stopped : TransportState::NoMedia;
     parse_didl_metadata(meta, strlen(meta));
     xSemaphoreGive(s_mutex);
+    mp3::streamer()->stop();
     ESP_LOGI(TAG, "SetAVTransportURI: %s", uri);
     return send_soap_response(req, AVT_URN, "SetAVTransportURI", "");
   }
@@ -285,11 +358,40 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     // streamer abort the prompt and start music. Gate on the boot pair (15 s
     // hard cap so the SOAP request never hangs forever).
     voiceFeedbackWaitForBootDone(pdMS_TO_TICKS(15000));
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (s_current_uri[0]) {
-      s_state = TransportState::Playing;
-      mp3::streamer()->play(s_current_uri);
+    if (arbitrator().isActive() && !arbitrator().requestOwnership(ArbOwner::DLNA)) {
+      ESP_LOGW(TAG, "DLNA Play rejected (auto-switch disabled)");
+      return send_soap_fault(req, 501, "Action Failed");
     }
+    const bool apply_init = !s_dlna_explicit_vol.load(std::memory_order_acquire);
+    volumeOnProtocolSessionStart(VolProto::DLNA, apply_init);
+
+    char uri[256] = {0};
+    TransportState prev = TransportState::Stopped;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    strlcpy(uri, s_current_uri, sizeof(uri));
+    prev = s_state;
+    xSemaphoreGive(s_mutex);
+
+    if (!uri[0]) {
+      return send_soap_fault(req, 701, "Transition not available");
+    }
+
+    const bool resume_from_pause = (prev == TransportState::Paused);
+    if (!resume_from_pause) {
+      if (!voiceFeedbackActive()) mp3::streamer()->flushEngine();
+      if (!mp3::streamer()->play(uri)) {
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        s_state = TransportState::Stopped;
+        xSemaphoreGive(s_mutex);
+        ESP_LOGW(TAG, "Play rejected URI: %s", uri);
+        return send_soap_fault(req, 714, "Illegal MIME-Type");
+      }
+    } else {
+      mp3::streamer()->resume();
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_state = TransportState::Playing;
     xSemaphoreGive(s_mutex);
     return send_soap_response(req, AVT_URN, "Play", "");
   }
@@ -307,6 +409,10 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
     s_state = TransportState::Stopped;
     mp3::streamer()->stop();
     xSemaphoreGive(s_mutex);
+    s_dlna_explicit_vol.store(false, std::memory_order_release);
+    if (arbitrator().isActive()) {
+      arbitrator().releaseOwnership(ArbOwner::DLNA);
+    }
     return send_soap_response(req, AVT_URN, "Stop", "");
   }
 
@@ -324,12 +430,42 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
 
   if (strcmp(action, "GetPositionInfo") == 0) {
     char dur[16], rel[16];
-    uint32_t pos_ms = mp3::streamer()->positionMs();
-    fmt_timecode(s_duration_s, dur, sizeof(dur));
+    char* uri = (char*)malloc(256);
+    char* meta = (char*)malloc(1024);
+    if (!uri || !meta) {
+      free(uri);
+      free(meta);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    uint32_t duration_s = 0;
+    uint32_t pos_ms = 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    duration_s = s_duration_s;
+    pos_ms = mp3::streamer()->positionMs();
+    strlcpy(uri, s_current_uri, 256);
+    strlcpy(meta, s_current_meta, 1024);
+    xSemaphoreGive(s_mutex);
+    fmt_timecode(duration_s, dur, sizeof(dur));
     fmt_timecode(pos_ms / 1000, rel, sizeof(rel));
 
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    int n = snprintf(tmp, sizeof(tmp),
+    char* uri_esc = (char*)malloc(256 * 6);
+    char* meta_esc = (char*)malloc(1024 * 6);
+    if (!uri_esc || !meta_esc) {
+      free(uri); free(meta); free(uri_esc); free(meta_esc);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    xml_escape(uri, uri_esc, 256 * 6);
+    xml_escape(meta, meta_esc, 1024 * 6);
+    free(uri);
+    free(meta);
+    const size_t cap = 256 + strlen(uri_esc) + strlen(meta_esc);
+    char* body = (char*)malloc(cap);
+    if (!body) {
+      free(uri_esc);
+      free(meta_esc);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    int n = snprintf(body, cap,
       "<Track>1</Track>"
       "<TrackDuration>%s</TrackDuration>"
       "<TrackMetaData>%s</TrackMetaData>"
@@ -338,30 +474,72 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
       "<AbsTime>%s</AbsTime>"
       "<RelCount>2147483647</RelCount>"
       "<AbsCount>2147483647</AbsCount>",
-      dur, "", s_current_uri, rel, rel);
-    xSemaphoreGive(s_mutex);
-    (void)n;
-    return send_soap_response(req, AVT_URN, "GetPositionInfo", tmp);
+      dur, meta_esc, uri_esc, rel, rel);
+    (void)clamp_snprintf_len(n, cap);
+    esp_err_t r = send_soap_response(req, AVT_URN, "GetPositionInfo", body);
+    free(body);
+    free(uri_esc);
+    free(meta_esc);
+    return r;
   }
 
   if (strcmp(action, "GetMediaInfo") == 0) {
     char dur[16];
-    fmt_timecode(s_duration_s, dur, sizeof(dur));
+    char* uri = (char*)malloc(256);
+    char* meta = (char*)malloc(1024);
+    char* next_uri = (char*)malloc(256);
+    char* next_meta = (char*)malloc(1024);
+    if (!uri || !meta || !next_uri || !next_meta) {
+      free(uri); free(meta); free(next_uri); free(next_meta);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    uint32_t duration_s = 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    int n = snprintf(tmp, sizeof(tmp),
+    duration_s = s_duration_s;
+    strlcpy(uri, s_current_uri, 256);
+    strlcpy(meta, s_current_meta, 1024);
+    strlcpy(next_uri, s_next_uri, 256);
+    strlcpy(next_meta, s_next_meta, 1024);
+    xSemaphoreGive(s_mutex);
+    fmt_timecode(duration_s, dur, sizeof(dur));
+
+    char* uri_esc = (char*)malloc(256 * 6);
+    char* next_esc = (char*)malloc(256 * 6);
+    char* meta_esc = (char*)malloc(1024 * 6);
+    char* next_meta_esc = (char*)malloc(1024 * 6);
+    if (!uri_esc || !next_esc || !meta_esc || !next_meta_esc) {
+      free(uri); free(meta); free(next_uri); free(next_meta);
+      free(uri_esc); free(next_esc); free(meta_esc); free(next_meta_esc);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    xml_escape(uri, uri_esc, 256 * 6);
+    xml_escape(meta, meta_esc, 1024 * 6);
+    xml_escape(next_uri, next_esc, 256 * 6);
+    xml_escape(next_meta, next_meta_esc, 1024 * 6);
+    free(uri); free(meta); free(next_uri); free(next_meta);
+    const size_t cap = 384 + strlen(uri_esc) + strlen(meta_esc) +
+                       strlen(next_esc) + strlen(next_meta_esc);
+    char* body = (char*)malloc(cap);
+    if (!body) {
+      free(uri_esc); free(next_esc); free(meta_esc); free(next_meta_esc);
+      return send_soap_fault(req, 501, "Out of memory");
+    }
+    int n = snprintf(body, cap,
       "<NrTracks>1</NrTracks>"
       "<MediaDuration>%s</MediaDuration>"
       "<CurrentURI>%s</CurrentURI>"
-      "<CurrentURIMetaData></CurrentURIMetaData>"
+      "<CurrentURIMetaData>%s</CurrentURIMetaData>"
       "<NextURI>%s</NextURI>"
-      "<NextURIMetaData></NextURIMetaData>"
+      "<NextURIMetaData>%s</NextURIMetaData>"
       "<PlayMedium>NETWORK</PlayMedium>"
       "<RecordMedium>NOT_IMPLEMENTED</RecordMedium>"
       "<WriteStatus>NOT_IMPLEMENTED</WriteStatus>",
-      dur, s_current_uri, s_next_uri);
-    xSemaphoreGive(s_mutex);
-    (void)n;
-    return send_soap_response(req, AVT_URN, "GetMediaInfo", tmp);
+      dur, uri_esc, meta_esc, next_esc, next_meta_esc);
+    (void)clamp_snprintf_len(n, cap);
+    esp_err_t r = send_soap_response(req, AVT_URN, "GetMediaInfo", body);
+    free(body);
+    free(uri_esc); free(next_esc); free(meta_esc); free(next_meta_esc);
+    return r;
   }
 
   if (strcmp(action, "GetDeviceCapabilities") == 0) {
@@ -383,7 +561,38 @@ esp_err_t avt_handle(httpd_req_t* req, const char* action,
   }
 
   if (strcmp(action, "Seek") == 0) {
-    // Seek is a no-op for now — most streaming URIs are one-shot.
+    char unit[32] = {0};
+    char target[32] = {0};
+    extract_arg(body, blen, "Unit", unit, sizeof(unit));
+    extract_arg(body, blen, "Target", target, sizeof(target));
+    unescape_inplace(unit);
+    unescape_inplace(target);
+
+    uint32_t seek_ms = 0;
+    if (strcmp(unit, "TRACK_NR") == 0) {
+      if (atoi(target) != 1) return send_soap_fault(req, 711, "Illegal seek target");
+      seek_ms = 0;
+    } else if (strcmp(unit, "REL_TIME") == 0 || strcmp(unit, "ABS_TIME") == 0) {
+      unsigned h = 0, m = 0;
+      float s = 0;
+      if (sscanf(target, "%u:%u:%f", &h, &m, &s) < 2) {
+        return send_soap_fault(req, 711, "Illegal seek target");
+      }
+      seek_ms = (uint32_t)((h * 3600u + m * 60u) * 1000u + (uint32_t)(s * 1000.0f));
+    } else {
+      return send_soap_fault(req, 710, "Seek mode not supported");
+    }
+
+    uint32_t duration_s = 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    duration_s = s_duration_s;
+    xSemaphoreGive(s_mutex);
+    if (duration_s > 0 && seek_ms > duration_s * 1000u) {
+      seek_ms = duration_s * 1000u;
+    }
+    if (!mp3::streamer()->seekMs(seek_ms)) {
+      return send_soap_fault(req, 711, "Illegal seek target");
+    }
     return send_soap_response(req, AVT_URN, "Seek", "");
   }
 
@@ -397,7 +606,10 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
   char tmp[256];
 
   if (strcmp(action, "GetVolume") == 0) {
-    uint8_t vol = s_cfg ? s_cfg->getVolume() : 100;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    uint8_t vol = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                      ? volumeGetProtoPct(VolProto::DLNA)
+                      : volumeResolveInitialPct(VolProto::DLNA);
     snprintf(tmp, sizeof(tmp),
              "<CurrentVolume>%u</CurrentVolume>", (unsigned)vol);
     return send_soap_response(req, RC_URN, "GetVolume", tmp);
@@ -409,15 +621,19 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     int vv = atoi(v);
     if (vv < 0) vv = 0;
     if (vv > 100) vv = 100;
-    if (s_cfg) {
-      s_cfg->setVolume((uint8_t)vv);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    const bool keep_muted = volumeGetProtoMuted(VolProto::DLNA) &&
+                            !(vv > 0 && volumeIsZeroAutoMuted(VolProto::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, (uint8_t)vv, keep_muted, active);
     return send_soap_response(req, RC_URN, "SetVolume", "");
   }
 
   if (strcmp(action, "GetMute") == 0) {
-    bool m = s_cfg ? s_cfg->isMuted() : false;
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    bool m = (active || s_dlna_explicit_vol.load(std::memory_order_acquire))
+                 ? volumeGetProtoMuted(VolProto::DLNA)
+                 : false;
     snprintf(tmp, sizeof(tmp),
              "<CurrentMute>%u</CurrentMute>", m ? 1u : 0u);
     return send_soap_response(req, RC_URN, "GetMute", tmp);
@@ -427,10 +643,9 @@ esp_err_t rc_handle(httpd_req_t* req, const char* action,
     char v[8] = {0};
     extract_arg(body, blen, "DesiredMute", v, sizeof(v));
     bool m = (v[0] == '1' || v[0] == 't' || v[0] == 'T');
-    if (s_cfg) {
-      s_cfg->setMuted(m);
-      if (&on_volume_changed) on_volume_changed();
-    }
+    s_dlna_explicit_vol.store(true, std::memory_order_release);
+    const bool active = (!arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA));
+    volumeOnProtocolRemote(VolProto::DLNA, volumeGetProtoPct(VolProto::DLNA), m, active);
     return send_soap_response(req, RC_URN, "SetMute", "");
   }
 
@@ -497,12 +712,18 @@ bool soap_action_from_header(httpd_req_t* req, char* out, size_t cap) {
 
 esp_err_t handle_soap_dispatch(httpd_req_t* req, const char* svc) {
   char action[64] = {0};
-  if (!soap_action_from_header(req, action, sizeof(action))) {
-    return send_soap_fault(req, 401, "Invalid Action");
-  }
+  const bool have_action = soap_action_from_header(req, action, sizeof(action));
   size_t blen = 0;
   char* body = read_body(req, &blen);
-  if (!body) return ESP_FAIL;
+  if (!s_running.load(std::memory_order_acquire) || !s_mutex) {
+    free(body);
+    return send_soap_fault(req, 501, "Renderer stopped");
+  }
+  if (!have_action) {
+    free(body);
+    return send_soap_fault(req, 401, "Invalid Action");
+  }
+  if (!body) return send_soap_fault(req, 501, "Out of memory");
 
   esp_err_t r;
   if      (strcmp(svc, "avt") == 0) r = avt_handle(req, action, body, blen);
@@ -520,11 +741,19 @@ esp_err_t h_ctrl_cm (httpd_req_t* r) { return handle_soap_dispatch(r, "cm");  }
 // Build and send the root MediaRenderer descriptor. Host IP is patched
 // in at request time so control points see the address they reached us
 // on (instead of whatever was live when SSDP last went out).
+esp_err_t send_gone(httpd_req_t* req) {
+  httpd_resp_set_status(req, "410 Gone");
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_send(req, "Gone", 4);
+}
+
 esp_err_t h_desc(httpd_req_t* req) {
+  if (!s_running.load(std::memory_order_acquire)) return send_gone(req);
   char name_buf[64] = {0};
   if (s_cfg) s_cfg->getDeviceName(name_buf, sizeof(name_buf));
   if (!name_buf[0]) strlcpy(name_buf, kDefaultDeviceName, sizeof(name_buf));
-  const char* name = name_buf;
+  char name_esc[64 * 6];
+  xml_escape(name_buf, name_esc, sizeof(name_esc));
   char* buf = (char*)malloc(4096);
   if (!buf) return ESP_FAIL;
   int n = snprintf(buf, 4096,
@@ -569,7 +798,8 @@ esp_err_t h_desc(httpd_req_t* req) {
         "</serviceList>"
       "</device>"
     "</root>",
-    name, s_uuid, s_device_udn);
+    name_esc, s_uuid, s_device_udn);
+  n = clamp_snprintf_len(n, 4096);
   httpd_resp_set_type(req, "text/xml; charset=\"utf-8\"");
   esp_err_t r = httpd_resp_send(req, buf, n);
   free(buf);
@@ -591,6 +821,11 @@ R"(<?xml version="1.0"?>
    <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
    <argument><name>CurrentURI</name><direction>in</direction><relatedStateVariable>AVTransportURI</relatedStateVariable></argument>
    <argument><name>CurrentURIMetaData</name><direction>in</direction><relatedStateVariable>AVTransportURIMetaData</relatedStateVariable></argument>
+  </argumentList></action>
+  <action><name>SetNextAVTransportURI</name><argumentList>
+   <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+   <argument><name>NextURI</name><direction>in</direction><relatedStateVariable>NextAVTransportURI</relatedStateVariable></argument>
+   <argument><name>NextURIMetaData</name><direction>in</direction><relatedStateVariable>NextAVTransportURIMetaData</relatedStateVariable></argument>
   </argumentList></action>
   <action><name>GetMediaInfo</name><argumentList>
    <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
@@ -636,6 +871,21 @@ R"(<?xml version="1.0"?>
    <argument><name>Unit</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_SeekMode</relatedStateVariable></argument>
    <argument><name>Target</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_SeekTarget</relatedStateVariable></argument>
   </argumentList></action>
+  <action><name>GetDeviceCapabilities</name><argumentList>
+   <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+   <argument><name>PlayMedia</name><direction>out</direction><relatedStateVariable>PossiblePlaybackStorageMedia</relatedStateVariable></argument>
+   <argument><name>RecMedia</name><direction>out</direction><relatedStateVariable>PossibleRecordStorageMedia</relatedStateVariable></argument>
+   <argument><name>RecQualityModes</name><direction>out</direction><relatedStateVariable>PossibleRecordQualityModes</relatedStateVariable></argument>
+  </argumentList></action>
+  <action><name>GetTransportSettings</name><argumentList>
+   <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+   <argument><name>PlayMode</name><direction>out</direction><relatedStateVariable>CurrentPlayMode</relatedStateVariable></argument>
+   <argument><name>RecQualityMode</name><direction>out</direction><relatedStateVariable>CurrentRecordQualityMode</relatedStateVariable></argument>
+  </argumentList></action>
+  <action><name>GetCurrentTransportActions</name><argumentList>
+   <argument><name>InstanceID</name><direction>in</direction><relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable></argument>
+   <argument><name>Actions</name><direction>out</direction><relatedStateVariable>CurrentTransportActions</relatedStateVariable></argument>
+  </argumentList></action>
  </actionList>
  <serviceStateTable>
   <stateVariable sendEvents="no"><name>A_ARG_TYPE_InstanceID</name><dataType>ui4</dataType></stateVariable>
@@ -665,6 +915,12 @@ R"(<?xml version="1.0"?>
   <stateVariable sendEvents="no"><name>RecordMediumWriteStatus</name><dataType>string</dataType></stateVariable>
   <stateVariable sendEvents="no"><name>A_ARG_TYPE_SeekMode</name><dataType>string</dataType></stateVariable>
   <stateVariable sendEvents="no"><name>A_ARG_TYPE_SeekTarget</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>PossiblePlaybackStorageMedia</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>PossibleRecordStorageMedia</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>PossibleRecordQualityModes</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>CurrentPlayMode</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>CurrentRecordQualityMode</name><dataType>string</dataType></stateVariable>
+  <stateVariable sendEvents="no"><name>CurrentTransportActions</name><dataType>string</dataType></stateVariable>
  </serviceStateTable>
 </scpd>)";
 
@@ -752,14 +1008,27 @@ R"(<?xml version="1.0"?>
  </serviceStateTable>
 </scpd>)";
 
-esp_err_t h_scpd_avt(httpd_req_t* r) { httpd_resp_set_type(r, "text/xml"); return httpd_resp_sendstr(r, SCPD_AVT); }
-esp_err_t h_scpd_rc (httpd_req_t* r) { httpd_resp_set_type(r, "text/xml"); return httpd_resp_sendstr(r, SCPD_RC);  }
-esp_err_t h_scpd_cm (httpd_req_t* r) { httpd_resp_set_type(r, "text/xml"); return httpd_resp_sendstr(r, SCPD_CM);  }
+esp_err_t h_scpd_avt(httpd_req_t* r) {
+  if (!s_running.load(std::memory_order_acquire)) return send_gone(r);
+  httpd_resp_set_type(r, "text/xml");
+  return httpd_resp_sendstr(r, SCPD_AVT);
+}
+esp_err_t h_scpd_rc(httpd_req_t* r) {
+  if (!s_running.load(std::memory_order_acquire)) return send_gone(r);
+  httpd_resp_set_type(r, "text/xml");
+  return httpd_resp_sendstr(r, SCPD_RC);
+}
+esp_err_t h_scpd_cm(httpd_req_t* r) {
+  if (!s_running.load(std::memory_order_acquire)) return send_gone(r);
+  httpd_resp_set_type(r, "text/xml");
+  return httpd_resp_sendstr(r, SCPD_CM);
+}
 
 // GENA stub. Control points SUBSCRIBE before they will list a renderer.
 // The SID has to be a real UUID; "uuid:geelen-stub-0000" is rejected and
 // the device is dropped. We never send NOTIFY callbacks.
 esp_err_t h_evt_stub(httpd_req_t* req) {
+  if (!s_running.load(std::memory_order_acquire)) return send_gone(req);
   char sid[64];
   snprintf(sid, sizeof(sid), "uuid:%s",
            s_uuid[0] ? s_uuid : "5f9e4a40-80f3-4000-8000-000000000000");
@@ -796,10 +1065,19 @@ const UriReg kUris[] = {
 // on the standard BubbleUPnP / MinimServer output; failures leave the
 // corresponding field empty.
 void parse_didl_metadata(const char* didl, size_t n) {
+  s_title[0] = 0;
+  s_artist[0] = 0;
+  s_album[0] = 0;
+  s_duration_s = 0;
+  mp3::streamer()->setDurationMs(0);
+  if (!didl || n == 0) return;
   extract_arg(didl, n, "dc:title", s_title, sizeof(s_title));
+  unescape_inplace(s_title);
   extract_arg(didl, n, "upnp:artist", s_artist, sizeof(s_artist));
   if (!s_artist[0]) extract_arg(didl, n, "dc:creator", s_artist, sizeof(s_artist));
+  unescape_inplace(s_artist);
   extract_arg(didl, n, "upnp:album", s_album, sizeof(s_album));
+  unescape_inplace(s_album);
   // duration lives in `res` element's duration attribute; we regex it
   // crudely. Form: duration="00:04:12.000".
   const char* d = strstr(didl, "duration=\"");
@@ -904,6 +1182,7 @@ void ssdp_task(void*) {
   int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (sock < 0) {
     ESP_LOGE(TAG, "ssdp socket() failed");
+    s_ssdp_task = nullptr;
     vTaskDelete(nullptr); return;
   }
   int one = 1;
@@ -914,7 +1193,9 @@ void ssdp_task(void*) {
   bindaddr.sin_addr.s_addr = INADDR_ANY;
   if (bind(sock, (sockaddr*)&bindaddr, sizeof(bindaddr)) != 0) {
     ESP_LOGE(TAG, "ssdp bind() failed: %d", errno);
-    close(sock); vTaskDelete(nullptr); return;
+    close(sock);
+    s_ssdp_task = nullptr;
+    vTaskDelete(nullptr); return;
   }
 
   ip_mreq mreq{};
@@ -938,7 +1219,7 @@ void ssdp_task(void*) {
 
   char buf[1500];
   sockaddr_in from{};
-  while (s_running) {
+  while (s_running.load(std::memory_order_acquire)) {
     timeval tv{}; tv.tv_sec = 1; tv.tv_usec = 0;
     fd_set rfds; FD_ZERO(&rfds); FD_SET(sock, &rfds);
     int r = select(sock + 1, &rfds, nullptr, nullptr, &tv);
@@ -970,6 +1251,7 @@ void ssdp_task(void*) {
   send_byebye(sock);
   close(sock);
   s_ssdp_sock = -1;
+  s_ssdp_task = nullptr;
   vTaskDelete(nullptr);
 }
 
@@ -1010,35 +1292,78 @@ bool registerHttpHandlers(httpd_handle_t server) {
   return true;
 }
 
+static bool dlna_can_feed() {
+  return !arbitrator().isActive() || arbitrator().canFeed(ArbOwner::DLNA);
+}
+
+static void dlna_on_stream_ended() {
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_state == TransportState::Playing) {
+      s_state = TransportState::Stopped;
+    }
+    xSemaphoreGive(s_mutex);
+  }
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
+  if (arbitrator().isActive()) {
+    arbitrator().releaseOwnership(ArbOwner::DLNA);
+  }
+}
+
 bool start(httpd_handle_t server, ConfigManager* cfg) {
-  if (s_running) return true;
+  if (s_running.load(std::memory_order_acquire)) return true;
+  if (s_ssdp_task) {
+    for (int i = 0; i < 40 && s_ssdp_task; ++i) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (s_ssdp_task) return false;
+  }
   s_http = server;
   s_cfg = cfg;
   if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+  if (!s_mutex) return false;
   init_uuid_from_mac();
   populate_host_ip();
+
+  mp3::streamer()->setArbitratorHooks(&dlna_can_feed, &dlna_on_stream_ended);
 
   // The main server is on 80 — we don't get to pick here, so use it.
   s_http_port = 80;
 
   if (!registerHttpHandlers(server)) return false;
 
-  s_running = true;
-  xTaskCreatePinnedToCore(ssdp_task, "dlna-ssdp", 4096, nullptr, 4, &s_ssdp_task, 0);
+  s_running.store(true, std::memory_order_release);
+  if (xTaskCreatePinnedToCore(ssdp_task, "dlna-ssdp", 8192, nullptr, 4,
+                              &s_ssdp_task, 0) != pdPASS) {
+    ESP_LOGE(TAG, "ssdp task create failed");
+    s_running.store(false, std::memory_order_release);
+    s_ssdp_task = nullptr;
+    return false;
+  }
   return true;
 }
 
+void stopPlayback() {
+  if (s_mutex) {
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_state = TransportState::Stopped;
+    xSemaphoreGive(s_mutex);
+  }
+  s_dlna_explicit_vol.store(false, std::memory_order_release);
+  mp3::streamer()->stop();
+}
+
 void stop() {
-  s_running = false;
-  // Give the SSDP task a tick to cleanly send byebye.
-  for (int i = 0; i < 20 && s_ssdp_task; ++i) {
+  s_running.store(false, std::memory_order_release);
+  // SSDP select() timeout is 1 s; wait until the task sends byebye and exits.
+  for (int i = 0; i < 40 && s_ssdp_task; ++i) {
     vTaskDelay(pdMS_TO_TICKS(50));
   }
-  s_ssdp_task = nullptr;
 }
 
 Snapshot snapshot() {
   Snapshot s{};
+  if (!s_mutex) return s;
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   s.state = s_state;
   strlcpy(s.uri,    s_current_uri, sizeof(s.uri));

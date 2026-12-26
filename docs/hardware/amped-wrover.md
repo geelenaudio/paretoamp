@@ -1,8 +1,9 @@
 # Hardware — Amped-ESP32 (WROVER-N8R8)
 
 The historical / default target for this firmware. `pio run -e amped-esp32-idf`
-produces this build; the Amped-WROVER is the only board the refactor validated
-end-to-end on `/dev/ttyUSB0`.
+produces this build. Amped-WROVER 8 MB is the original on-device validated
+Geelen target (`/dev/ttyUSB0`). The 4 MB module is a separate env:
+[amped-wrover-4mb.md](amped-wrover-4mb.md).
 
 ## MCU
 
@@ -28,7 +29,9 @@ end-to-end on `/dev/ttyUSB0`.
 - There is **no rotary encoder** on this image (`HAL_HAS_ENCODER=0`). GPIO 13
   cannot be the encoder switch. A front-panel encoder on Amped needs a
   different switch GPIO before the feature can be enabled — see Louder-WROVER
-  (PDN on GPIO 33, encoder switch on GPIO 13).
+  (PDN on GPIO 33, encoder switch on GPIO 13). The 4 MB community module
+  uses GPIO 32/33/14; flash `amped-esp32-4mb-idf` for that wiring
+  ([amped-wrover-4mb.md](amped-wrover-4mb.md)).
 
 ## EQ backend
 

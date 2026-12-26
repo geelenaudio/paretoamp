@@ -184,3 +184,40 @@ export function IcoMoon({ class: cls = "ico" } = {}) {
     <path d="M20 13.4 A8 8 0 1 1 10.6 4 6.2 6.2 0 0 0 20 13.4 Z" />
   </svg>`;
 }
+
+export function IcoAirPlay({ class: cls = "ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+    stroke-linejoin="round" aria-hidden="true">
+    <path d="M5 17 H4 A2 2 0 0 1 2 15 V6 A2 2 0 0 1 4 4 H20 A2 2 0 0 1 22 6 V15 A2 2 0 0 1 20 17 H19" />
+    <polygon points="12 15 17 21 7 21" fill="currentColor" stroke="none" />
+  </svg>`;
+}
+
+export function IcoSpotify({ class: cls = "ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+    stroke-linejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M7.5 9.8 Q12 8.2 16.8 10.2" />
+    <path d="M8.3 12.8 Q12 11.5 15.8 13.1" />
+    <path d="M9.2 15.6 Q12 14.7 14.7 15.8" />
+  </svg>`;
+}
+
+export function IcoFlagPl({ class: cls = "flag-ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 18" aria-hidden="true">
+    <rect x="0" y="0" width="24" height="9" fill="#ffffff" />
+    <rect x="0" y="9" width="24" height="9" fill="#dc143c" />
+  </svg>`;
+}
+
+export function IcoFlagEn({ class: cls = "flag-ico" } = {}) {
+  return html`<svg class=${cls} viewBox="0 0 24 18" aria-hidden="true">
+    <rect width="24" height="18" fill="#012169" />
+    <path d="M0,0 L24,18 M24,0 L0,18" stroke="#ffffff" stroke-width="3.2" />
+    <path d="M0,0 L24,18 M24,0 L0,18" stroke="#c8102e" stroke-width="1.6" />
+    <path d="M12,0 V18 M0,9 H24" stroke="#ffffff" stroke-width="5.2" />
+    <path d="M12,0 V18 M0,9 H24" stroke="#c8102e" stroke-width="3" />
+  </svg>`;
+}

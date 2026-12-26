@@ -10,7 +10,7 @@ web/
 ├── index.html       — shell page, loaded once
 ├── app.css          — design tokens + base styles
 ├── app.js           — SPA bootstrap (mounts router + page switcher)
-├── router.js        — 40-line hash router
+├── router.js        — History API router (`/mode`, `/dsp`, …)
 ├── api.js           — thin fetch wrappers with legacy fallbacks
 ├── vendor/
 │   └── htm-preact.mjs   — Preact + HTM standalone bundle (~13 kB / ~6 kB gz)
@@ -19,6 +19,8 @@ web/
 │   ├── mode.js
 │   ├── audio.js
 │   ├── dsp.js
+│   ├── test.js
+│   ├── wifi.js
 │   ├── reset.js
 │   ├── logs.js
 │   └── about.js
@@ -54,17 +56,22 @@ If you change SPA code, run `uploadfs` again — the SPIFFS partition and the
 app partition are independent, so you don't need to reflash firmware just to
 iterate on the UI.
 
-## Local preview (optional)
+## Local preview
 
-The SPA talks to `/api/*` on the device. For rapid local iteration you can run
-a plain HTTP server in `web/` and point it at the device's IP via a proxy:
+The SPA talks to `/api/*` on the device. For standalone UI work, run the
+mock device. It serves `web/` and a mutable in-memory API, including the
+state and log SSE streams:
 
 ```
-cd web
-python3 -m http.server 8000
-# browse http://localhost:8000 — everything renders but API calls 404 until
-# you route them to the device.
+python3 scripts/mock_device.py
+# browse http://127.0.0.1:8080
 ```
 
-A fuller local-dev setup (with an API proxy) is intentionally out of scope;
-for now, `pio run -t uploadfs` is fast enough for the tight loop.
+The mock presents an S3-class device (USB, AirPlay 2, Spotify, no Bluetooth)
+with sample Wi-Fi, EQ, presets, meters, and logs. Mode changes apply
+immediately so pages can be exercised without a reboot. Pass
+`--airplay-version 1` to preview the WROVER AirPlay 1 labels. The captive
+setup page is at `http://127.0.0.1:8080/setup`.
+
+A plain `python3 -m http.server` in `web/` still renders the shell, but
+API calls 404 and pages stay on their loading state.

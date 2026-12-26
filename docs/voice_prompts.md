@@ -5,6 +5,7 @@ The device speaks short clips at boot and on a few runtime events
 SPIFFS partition, but they are decoded into raw PCM in PSRAM at boot
 and never re-decoded at runtime — see
 [control_plane.md § Voice prompt cache](control_plane.md#voice-prompt-cache).
+The 4 MB Amped image omits these files; missing clips are non-fatal.
 
 The prompt manifest lives in `idf_voice_cache.cpp`:
 

@@ -63,12 +63,14 @@ SemaphoreHandle_t s_boot_done_sem = nullptr;
 QueueHandle_t s_prompt_queue = nullptr;
 TaskHandle_t s_voice_task_handle = nullptr;
 
-// Feed pacing shared by clip PCM and the last-clip silence pad. 1024 frames
-// ≈ 23 ms at 44.1 kHz; sleeping 18 ms between chunks is ~1.27× realtime —
-// fast enough that a 1.5 s clip finishes feeding in ~1.2 s wallclock
-// without the ring (~2 s capacity) ever filling past ~80 %.
-constexpr size_t kFeedChunkFrames = 1024;
-constexpr int kFeedChunkDelayMs = 18;
+// Feed pacing shared by clip PCM and the last-clip silence pad. 2048 frames
+// ≈ 46.4 ms at 44.1 kHz; sleeping 30 ms (3 ticks at 100 Hz) is ~1.55× realtime.
+// We also ensure at least 4096 frames (~93 ms) are queued before the first sleep
+// so low-latency USB I2S DMA refill (512 frames) never drains chunk #1 into
+// a startup underrun.
+constexpr size_t kFeedChunkFrames = 2048;
+constexpr int kFeedChunkDelayMs = 30;
+constexpr size_t kVoicePrimeFrames = 4096;
 
 // Extra silence after the last queued clip. The engine rebuffers below
 // AUDIO_LOW_WATER_MS and abandons whatever is still in the ring, so this
@@ -82,12 +84,12 @@ constexpr uint32_t kLastClipSilenceMs = geelen::AUDIO_LOW_WATER_MS + 100;
 // be replaced by music PCM.
 void drainEngineTail() {
   if (!s_eng) return;
-  constexpr size_t kTailFrames =
-      (size_t)((uint64_t)geelen::SAMPLE_RATE * (geelen::AUDIO_LOW_WATER_MS + 40) / 1000);
-  // ~12 s safety cap (800 × 15 ms) — same as before, but we no longer expect
-  // to ever hit it because there is no decoder back-pressure path.
+  const uint32_t lw_ms = s_eng->lowWaterMs();
+  const size_t tail_frames =
+      (size_t)((uint64_t)geelen::SAMPLE_RATE * (lw_ms + 40) / 1000);
+  // ~12 s safety cap (800 × 15 ms).
   for (int i = 0; i < 800; ++i) {
-    if (s_eng->bufferedFrames() <= kTailFrames) break;
+    if (s_eng->bufferedFrames() <= tail_frames) break;
     vTaskDelay(pdMS_TO_TICKS(15));
   }
 }
@@ -101,7 +103,7 @@ void feedPcmFrames(const int16_t* pcm, size_t frame_count) {
     s_eng->feedPCM(reinterpret_cast<const uint8_t*>(pcm + pos * 2),
                    n * 2 * sizeof(int16_t));
     pos += n;
-    if (pos < frame_count) {
+    if (pos < frame_count && s_eng->bufferedFrames() >= kVoicePrimeFrames) {
       vTaskDelay(pdMS_TO_TICKS(kFeedChunkDelayMs));
     }
   }
@@ -126,7 +128,7 @@ void feedSilence(size_t frame_count) {
     s_eng->feedPCM(reinterpret_cast<const uint8_t*>(kZeros),
                    n * 2 * sizeof(int16_t));
     pos += n;
-    if (pos < frame_count) {
+    if (pos < frame_count && s_eng->bufferedFrames() >= kVoicePrimeFrames) {
       vTaskDelay(pdMS_TO_TICKS(kFeedChunkDelayMs));
     }
   }
@@ -220,7 +222,7 @@ bool ensureVoiceTask() {
     // no FPU work, no flash-write critical sections, and ISRs run on
     // the per-CPU ISR stack on Xtensa.
     BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-        voice_task, "voice", /*stack*/ 4096, nullptr, /*prio*/ 3,
+        voice_task, "voice", /*stack*/ 4096, nullptr, /*prio*/ 11,
         &s_voice_task_handle, /*core*/ 1, MALLOC_CAP_SPIRAM);
     if (ok != pdPASS) {
       ESP_LOGW(TAG, "voice task create failed");
@@ -294,8 +296,10 @@ void voiceFeedbackScheduleBoot() {
     case AudioSource::Network:   mode_clip = VOICE_CLIP_SNAPCAST_MODE; break;
     case AudioSource::Dlna:      mode_clip = VOICE_CLIP_DLNA_MODE; break;
     case AudioSource::Usb:       mode_clip = VOICE_CLIP_USB_MODE; break;
+    case AudioSource::AirPlay:
+    case AudioSource::Spotify:
     case AudioSource::TestTone:
-      // Test-tone has no spoken mode clip — the Wi-Fi clip alone marks
+      // No separate spoken mode clip — the Wi-Fi clip alone marks
       // "boot pair done".
       break;
   }

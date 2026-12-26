@@ -5,7 +5,7 @@ Band count and backend are board-specific:
 
 | Board                  | Backend  | User bands | Volume                         | DSP implementation                                      |
 | ---------------------- | -------- | ---------- | ------------------------------ | ------------------------------------------------------- |
-| Amped / Amped Plus     | software | 10         | Software (`AudioEngine` gain)  | One cascade of biquads on the audio task (always ganged)|
+| Amped (all flash sizes and S3 pin maps) | software | 10 | Software (`AudioEngine` gain) | One cascade of biquads on the audio task (always ganged)|
 | Louder-ESP32           | hardware | 15         | TAS5805M register `0x4C`       | On-chip BQ RAM, Book 0xAA, Q5.27, 15 slots per channel  |
 | Louder-ESP32-Plus / Pro| hardware | 15         | TAS5825M register `0x4C`       | Same Q5.27 BQs; different page map (probed via DIE_ID)  |
 
@@ -124,5 +124,5 @@ Do **not** use [slaa847.pdf](hardware/slaa847.pdf) (EEPROM-via-SPI boot) or
 If stage expansion exceeds 15 slots the extra slope-only stages are dropped
 and a WARN is logged.
 
-See [hardware/louder-wrover.md](hardware/louder-wrover.md) and
-[perf/bq_reference.py](perf/bq_reference.py).
+See [hardware/louder-wrover.md](hardware/louder-wrover.md). Coefficient
+checks live in the native tests (`pio test -e native`).

@@ -5,24 +5,25 @@
 import { html, render, useEffect, useState } from "/vendor/htm-preact.mjs";
 import { startRouter, onRouteChange, currentRoute, navigate } from "/router.js";
 import { api } from "/api.js";
+import { t, tParts, useLang, setLang, LANGS } from "/i18n.js";
 import {
   IcoHome, IcoMode, IcoKnob, IcoNote, IcoFlask, IcoWifi,
   IcoRefresh, IcoLogs, IcoInfo, IcoSun, IcoMoon,
 } from "/icons.js";
 
-// Static registry: (hash path) -> (label, icon, loader). Loader is a callable
+// Static registry: (hash path) -> (labelKey, icon, loader). Loader is a callable
 // returning Promise<{ default: Component }>. Each page lives in its own file so
 // the SPA ships a small shell and streams per-page chunks as the user clicks.
 const ROUTES = [
-  { path: "/",         label: "Overview",  icon: IcoHome,    loader: () => import("/pages/overview.js") },
-  { path: "/mode",     label: "Mode",      icon: IcoMode,    loader: () => import("/pages/mode.js") },
-  { path: "/audio",    label: "Audio",     icon: IcoKnob,    loader: () => import("/pages/audio.js") },
-  { path: "/dsp",      label: "DSP / EQ",  icon: IcoNote,    loader: () => import("/pages/dsp.js") },
-  { path: "/test",     label: "Testing",   icon: IcoFlask,   loader: () => import("/pages/test.js") },
-  { path: "/wifi",     label: "Wi-Fi",     icon: IcoWifi,    loader: () => import("/pages/wifi.js") },
-  { path: "/reset",    label: "Reset",     icon: IcoRefresh, loader: () => import("/pages/reset.js") },
-  { path: "/logs",     label: "Logs",      icon: IcoLogs,    loader: () => import("/pages/logs.js") },
-  { path: "/about",    label: "About",     icon: IcoInfo,    loader: () => import("/pages/about.js") },
+  { path: "/",         labelKey: "nav.overview", icon: IcoHome,    loader: () => import("/pages/overview.js") },
+  { path: "/mode",     labelKey: "nav.mode",     icon: IcoMode,    loader: () => import("/pages/mode.js") },
+  { path: "/audio",    labelKey: "nav.audio",    icon: IcoKnob,    loader: () => import("/pages/audio.js") },
+  { path: "/dsp",      labelKey: "nav.dsp",      icon: IcoNote,    loader: () => import("/pages/dsp.js") },
+  { path: "/test",     labelKey: "nav.test",     icon: IcoFlask,   loader: () => import("/pages/test.js") },
+  { path: "/wifi",     labelKey: "nav.wifi",     icon: IcoWifi,    loader: () => import("/pages/wifi.js") },
+  { path: "/reset",    labelKey: "nav.reset",    icon: IcoRefresh, loader: () => import("/pages/reset.js") },
+  { path: "/logs",     labelKey: "nav.logs",     icon: IcoLogs,    loader: () => import("/pages/logs.js") },
+  { path: "/about",    labelKey: "nav.about",    icon: IcoInfo,    loader: () => import("/pages/about.js") },
 ];
 
 // Toast bus: page code imports `toast()` from here and gets a quick transient
@@ -51,8 +52,8 @@ function Toasts() {
     toastSubs.add(sub);
     return () => toastSubs.delete(sub);
   }, []);
-  return html`<div class="toasts">${items.map(
-    (t) => html`<div key=${t.id} class="toast toast--${t.kind}">${t.message}</div>`,
+  return html`<div class="toasts" aria-live="polite" aria-relevant="additions">${items.map(
+    (item) => html`<div key=${item.id} class="toast toast--${item.kind}" role="status">${item.message}</div>`,
   )}</div>`;
 }
 
@@ -68,7 +69,7 @@ function ThemeToggle() {
     try { localStorage.setItem("ga-theme", theme); } catch { /* ignore */ }
   }, [theme]);
   const next = theme === "dark" ? "light" : "dark";
-  const title = `Switch to ${next} theme`;
+  const title = t("shell.themeTitle", { theme: t(`shell.theme.${next}`) });
   return html`<button
     type="button"
     class="icon-btn"
@@ -77,6 +78,18 @@ function ThemeToggle() {
     onClick=${() => setThemeState(next)}>
     ${theme === "dark" ? html`<${IcoSun} />` : html`<${IcoMoon} />`}
   </button>`;
+}
+
+function LangSelect({ lang }) {
+  const title = t("shell.langTitle");
+  return html`<select
+    class="lang-select"
+    title=${title}
+    aria-label=${title}
+    value=${lang}
+    onChange=${(e) => setLang(e.target.value)}>
+    ${LANGS.map((item) => html`<option key=${item.id} value=${item.id}>${item.native}</option>`)}
+  </select>`;
 }
 
 // Render nav items as real <a href> anchors so the native affordances
@@ -92,26 +105,30 @@ function Nav({ active }) {
     ev.preventDefault();
     navigate(path);
   }
-  return html`<nav class="shell__nav">
+  return html`<nav class="shell__nav" aria-label=${t("shell.nav")}>
     ${ROUTES.map(
       (r) => html`<a
         key=${r.path}
         href=${r.path}
         class=${"nav-item" + (active === r.path ? " nav-item--active" : "")}
+        aria-label=${t(r.labelKey)}
+        aria-current=${active === r.path ? "page" : undefined}
         onClick=${(e) => onNavClick(e, r.path)}>
         <span class="nav-item__icon"><${r.icon} /></span>
-        <span class="nav-item__label">${r.label}</span>
+        <span class="nav-item__label">${t(r.labelKey)}</span>
       </a>`,
     )}
   </nav>`;
 }
 
 function App() {
+  const lang = useLang();
   const [route, setRoute] = useState(currentRoute());
   const [Page, setPage] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [apOnly, setApOnly] = useState(false);
   const [apSsid, setApSsid] = useState("Geelen-Audio");
+  const [deviceName, setDeviceName] = useState("Pareto Amp");
 
   useEffect(() => onRouteChange(setRoute), []);
   useEffect(() => {
@@ -121,26 +138,32 @@ function App() {
     // Keep one EventSource for the whole tab so volume (and the rest of
     // state) stays current on every route, including pages that do not
     // subscribe themselves.
-    return api.subscribeState(() => {});
+    return api.subscribeState((s) => {
+      const name = (s && s.device_name) || "Pareto Amp";
+      setDeviceName(name);
+      document.title = name;
+    });
   }, []);
   useEffect(() => {
     let cancelled = false;
-    api.getWifiState().then(
-      (s) => {
+    async function refreshWifi() {
+      try {
+        const s = await api.getWifiState();
         if (cancelled || !s) return;
         setApOnly(!!(s.ap_only || (s.ap_running && !s.sta_connected)));
         if (s.ap_ssid) setApSsid(s.ap_ssid);
-      },
-      () => {},
-    );
-    return () => { cancelled = true; };
+      } catch { /* banner stays at last known value */ }
+    }
+    refreshWifi();
+    const id = setInterval(refreshWifi, 4000);
+    return () => { cancelled = true; clearInterval(id); };
   }, []);
 
   useEffect(() => {
     setLoadError(null);
     setPage(null);
     const entry = ROUTES.find((r) => r.path === route);
-    if (!entry) { setLoadError("No such page"); return; }
+    if (!entry) { setLoadError("shell.noPage"); return; }
     let cancelled = false;
     entry
       .loader()
@@ -151,12 +174,12 @@ function App() {
 
   const body = loadError
     ? html`<div class="card" style="border-color: var(--err)">
-        <h2 class="page__title">Could not load page</h2>
-        <p class="page__subtitle">${loadError}</p>
+        <h2 class="page__title">${t("shell.loadErr")}</h2>
+        <p class="page__subtitle">${loadError === "shell.noPage" ? t("shell.noPage") : loadError}</p>
       </div>`
     : Page
-      ? html`<${Page} api=${api} toast=${toast} navigate=${navigate} />`
-      : html`<div class="stub">Loading…</div>`;
+      ? html`<${Page} api=${api} toast=${toast} navigate=${navigate} lang=${lang} />`
+      : html`<div class="stub">${t("shell.loading")}</div>`;
 
   return html`
     <div class="shell">
@@ -164,23 +187,24 @@ function App() {
         <div class="shell__brand-mark">
           <img src="/logo/geelen_audio.svg" alt="" width="72" height="42" />
         </div>
-        <span class="shell__brand-text">Pareto Amp</span>
+        <span class="shell__brand-text">${deviceName}</span>
       </div>
       <header class="shell__header">
-        <div class="shell__header-title">Pareto Firmware</div>
+        <div class="shell__header-title">${t("shell.title")}</div>
         <div class="shell__header-actions">
-          <div class="shell__header-meta" id="hdr-meta"></div>
+          <${LangSelect} lang=${lang} />
           <${ThemeToggle} />
         </div>
       </header>
       <${Nav} active=${route} />
       <main class="shell__main">
         ${apOnly ? html`<div class="banner banner--warn" style="margin-bottom:var(--sp-4)">
-          <strong>Setup hotspot.</strong>
-          This device is not on your home Wi-Fi. Use
-          <a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>
-          or open <span style="font-family:var(--font-mono)">http://192.168.4.1/</span>
-          (${apSsid}). Snapcast needs home Wi-Fi.
+          <strong>${t("shell.apTitle")}</strong>${" "}
+          ${tParts("shell.apBody", {
+            wifi: html`<a href="/wifi" onClick=${(e) => { e.preventDefault(); navigate("/wifi"); }}>Wi-Fi</a>`,
+            url: html`<span style="font-family:var(--font-mono)">http://192.168.4.1/</span>`,
+            ssid: apSsid,
+          })}
         </div>` : ""}
         ${body}
       </main>

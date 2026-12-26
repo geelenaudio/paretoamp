@@ -13,8 +13,11 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "idf_mdns.h"
+#include "idf_spotify.h"
 #include "idf_state_stream.h"
 #include "idf_wifi_manager.h"
+#include "idf_usb_audio.h"
+#include "hal/hal_board.h"
 #if CONFIG_BT_ENABLED
 #include "idf_a2dp_sink.h"
 #endif
@@ -202,11 +205,17 @@ void identityApplyLive() {
   s_cfg->getHostname(host, sizeof(host));
   if (s_wifi) s_wifi->setStaHostname(host);
   mdnsApplyIdentity();
+  spotifyApplyIdentity();
   char name[DEV_NAME_MAX];
   s_cfg->getDeviceName(name, sizeof(name));
 #if CONFIG_BT_ENABLED
   a2dpSetAdvertisedName(name[0] ? name : kDefaultDeviceName);
 #endif
+  // POST /api/device-name lands here via identityApplyLive(). If the UAC
+  // gadget is already running, push the new product/serial strings so the
+  // next GET STRING DESCRIPTOR reflects the rename (host caches until
+  // re-enumeration).
+  usbAudioRefreshIdentity();
   stateStreamMarkDirty();
 }
 
@@ -250,9 +259,11 @@ void identityAddJson(cJSON* dest, ConfigManager* cfg, bool include_macs) {
   if (esp_read_mac(cur, ESP_MAC_WIFI_SOFTAP) == ESP_OK) {
     add_mac_obj_(mac, "ap", cur, s_factory_ap, cfg->hasStaMacOverride());
   }
+#if CONFIG_BT_ENABLED
   if (esp_read_mac(cur, ESP_MAC_BT) == ESP_OK) {
     add_mac_obj_(mac, "bt", cur, s_factory_bt, cfg->hasBtMacOverride());
   }
+#endif
   cJSON_AddItemToObject(dest, "mac", mac);
 }
 

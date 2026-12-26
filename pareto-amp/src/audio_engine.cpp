@@ -5,6 +5,7 @@
 // PSRAM ring, I2S out.
 
 #include "audio_engine.h"
+#include "audio_meters.h"
 #include "audio_util.h"
 #include "hal/hal_board.h"
 #include <driver/i2s_std.h>
@@ -96,15 +97,17 @@ void AudioEngine::initBiquads() {
     }
   }
   rebuildCascade();
-  headroom_linear_ = 1.f;
+  headroom_linear_.store(1.f, std::memory_order_relaxed);
   intersample_limiter_gain_ = 1.f;
-  volume_ = 1.f;
-  volume_l_ = 1.f;
-  volume_r_ = 1.f;
-  muted_ = false;
-  l_on_ = true;
-  r_on_ = true;
-  mono_ = false;
+  volume_.store(1.f, std::memory_order_relaxed);
+  volume_l_.store(1.f, std::memory_order_relaxed);
+  volume_r_.store(1.f, std::memory_order_relaxed);
+  muted_.store(false, std::memory_order_relaxed);
+  soft_volume_.store(1.f, std::memory_order_relaxed);
+  soft_muted_.store(false, std::memory_order_relaxed);
+  l_on_.store(true, std::memory_order_relaxed);
+  r_on_.store(true, std::memory_order_relaxed);
+  mono_.store(false, std::memory_order_relaxed);
 }
 
 void AudioEngine::rebuildCascade() {
@@ -133,9 +136,6 @@ AudioEngine::AudioEngine()
     running_(false),
     i2s_tx_handle_(nullptr),
     playing_(false),
-    underruns_(0),
-    overflows_(0),
-    i2s_tx_errors_(0),
     i2s_blocked_us_total_(0),
     last_stats_blocked_us_(0),
     last_stats_ms_(0),
@@ -191,8 +191,9 @@ bool AudioEngine::begin() {
   ring_head_.store(0, std::memory_order_relaxed);
   ring_tail_.store(0, std::memory_order_relaxed);
   playing_ = false;
-  underruns_ = 0;
-  overflows_ = 0;
+  underruns_.store(0, std::memory_order_relaxed);
+  overflows_.store(0, std::memory_order_relaxed);
+  i2s_tx_errors_.store(0, std::memory_order_relaxed);
   last_stats_ms_ = nowMs();
   running_ = true;
   return true;
@@ -246,7 +247,7 @@ void AudioEngine::setEqBackend(EqBackend b) {
 void AudioEngine::setHeadroomDb(float db) {
   if (db > 0.f) db = 0.f;
   if (db < -60.f) db = -60.f;
-  headroom_linear_ = powf(10.f, db / 20.f);
+  headroom_linear_.store(powf(10.f, db / 20.f), std::memory_order_relaxed);
 }
 
 float AudioEngine::computeEqPeakGainDbUnlocked() const {
@@ -283,104 +284,211 @@ float AudioEngine::computeEqPeakGainDb() const {
 
 void AudioEngine::setVolume(uint8_t vol_percent) {
   if (vol_percent > 100) vol_percent = 100;
-  volume_ = vol_percent / 100.f;
-  volume_l_ = volume_r_ = volume_;
+  const float v = vol_percent / 100.f;
+  volume_.store(v, std::memory_order_relaxed);
+  volume_l_.store(v, std::memory_order_relaxed);
+  volume_r_.store(v, std::memory_order_relaxed);
 }
 
 void AudioEngine::setVolumeLR(uint8_t l_pct, uint8_t r_pct) {
   if (l_pct > 100) l_pct = 100;
   if (r_pct > 100) r_pct = 100;
-  volume_l_ = l_pct / 100.f;
-  volume_r_ = r_pct / 100.f;
-  volume_ = volume_l_ > volume_r_ ? volume_l_ : volume_r_;
+  const float l = l_pct / 100.f;
+  const float r = r_pct / 100.f;
+  volume_l_.store(l, std::memory_order_relaxed);
+  volume_r_.store(r, std::memory_order_relaxed);
+  volume_.store(l > r ? l : r, std::memory_order_relaxed);
 }
 
-void AudioEngine::setMuted(bool muted) { muted_ = muted; }
+void AudioEngine::setMuted(bool muted) { muted_.store(muted, std::memory_order_relaxed); }
+
+void AudioEngine::setSoftVolume(uint8_t vol_percent, bool muted) {
+  if (vol_percent > 100) vol_percent = 100;
+  soft_volume_.store(vol_percent / 100.f, std::memory_order_relaxed);
+  soft_muted_.store(muted, std::memory_order_relaxed);
+}
 
 void AudioEngine::setChannels(bool l_on, bool r_on, bool mono) {
-  l_on_ = l_on;
-  r_on_ = r_on;
-  mono_ = mono;
+  l_on_.store(l_on, std::memory_order_relaxed);
+  r_on_.store(r_on, std::memory_order_relaxed);
+  mono_.store(mono, std::memory_order_relaxed);
+}
+
+void AudioEngine::setPrefillConfig(uint32_t prefill_ms, uint32_t low_water_ms) {
+  if (prefill_ms < 20) prefill_ms = 20;
+  if (prefill_ms > 950) prefill_ms = 950;
+  if (low_water_ms >= prefill_ms) low_water_ms = prefill_ms / 3;
+  prefill_ms_.store(prefill_ms, std::memory_order_relaxed);
+  low_water_ms_.store(low_water_ms, std::memory_order_relaxed);
+}
+
+void AudioEngine::flush() {
+  if (!ring_buf_) return;
+  if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
+  feed_epoch_.fetch_add(1, std::memory_order_acq_rel);
+  ring_head_.store(0, std::memory_order_relaxed);
+  ring_tail_.store(0, std::memory_order_release);
+  playing_.store(false, std::memory_order_release);
+  if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+
+  if (eq_mutex_) xSemaphoreTake((SemaphoreHandle_t)eq_mutex_, portMAX_DELAY);
+  for (size_t s = 0; s < EQ_MAX_STAGES_PER_LAYER; ++s) {
+    cascade_.zx1[s][0] = cascade_.zx1[s][1] = 0.f;
+    cascade_.zx2[s][0] = cascade_.zx2[s][1] = 0.f;
+    cascade_.zy1[s][0] = cascade_.zy1[s][1] = 0.f;
+    cascade_.zy2[s][0] = cascade_.zy2[s][1] = 0.f;
+  }
+  intersample_limiter_gain_ = 1.f;
+  if (eq_mutex_) xSemaphoreGive((SemaphoreHandle_t)eq_mutex_);
+}
+
+void AudioEngine::appendPcmLocked(const uint8_t* data, size_t len_bytes) {
+  // Enforce whole stereo 16-bit frames (4 bytes) so a partial write can never swap L/R.
+  const size_t aligned_bytes = len_bytes & ~(size_t)3;
+  if (aligned_bytes == 0) return;
+  const size_t num_samples = aligned_bytes / sizeof(int16_t);
+  const int16_t* src = (const int16_t*)data;
+  size_t head = ring_head_.load(std::memory_order_relaxed);
+  const size_t tail = ring_tail_.load(std::memory_order_acquire);
+  const size_t used = (head >= tail) ? (head - tail) : (ring_cap_ - tail + head);
+  const size_t free_samples = (ring_cap_ - 1) - used;
+  // Round free_samples down to an even count so ring_buf_ stays frame-aligned on overflow.
+  const size_t free_aligned = free_samples & ~(size_t)1;
+  size_t to_copy = num_samples;
+  if (to_copy > free_aligned) {
+    overflows_.fetch_add((uint32_t)(to_copy - free_aligned), std::memory_order_relaxed);
+    to_copy = free_aligned;
+  }
+  if (to_copy > 0) {
+    const size_t first = (to_copy < (ring_cap_ - head)) ? to_copy : (ring_cap_ - head);
+    memcpy(ring_buf_ + head, src, first * sizeof(int16_t));
+    if (to_copy > first) {
+      memcpy(ring_buf_, src + first, (to_copy - first) * sizeof(int16_t));
+    }
+    head += to_copy;
+    if (head >= ring_cap_) head -= ring_cap_;
+    ring_head_.store(head, std::memory_order_release);
+  }
 }
 
 void AudioEngine::feedPCM(const uint8_t* data, size_t len_bytes) {
-  if (!ring_buf_ || !data) return;
+  if (!ring_buf_ || !data || len_bytes < 4) return;
   if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
-  size_t num_samples = len_bytes / sizeof(int16_t);
-  const int16_t* src = (const int16_t*)data;
-  size_t head = ring_head_.load(std::memory_order_relaxed);
-  for (size_t i = 0; i < num_samples; i++) {
-    size_t next = (head + 1) % ring_cap_;
-    const size_t tail = ring_tail_.load(std::memory_order_acquire);
-    if (next == tail) {
-      overflows_++;
-      break;
-    }
-    ring_buf_[head] = src[i];
-    head = next;
-  }
-  ring_head_.store(head, std::memory_order_release);
+  appendPcmLocked(data, len_bytes);
   if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
 }
 
+void AudioEngine::feedPCMIfEpoch(const uint8_t* data, size_t len_bytes, uint32_t expected_epoch) {
+  if (!ring_buf_ || !data || len_bytes < 4) return;
+  if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
+  if (feed_epoch_.load(std::memory_order_acquire) == expected_epoch) {
+    appendPcmLocked(data, len_bytes);
+  }
+  if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+}
+
+#if defined(__XTENSA__)
+__attribute__((optimize("O2")))
+#endif
 IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
-  const bool mono = mono_;
-  const bool muted = muted_;
-  const bool lon = l_on_;
-  const bool ron = r_on_;
-  const float gL = muted ? 0.f : volume_l_;
-  const float gR = muted ? 0.f : volume_r_;
-  const float hr = headroom_linear_;
+  const bool mono = mono_.load(std::memory_order_relaxed);
+  const bool muted = muted_.load(std::memory_order_relaxed) ||
+                     soft_muted_.load(std::memory_order_relaxed);
+  const bool lon = l_on_.load(std::memory_order_relaxed);
+  const bool ron = r_on_.load(std::memory_order_relaxed);
+  const float vol_l = volume_l_.load(std::memory_order_relaxed);
+  const float vol_r = volume_r_.load(std::memory_order_relaxed);
+  const float soft = soft_volume_.load(std::memory_order_relaxed);
+  const float gL = muted ? 0.f : (vol_l * soft);
+  const float gR = muted ? 0.f : (vol_r * soft);
+  const float hr = headroom_linear_.load(std::memory_order_relaxed);
 
   if (num_frames > 128) num_frames = 128;
-  float work[128 * 2];
+  float workL[128];
+  float workR[128];
 
   Cascade& c = cascade_;
   const bool eq_active = c.enabled && c.stage_count > 0;
-  // Ganged stereo DF1: same b0..a2 for L and R, independent delay state.
-  // A split Amped curve would still be N_L + N_R evals (not 2× this loop)
-  // but extra DRAM coeff loads on a path that already reports dma_wait
-  // ~12–20% on Amped-WROVER. Keep one stage list; see docs/eq.md.
-  for (size_t f = 0; f < num_frames; f++) {
-    float L = (float)buf[f * 2];
-    float R = (float)buf[f * 2 + 1];
-    if (eq_active) {
-      for (uint8_t si = 0; si < c.stage_count; ++si) {
-        const EqStage& st = c.stages[si];
-        const float x0L = L;
-        const float x0R = R;
-        float y0L, y0R;
-        if (st.kind == EqStageKind::Biquad) {
-          y0L = st.b0 * x0L + st.b1 * c.zx1[si][0] + st.b2 * c.zx2[si][0] - st.a1 * c.zy1[si][0] -
-                st.a2 * c.zy2[si][0];
-          y0R = st.b0 * x0R + st.b1 * c.zx1[si][1] + st.b2 * c.zx2[si][1] - st.a1 * c.zy1[si][1] -
-                st.a2 * c.zy2[si][1];
-          c.zx2[si][0] = c.zx1[si][0];
-          c.zx1[si][0] = x0L;
-          c.zy2[si][0] = c.zy1[si][0];
-          c.zy1[si][0] = y0L;
-          c.zx2[si][1] = c.zx1[si][1];
-          c.zx1[si][1] = x0R;
-          c.zy2[si][1] = c.zy1[si][1];
-          c.zy1[si][1] = y0R;
-        } else {
-          y0L = st.b0 * x0L + st.b1 * c.zx1[si][0] - st.a1 * c.zy1[si][0];
-          y0R = st.b0 * x0R + st.b1 * c.zx1[si][1] - st.a1 * c.zy1[si][1];
-          c.zx1[si][0] = x0L;
-          c.zy1[si][0] = y0L;
-          c.zx1[si][1] = x0R;
-          c.zy1[si][1] = y0R;
-          c.zx2[si][0] = c.zx2[si][1] = 0.f;
-          c.zy2[si][0] = c.zy2[si][1] = 0.f;
-        }
-        L = y0L;
-        R = y0R;
-      }
+
+  if (!eq_active) {
+    for (size_t f = 0; f < num_frames; f++) {
+      workL[f] = (float)buf[f * 2] * hr;
+      workR[f] = (float)buf[f * 2 + 1] * hr;
     }
-    L *= hr;
-    R *= hr;
-    work[f * 2] = L;
-    work[f * 2 + 1] = R;
+  } else {
+    for (size_t f = 0; f < num_frames; f++) {
+      workL[f] = (float)buf[f * 2];
+      workR[f] = (float)buf[f * 2 + 1];
+    }
+
+    // Stage-outer loop keeps b0..a2 and delay state in FPU registers across the
+    // whole 128-frame chunk instead of reloading per sample.
+    for (uint8_t si = 0; si < c.stage_count; ++si) {
+      const EqStage& st = c.stages[si];
+      const float b0 = st.b0;
+      const float b1 = st.b1;
+      const float b2 = st.b2;
+      const float a1 = st.a1;
+      const float a2 = st.a2;
+      float zx1L = c.zx1[si][0];
+      float zx2L = c.zx2[si][0];
+      float zy1L = c.zy1[si][0];
+      float zy2L = c.zy2[si][0];
+      float zx1R = c.zx1[si][1];
+      float zx2R = c.zx2[si][1];
+      float zy1R = c.zy1[si][1];
+      float zy2R = c.zy2[si][1];
+
+      if (st.kind == EqStageKind::Biquad) {
+        for (size_t f = 0; f < num_frames; ++f) {
+          const float x0L = workL[f];
+          const float y0L = b0 * x0L + b1 * zx1L + b2 * zx2L - a1 * zy1L - a2 * zy2L;
+          zx2L = zx1L;
+          zx1L = x0L;
+          zy2L = zy1L;
+          zy1L = y0L;
+          workL[f] = y0L;
+
+          const float x0R = workR[f];
+          const float y0R = b0 * x0R + b1 * zx1R + b2 * zx2R - a1 * zy1R - a2 * zy2R;
+          zx2R = zx1R;
+          zx1R = x0R;
+          zy2R = zy1R;
+          zy1R = y0R;
+          workR[f] = y0R;
+        }
+      } else {
+        for (size_t f = 0; f < num_frames; ++f) {
+          const float x0L = workL[f];
+          const float y0L = b0 * x0L + b1 * zx1L - a1 * zy1L;
+          zx1L = x0L;
+          zy1L = y0L;
+          workL[f] = y0L;
+
+          const float x0R = workR[f];
+          const float y0R = b0 * x0R + b1 * zx1R - a1 * zy1R;
+          zx1R = x0R;
+          zy1R = y0R;
+          workR[f] = y0R;
+        }
+        zx2L = zx2R = 0.f;
+        zy2L = zy2R = 0.f;
+      }
+
+      c.zx1[si][0] = zx1L;
+      c.zx2[si][0] = zx2L;
+      c.zy1[si][0] = zy1L;
+      c.zy2[si][0] = zy2L;
+      c.zx1[si][1] = zx1R;
+      c.zx2[si][1] = zx2R;
+      c.zy1[si][1] = zy1R;
+      c.zy2[si][1] = zy2R;
+    }
+
+    for (size_t f = 0; f < num_frames; ++f) {
+      workL[f] *= hr;
+      workR[f] *= hr;
+    }
   }
 
   // Short-circuit the true-peak limiter when the cascade is bypassed and the
@@ -389,19 +497,22 @@ IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
   // can only be smaller — so the pk scan is guaranteed to produce target=1.f.
   // Skips ~510 abs+compares per 128-frame chunk (~25 % of processSamples in the
   // trivial pass-through case).
-  const bool skip_pk_scan = !eq_active && eq_peak_db_ <= 0.f;
+  // `eq_peak_db_` always includes +EQ_INTERSAMPLE_HEADROOM_DB (1.5 dB), so a
+  // `<= 0` check never fires. Bypass is safe whenever the software cascade is
+  // off: work[] = buf[] * hr with hr <= 1, so the limiter cannot engage.
+  const bool skip_pk_scan = !eq_active;
 
   if (!skip_pk_scan) {
     float pk = 0.f;
     for (size_t f = 0; f < num_frames; ++f) {
-      float a = fabsf(work[f * 2]);
+      float a = fabsf(workL[f]);
       if (a > pk) pk = a;
-      a = fabsf(work[f * 2 + 1]);
+      a = fabsf(workR[f]);
       if (a > pk) pk = a;
     }
     for (size_t f = 0; f + 1 < num_frames; ++f) {
-      float mL = 0.5f * (work[f * 2] + work[(f + 1) * 2]);
-      float mR = 0.5f * (work[f * 2 + 1] + work[(f + 1) * 2 + 1]);
+      float mL = 0.5f * (workL[f] + workL[f + 1]);
+      float mR = 0.5f * (workR[f] + workR[f + 1]);
       float a = fabsf(mL);
       if (a > pk) pk = a;
       a = fabsf(mR);
@@ -430,8 +541,8 @@ IRAM_ATTR void AudioEngine::processSamples(int16_t* buf, size_t num_frames) {
   const float scale = intersample_limiter_gain_;
 
   for (size_t f = 0; f < num_frames; f++) {
-    float L = work[f * 2] * scale;
-    float R = work[f * 2 + 1] * scale;
+    float L = workL[f] * scale;
+    float R = workR[f] * scale;
     if (mono) {
       const float M = (L + R) * 0.5f;
       L = M;
@@ -458,18 +569,17 @@ bool AudioEngine::process() {
   size_t rd = 0;
 
   {
+    if (producer_mutex_) xSemaphoreTake((SemaphoreHandle_t)producer_mutex_, portMAX_DELAY);
     const size_t fill_samples = ringFillSamplesLocked();
     const size_t fill_frames = fill_samples / 2;
-    const size_t prefill_frames = (size_t)((uint64_t)SAMPLE_RATE * AUDIO_PREFILL_MS / 1000);
-    const size_t low_water_frames = (size_t)((uint64_t)SAMPLE_RATE * AUDIO_LOW_WATER_MS / 1000);
+    const uint32_t prefill_ms = prefill_ms_.load(std::memory_order_relaxed);
+    const uint32_t low_water_ms = low_water_ms_.load(std::memory_order_relaxed);
+    const size_t prefill_frames = (size_t)((uint64_t)SAMPLE_RATE * prefill_ms / 1000);
+    const size_t low_water_frames = (size_t)((uint64_t)SAMPLE_RATE * low_water_ms / 1000);
 
-    if (!playing_) {
+    if (!playing_.load(std::memory_order_relaxed)) {
       if (fill_frames < prefill_frames) {
 #if VERBOSE_AUDIO_LOG
-        // Rate-limited so we get one line per second even when the audio task
-        // is polling at ~100 Hz. This is the smoking-gun log for "voice prompt
-        // never started" — if the ring sits below prefill while a prompt is
-        // playing, the producer side is the bug.
         static unsigned long s_last_prefill_log_ms = 0;
         const unsigned long now_ms = nowMs();
         if (now_ms - s_last_prefill_log_ms > 1000) {
@@ -478,36 +588,50 @@ bool AudioEngine::process() {
                (unsigned)fill_frames, (unsigned)prefill_frames);
         }
 #endif
+        if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+        decayOutputMeters();
         return false;
       }
-      playing_ = true;
+      playing_.store(true, std::memory_order_release);
       logf("[Audio] start (prefill=%lums fill=%u frames, buf=%u frames)",
-           (unsigned long)AUDIO_PREFILL_MS, (unsigned)fill_frames, (unsigned)RING_BUF_SAMPLES);
+           (unsigned long)prefill_ms, (unsigned)fill_frames, (unsigned)RING_BUF_SAMPLES);
     } else {
       if (fill_frames < low_water_frames) {
-        playing_ = false;
-        underruns_++;
+        playing_.store(false, std::memory_order_release);
+        underruns_.fetch_add(1, std::memory_order_relaxed);
+        if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
         logf("[Audio] rebuffer (low-water=%lums fill=%u frames) underruns=%lu",
-             (unsigned long)AUDIO_LOW_WATER_MS, (unsigned)fill_frames, (unsigned long)underruns_);
+             (unsigned long)low_water_ms, (unsigned)fill_frames,
+             (unsigned long)underruns_.load(std::memory_order_relaxed));
+        decayOutputMeters();
         return false;
       }
     }
 
-    size_t temp_tail = ring_tail_.load(std::memory_order_relaxed);
-    const size_t head = ring_head_.load(std::memory_order_acquire);
-    while (temp_tail != head && rd < chunk_samples) {
-      process_buf[rd++] = ring_buf_[temp_tail];
-      temp_tail = (temp_tail + 1) % ring_cap_;
-    }
+    rd = (fill_samples < chunk_samples) ? fill_samples : chunk_samples;
 
     if (rd == 0) {
-      underruns_++;
-      playing_ = false;
+      underruns_.fetch_add(1, std::memory_order_relaxed);
+      playing_.store(false, std::memory_order_release);
+      if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+      decayOutputMeters();
       return false;
     }
 
+    size_t temp_tail = ring_tail_.load(std::memory_order_relaxed);
+    const size_t first = (rd < (ring_cap_ - temp_tail)) ? rd : (ring_cap_ - temp_tail);
+    memcpy(process_buf, ring_buf_ + temp_tail, first * sizeof(int16_t));
+    if (rd > first) {
+      memcpy(process_buf + first, ring_buf_, (rd - first) * sizeof(int16_t));
+    }
+    temp_tail += rd;
+    if (temp_tail >= ring_cap_) temp_tail -= ring_cap_;
+
+    ring_tail_.store(temp_tail, std::memory_order_release);
+    if (producer_mutex_) xSemaphoreGive((SemaphoreHandle_t)producer_mutex_);
+
     if (rd < chunk_samples) {
-      underruns_++;
+      underruns_.fetch_add(1, std::memory_order_relaxed);
       for (size_t i = rd; i < chunk_samples; i++) process_buf[i] = 0;
       rd = chunk_samples;
     }
@@ -563,22 +687,14 @@ bool AudioEngine::process() {
     // Real driver error (or zero bytes despite portMAX_DELAY). Only act on a true hang.
     const uint64_t waited = bw1 - write_start_us;
     if (waited >= kHardStallUs) {
-      i2s_tx_errors_++;
       if (bw1 - last_i2s_backpressure_log_us_ > 10000000ULL) {
         last_i2s_backpressure_log_us_ = bw1;
-        ESP_LOGW("Audio", "I2S TX hard stall: err=%d waited=%llu us; flushing ring + resetting IIR",
+        ESP_LOGW("Audio",
+                 "I2S TX hard stall: err=%d waited=%llu us; retrying remaining PCM (ring already dequeued)",
                  (int)err, (unsigned long long)waited);
       }
-      {
-        size_t t = ring_tail_.load(std::memory_order_relaxed);
-        ring_tail_.store((t + rd) % ring_cap_, std::memory_order_release);
-      }
-      if (eq_mutex_) xSemaphoreTake((SemaphoreHandle_t)eq_mutex_, portMAX_DELAY);
-      rebuildCascade();
-      eq_peak_db_ = computeEqPeakGainDbUnlocked();
-      eq_peak_valid_ = true;
-      if (eq_mutex_) xSemaphoreGive((SemaphoreHandle_t)eq_mutex_);
-      return true;
+      // Samples were copied out of the ring before processSamples(); dropping
+      // them here would skip already-dequeued PCM. Keep retrying the write.
     }
     // Soft transient (driver returned without writing but we haven't waited long).
     // Never tight-spin here: some builds can return immediately with w==0 and/or a
@@ -586,7 +702,7 @@ bool AudioEngine::process() {
     // starves the MP3/A2DP producers and the BT controller (symptom: BT_APPL Pkt dropped,
     // silence — no `[Audio]` follow-up if we never finish the first chunk).
     if (err != ESP_OK) {
-      i2s_tx_errors_++;
+      i2s_tx_errors_.fetch_add(1, std::memory_order_relaxed);
       if (bw1 - last_i2s_backpressure_log_us_ > 10000000ULL) {
         last_i2s_backpressure_log_us_ = bw1;
         ESP_LOGW("Audio", "I2S TX transient err=%d (waited=%llu us, retrying)", (int)err,
@@ -608,19 +724,13 @@ bool AudioEngine::process() {
                                     &written, portMAX_DELAY);
   i2s_blocked_us_total_ += (esp_timer_get_time() - bw0);
   if (err != ESP_OK) {
-    i2s_tx_errors_++;
+    i2s_tx_errors_.fetch_add(1, std::memory_order_relaxed);
     return false;
   }
 #endif
 
-  {
-    size_t t = ring_tail_.load(std::memory_order_relaxed);
-    ring_tail_.store((t + rd) % ring_cap_, std::memory_order_release);
-  }
-
   unsigned long now = nowMs();
   if (now - last_stats_ms_ >= 1000) {
-    size_t fill2 = ringFillSamples() / 2;
     const uint64_t blocked_now = i2s_blocked_us_total_;
     const uint64_t blocked_delta = blocked_now - last_stats_blocked_us_;
     const unsigned long elapsed_ms = now - last_stats_ms_;
@@ -630,61 +740,73 @@ bool AudioEngine::process() {
     // mean the task is *not* busy-spinning between chunks. Math: blocked_us/(elapsed_ms*10).
     // Amped software 10-band PEQ often reports ~12–20% — that is compute-bound,
     // not healthy slack. Do not add a second software curve (docs/eq.md).
+    last_stats_blocked_us_ = blocked_now;
+    last_stats_ms_ = now;
+    size_t fill2 = ringFillSamples() / 2;
     const unsigned blocked_pct =
       elapsed_ms > 0 ? (unsigned)(blocked_delta / (10ULL * (uint64_t)elapsed_ms)) : 0;
-    last_stats_blocked_us_ = blocked_now;
-    logf("[Audio] buf=%u/%u underruns=%lu overflows=%lu i2s_err=%lu dma_wait=%u%%",
-         (unsigned)fill2, (unsigned)RING_BUF_SAMPLES, (unsigned long)underruns_,
-         (unsigned long)overflows_, (unsigned long)i2s_tx_errors_, blocked_pct);
-    last_stats_ms_ = now;
+    dma_wait_pct_.store((uint8_t)(blocked_pct > 100 ? 100 : blocked_pct), std::memory_order_relaxed);
+    if (stats_log_enabled_.load(std::memory_order_relaxed)) {
+      logf("[Audio] buf=%u/%u underruns=%lu overflows=%lu i2s_err=%lu dma_wait=%u%%",
+           (unsigned)fill2, (unsigned)RING_BUF_SAMPLES,
+           (unsigned long)underruns_.load(std::memory_order_relaxed),
+           (unsigned long)overflows_.load(std::memory_order_relaxed),
+           (unsigned long)i2s_tx_errors_.load(std::memory_order_relaxed), blocked_pct);
+    }
   }
   return true;
 }
 
+namespace {
+OutputMeterState loadMeterState(const std::atomic<float>& peak_l, const std::atomic<float>& peak_r,
+                                const std::atomic<float>& rms_l, const std::atomic<float>& rms_r) {
+  OutputMeterState m;
+  m.peak_lin_l = peak_l.load(std::memory_order_relaxed);
+  m.peak_lin_r = peak_r.load(std::memory_order_relaxed);
+  m.rms_ms_l = rms_l.load(std::memory_order_relaxed);
+  m.rms_ms_r = rms_r.load(std::memory_order_relaxed);
+  return m;
+}
+
+void storeMeterState(const OutputMeterState& m, std::atomic<float>& peak_l, std::atomic<float>& peak_r,
+                     std::atomic<float>& rms_l, std::atomic<float>& rms_r) {
+  peak_l.store(m.peak_lin_l, std::memory_order_relaxed);
+  peak_r.store(m.peak_lin_r, std::memory_order_relaxed);
+  rms_l.store(m.rms_ms_l, std::memory_order_relaxed);
+  rms_r.store(m.rms_ms_r, std::memory_order_relaxed);
+}
+}  // namespace
+
+void AudioEngine::decayOutputMeters() {
+  OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                      meter_rms_ms_r_);
+  ::geelen::decayOutputMeters(m);
+  storeMeterState(m, meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_, meter_rms_ms_r_);
+}
+
 void AudioEngine::updateOutputMeters(const int16_t* buf, size_t num_frames) {
-  if (!buf || num_frames == 0) return;
-  float cPkL = 0.f, cPkR = 0.f;
-  double sL = 0.0, sR = 0.0;
-  for (size_t f = 0; f < num_frames; ++f) {
-    const float x = (float)buf[f * 2] * (1.f / 32767.f);
-    const float y = (float)buf[f * 2 + 1] * (1.f / 32767.f);
-    const float ax = fabsf(x);
-    const float ay = fabsf(y);
-    if (ax > cPkL) cPkL = ax;
-    if (ay > cPkR) cPkR = ay;
-    sL += (double)x * (double)x;
-    sR += (double)y * (double)y;
-  }
-  const float invn = 1.f / (float)num_frames;
-  const float msL = (float)(sL * (double)invn);
-  const float msR = (float)(sR * (double)invn);
-  constexpr float kEma = 0.08f;
-  const float oldL = meter_rms_ms_l_.load(std::memory_order_relaxed);
-  const float oldR = meter_rms_ms_r_.load(std::memory_order_relaxed);
-  meter_rms_ms_l_.store(oldL * (1.f - kEma) + msL * kEma, std::memory_order_relaxed);
-  meter_rms_ms_r_.store(oldR * (1.f - kEma) + msR * kEma, std::memory_order_relaxed);
-  constexpr float kPkDecay = 0.95f;
-  float pL = meter_peak_lin_l_.load(std::memory_order_relaxed);
-  float pR = meter_peak_lin_r_.load(std::memory_order_relaxed);
-  pL = fmaxf(cPkL, pL * kPkDecay);
-  pR = fmaxf(cPkR, pR * kPkDecay);
-  meter_peak_lin_l_.store(pL, std::memory_order_relaxed);
-  meter_peak_lin_r_.store(pR, std::memory_order_relaxed);
+  OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                      meter_rms_ms_r_);
+  ::geelen::updateOutputMeters(m, buf, num_frames);
+  storeMeterState(m, meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_, meter_rms_ms_r_);
 }
 
 void AudioEngine::readOutputMeters(float& peak_l_db, float& peak_r_db, float& rms_l_db, float& rms_r_db) const {
-  auto toDb = [](float lin) {
-    lin = fmaxf(lin, 1e-8f);
-    return 20.f * log10f(lin);
-  };
-  const float pl = meter_peak_lin_l_.load(std::memory_order_relaxed);
-  const float pr = meter_peak_lin_r_.load(std::memory_order_relaxed);
-  const float rl = sqrtf(fmaxf(meter_rms_ms_l_.load(std::memory_order_relaxed), 0.f));
-  const float rr = sqrtf(fmaxf(meter_rms_ms_r_.load(std::memory_order_relaxed), 0.f));
-  peak_l_db = toDb(pl);
-  peak_r_db = toDb(pr);
-  rms_l_db = toDb(rl);
-  rms_r_db = toDb(rr);
+  const OutputMeterState m = loadMeterState(meter_peak_lin_l_, meter_peak_lin_r_, meter_rms_ms_l_,
+                                            meter_rms_ms_r_);
+  ::geelen::readOutputMeters(m, peak_l_db, peak_r_db, rms_l_db, rms_r_db);
+}
+
+void AudioEngine::readEngineStats(uint32_t& underruns, uint32_t& overflows, uint32_t& i2s_tx_errors,
+                                  uint32_t& fill_frames, uint32_t& capacity_frames,
+                                  uint8_t& dma_wait_pct, bool& output_active) const {
+  underruns = underruns_.load(std::memory_order_relaxed);
+  overflows = overflows_.load(std::memory_order_relaxed);
+  i2s_tx_errors = i2s_tx_errors_.load(std::memory_order_relaxed);
+  fill_frames = (uint32_t)bufferedFrames();
+  capacity_frames = (uint32_t)RING_BUF_SAMPLES;
+  dma_wait_pct = dma_wait_pct_.load(std::memory_order_relaxed);
+  output_active = isOutputActive();
 }
 
 }  // namespace geelen

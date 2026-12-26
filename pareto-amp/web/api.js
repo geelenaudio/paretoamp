@@ -12,8 +12,8 @@
 // that previously called `api.getState()` once on mount can switch to a
 // subscription with no additional polling — mutations on any device or tab
 // land in the local view within ~250 ms (the firmware-side debounce).
-// Phone volume is overlaid on those snapshots as soon as the engine has
-// it, so the SPA does not need a REST poll. The App shell keeps one
+// Phone AVRCP volume arrives as `volume.live` on those snapshots, so the
+// SPA does not need a REST poll. The App shell keeps one
 // subscription for the lifetime of the tab so volume stays fresh on every
 // route. Pages that need the one-shot semantics keep using `api.getState()`.
 
@@ -31,9 +31,34 @@ async function j(method, url, body) {
   }
   if (!res.ok) {
     const msg = (json && (json.error || json.message)) || text || res.statusText;
-    throw new Error(`${res.status} ${res.statusText}: ${msg}`);
+    const err = new Error(`${res.status} ${res.statusText}: ${msg}`);
+    err.status = res.status;
+    throw err;
   }
   return json ?? {};
+}
+
+function isNotFound(err) {
+  return !!(err && (err.status === 404 || String(err.message || err).startsWith("404 ")));
+}
+
+const LEGACY_SOURCE_MODE = [
+  "bluetooth",
+  "snapclient",
+  "dlna",
+  "test_tone",
+  "usb",
+  "airplay",
+  "spotify",
+];
+
+async function getOrUnimplemented(url) {
+  try {
+    return await j("GET", url);
+  } catch (e) {
+    if (isNotFound(e)) return { _unimplemented: true };
+    throw e;
+  }
 }
 
 export const api = {
@@ -52,42 +77,42 @@ export const api = {
       return s;
     } catch (_) {
       const legacy = await j("GET", "/api/status");
+      const src = typeof legacy.source === "number" ? legacy.source : 0;
       return {
-        mode: legacy.source === 0 ? "bluetooth" : "snapclient",
+        mode: LEGACY_SOURCE_MODE[src] || "snapclient",
+        source: src,
         volume: { l: legacy.volume ?? 80, r: legacy.volume ?? 80, muted: false },
         channels: { stereo_mono: "stereo", l_on: true, r_on: true },
         snapcast: { host: legacy.snap_host || "", port: legacy.snap_port || 1704 },
         device_name: "Pareto Amp",
         firmware: "dev",
         voice_feedback: true,
+        audio_stats_log: false,
+        uart_logs: false,
+        knob_logs: false,
         _legacy: true,
       };
     }
   },
 
   async getSystem() {
-    try { return await j("GET", "/api/system"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/system");
   },
 
   async getSystemMetrics() {
-    try { return await j("GET", "/api/system/metrics"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/system/metrics");
   },
 
   async getSystemIdentity() {
-    try { return await j("GET", "/api/system/identity"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/system/identity");
   },
 
   async getSystemSummary() {
-    try { return await j("GET", "/api/system/summary"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/system/summary");
   },
 
   async getSystemTasks() {
-    try { return await j("GET", "/api/system/tasks"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/system/tasks");
   },
 
   async getTestTone() {
@@ -101,18 +126,32 @@ export const api = {
   async setVolume(percentL, percentR, muted) {
     try {
       return await j("POST", "/api/volume", { l: percentL, r: percentR, muted: !!muted });
-    } catch (_) {
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
       // Phase 0 fallback: single scalar `v=`.
       const v = Math.round((percentL + percentR) / 2);
       return await j("GET", `/api/volume?v=${v}`);
     }
   },
 
+  async setProtocolVolume(protocol, volume, muted) {
+    return await j("POST", "/api/volume/protocol", {
+      protocol,
+      volume: Math.round(volume),
+      muted: !!muted,
+    });
+  },
+
+  async setVolumeSettings(patch) {
+    return await j("POST", "/api/volume/settings", patch);
+  },
+
   async setMode(mode) {
     try {
       return await j("POST", "/api/mode", { mode });
-    } catch (_) {
-      const map = { bluetooth: 0, snapclient: 1, dlna: 2, test_tone: 3, usb: 4 };
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
+      const map = { bluetooth: 0, snapclient: 1, dlna: 2, test_tone: 3, usb: 4, airplay: 5, spotify: 6 };
       const s = map[mode] ?? 0;
       return await j("POST", `/api/source?s=${s}`);
     }
@@ -134,8 +173,32 @@ export const api = {
     return await j("POST", "/api/dlna", patch);
   },
 
+  async setAutoSwitch(enabled) {
+    return await j("POST", "/api/autoswitch", { enabled: !!enabled });
+  },
+
+  async setUsbAutoSwitch(enabled) {
+    return await j("POST", "/api/autoswitch", { usb_auto_switch: !!enabled });
+  },
+
+  async setMixer(mixer) {
+    return await j("POST", "/api/autoswitch", { mixer });
+  },
+
   async setVoiceFeedback(enabled) {
     return await j("POST", "/api/voice-feedback", { enabled: !!enabled });
+  },
+
+  async setAudioStatsLog(enabled) {
+    return await j("POST", "/api/audio-stats-log", { enabled: !!enabled });
+  },
+
+  async setUartLogs(enabled) {
+    return await j("POST", "/api/uart-logs", { enabled: !!enabled });
+  },
+
+  async setKnobLogs(enabled) {
+    return await j("POST", "/api/knob-logs", { enabled: !!enabled });
   },
 
   async setDeviceName(name) {
@@ -143,8 +206,7 @@ export const api = {
   },
 
   async getIdentity() {
-    try { return await j("GET", "/api/identity"); }
-    catch (_) { return { _unimplemented: true }; }
+    return await getOrUnimplemented("/api/identity");
   },
 
   async setIdentity(patch) {
@@ -197,12 +259,17 @@ export const api = {
     return data;
   },
 
-  async validateWifi(ssid, pass) {
-    return await j("POST", "/api/wifi/validate", { ssid, pass });
+  async validateWifi(ssid, pass, keepPassword) {
+    const body = { ssid, pass };
+    // Firmware refills the saved PSK on a blank password only when this
+    // flag is set (or during AP-only captive onboarding). Omit it when
+    // the caller typed a new password.
+    if (keepPassword) body.keep_password = true;
+    return await j("POST", "/api/wifi/validate", body);
   },
 
-  async commitWifi() {
-    return await j("POST", "/api/wifi/commit", {});
+  async commitWifi(opts) {
+    return await j("POST", "/api/wifi/commit", opts || {});
   },
 
   // Wi-Fi onboarding helpers used by the /wifi page and (in AP-only mode)
@@ -224,9 +291,13 @@ export const api = {
     return await j("POST", "/api/wifi/power-save", { mode });
   },
 
+  async setWifiAutoReconnect(enabled) {
+    return await j("POST", "/api/wifi/auto-reconnect", { enabled: !!enabled });
+  },
+
   // Subscribe to push-based device state updates. The SSE source is shared
   // across every subscriber so opening five pages still uses one socket
-  // (also cheaper for the firmware: it tops out at six concurrent SSE
+  // (also cheaper for the firmware: it tops out at three concurrent SSE
   // sockets total — see kMaxSubscribers in idf_state_stream.cpp).
   //
   // Returns an `unsubscribe()` function. Closing the last subscription
@@ -243,8 +314,8 @@ export const api = {
   //   - on `event: diff` (top-level keys merged into the last snapshot)
   //   - never on heartbeats (`event: ping` is silently consumed)
   //
-  // If the stream fails for any reason the helper falls back to a single
-  // `GET /api/state` so the SPA at least gets one snapshot and can render.
+  // If the stream fails, or stays open without a snapshot, the helper
+  // falls back to `GET /api/state` so the SPA can still render.
   subscribeState(cb) {
     return _stateBus.subscribe(cb);
   },
@@ -256,13 +327,22 @@ export const api = {
 const _stateBus = (() => {
   let es = null;
   let lastSnapshot = null;
+  let lastError = null;
   const subs = new Set();
-  let fallbackTried = false;
+  let fallbackInFlight = false;
+  let fallbackAttempts = 0;
+  let fallbackRetryTimer = null;
+  const FALLBACK_MAX_ATTEMPTS = 4;
+  const FALLBACK_RETRY_MS = 800;
   // App sets Page to null before the next lazy page module loads, so
   // subscribe-count hits 0 on every nav click. Delay close so the next
   // page reuses the same EventSource instead of FINing the firmware SSE.
   let closeTimer = null;
   const CLOSE_GRACE_MS = 2000;
+  // If the SSE socket stays open but never delivers a snapshot (for
+  // example a skipped oversized frame), fall back to GET /api/state.
+  let snapshotTimer = null;
+  const SNAPSHOT_WAIT_MS = 2000;
 
   function normalizeState(data) {
     if (!data || !data.volume) return data;
@@ -276,19 +356,55 @@ const _stateBus = (() => {
 
   function emit(data) {
     lastSnapshot = normalizeState(data);
+    lastError = null;
+    fallbackAttempts = 0;
+    cancelSnapshotTimer();
+    cancelFallbackRetry();
     for (const cb of subs) {
       try { cb(lastSnapshot); } catch { /* swallow component errors */ }
     }
   }
 
+  function emitError(err) {
+    lastError = String((err && err.message) || err || "state unavailable");
+    const payload = { _state_error: lastError };
+    for (const cb of subs) {
+      try { cb(payload); } catch { /* swallow component errors */ }
+    }
+  }
+
+  function cancelFallbackRetry() {
+    if (fallbackRetryTimer != null) {
+      clearTimeout(fallbackRetryTimer);
+      fallbackRetryTimer = null;
+    }
+  }
+
+  function cancelSnapshotTimer() {
+    if (snapshotTimer != null) {
+      clearTimeout(snapshotTimer);
+      snapshotTimer = null;
+    }
+  }
+
+  function armSnapshotTimer() {
+    cancelSnapshotTimer();
+    snapshotTimer = setTimeout(() => {
+      snapshotTimer = null;
+      if (!lastSnapshot) tryFallback();
+    }, SNAPSHOT_WAIT_MS);
+  }
+
   function open() {
     if (es) return;
+    fallbackAttempts = 0;
     try {
       es = new EventSource("/api/state/stream");
     } catch (e) {
       tryFallback();
       return;
     }
+    armSnapshotTimer();
     es.addEventListener("snapshot", (ev) => {
       try { emit(JSON.parse(ev.data)); } catch { /* malformed; wait for next */ }
     });
@@ -315,6 +431,9 @@ const _stateBus = (() => {
 
   function close() {
     cancelCloseTimer();
+    cancelSnapshotTimer();
+    cancelFallbackRetry();
+    fallbackInFlight = false;
     if (es) {
       es.close();
       es = null;
@@ -330,11 +449,27 @@ const _stateBus = (() => {
   }
 
   function tryFallback() {
-    if (fallbackTried || lastSnapshot) return;
-    fallbackTried = true;
+    if (lastSnapshot || fallbackInFlight) return;
+    fallbackInFlight = true;
     api.getState().then(
-      (s) => { emit(s); },
-      () => { /* surfaced on the page that called subscribeState */ },
+      (s) => {
+        fallbackInFlight = false;
+        emit(s);
+      },
+      (err) => {
+        fallbackInFlight = false;
+        if (lastSnapshot) return;
+        fallbackAttempts += 1;
+        if (fallbackAttempts < FALLBACK_MAX_ATTEMPTS) {
+          cancelFallbackRetry();
+          fallbackRetryTimer = setTimeout(() => {
+            fallbackRetryTimer = null;
+            tryFallback();
+          }, FALLBACK_RETRY_MS);
+          return;
+        }
+        emitError(err);
+      },
     );
   }
 
@@ -347,6 +482,8 @@ const _stateBus = (() => {
       // after the first frame doesn't have to wait for the next change.
       if (lastSnapshot) {
         try { cb(lastSnapshot); } catch {}
+      } else if (lastError) {
+        try { cb({ _state_error: lastError }); } catch {}
       }
       return () => {
         subs.delete(cb);

@@ -128,7 +128,7 @@ paths:
                   color: "#ff8800"
                   brightness: 40
                 snapcast: { host: "10.0.80.34", port: 1704 }
-                dlna: { enabled: false, name: "Pareto Amp" }
+                dlna: { enabled: false, name: "Pareto Amp", state: "STOPPED", uri: "", title: "", artist: "", album: "", duration_s: 0, position_s: 0 }
                 wifi: { power_save: "none", state: "idle" }
                 voice_feedback: true
                 bluetooth: { connected: false, discoverable: false, window_ms_left: 0 }
@@ -238,13 +238,21 @@ paths:
                   rssi: -58
                   channel: 36
                   ip: "10.0.80.34"
-                cpu: { core0_pct: 12, core1_pct: 34 }
+                cpu: { valid: true, core0_pct: 12, core1_pct: 34 }
                 audio:
                   out:
                     peak_l_db: -12.4
                     peak_r_db: -13.1
                     rms_l_db: -18.0
                     rms_r_db: -18.2
+                  engine:
+                    underruns: 0
+                    overflows: 0
+                    i2s_err: 0
+                    fill_frames: 22050
+                    capacity_frames: 88200
+                    dma_wait_pct: 72
+                    output_active: true
 
   /api/system/metrics:
     get:
@@ -272,13 +280,21 @@ paths:
                   rssi: -58
                   channel: 36
                   ip: "10.0.80.34"
-                cpu: { core0_pct: 12, core1_pct: 34 }
+                cpu: { valid: true, core0_pct: 12, core1_pct: 34 }
                 audio:
                   out:
                     peak_l_db: -12.4
                     peak_r_db: -13.1
                     rms_l_db: -18.0
                     rms_r_db: -18.2
+                  engine:
+                    underruns: 0
+                    overflows: 0
+                    i2s_err: 0
+                    fill_frames: 22050
+                    capacity_frames: 88200
+                    dma_wait_pct: 72
+                    output_active: true
 
   /api/system/identity:
     get:
@@ -344,6 +360,26 @@ paths:
                         core: { type: integer }
 
   /api/volume:
+    get:
+      tags: [Audio]
+      summary: Get master volume
+      description: |
+        Returns the live master volume object, including the legacy
+        `volume` scalar (`max(l, r)`). Optional query `v` (0..100) sets
+        both channels first. When Bluetooth AVRCP has a phone level the
+        response also includes `live`.
+      operationId: getVolume
+      parameters:
+        - name: v
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 100 }
+      responses:
+        "200":
+          description: Current master volume.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VolumeState" }
     post:
       tags: [Audio]
       summary: Set volume / mute
@@ -354,7 +390,7 @@ paths:
         In Bluetooth mode the new level is also reported to the phone via
         AVRCP Target absolute volume (0–127). Phone volume keys map the
         other way onto ganged L/R; volume 0 is level 0, not the SPA mute
-        flag.
+        flag. GET keeps stored L/R and, when AVRCP is live, adds `live`.
       operationId: setVolume
       requestBody:
         required: true
@@ -371,6 +407,59 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/VolumeSetting" }
+
+  /api/volume/protocol:
+    post:
+      tags: [Audio]
+      summary: Set a protocol soft volume
+      description: |
+        Body field **`volume`** (0..100) and/or `muted` for one protocol.
+        Response uses **`v`**, not `volume`.
+      operationId: setVolumeProtocol
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [protocol]
+              properties:
+                protocol:
+                  type: string
+                  enum: [snapclient, airplay, spotify, dlna, usb]
+                volume: { type: integer, minimum: 0, maximum: 100 }
+                muted: { type: boolean }
+            example: { protocol: "snapclient", volume: 70, muted: false }
+      responses:
+        "200":
+          description: Effective protocol volume.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  protocol: { type: string }
+                  v: { type: integer }
+                  muted: { type: boolean }
+        "400":
+          description: Unknown protocol.
+
+  /api/volume/settings:
+    post:
+      tags: [Audio]
+      summary: Persist volume / encoder / idle settings
+      operationId: setVolumeSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VolumeSettings" }
+      responses:
+        "200":
+          description: Saved settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VolumeSettings" }
 
   /api/channels:
     post:
@@ -404,7 +493,7 @@ paths:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/LedSetting" }
-            example: { color: "#ff8800", brightness: 40 }
+            example: { color_mode: "solid", color: "#ff8800", brightness: 40 }
       responses:
         "200":
           description: Effective LED setting (includes compile-time count and phase).
@@ -425,10 +514,11 @@ paths:
       tags: [Audio]
       summary: Switch audio source
       description: |
-        Transitions between `bluetooth`, `snapclient`, `dlna`, `usb`, and
-        `test_tone`. Edges that cross `bluetooth` or `usb` force a reboot
-        (Bluedroid teardown and TinyUSB vs USB-Serial-JTAG PHY ownership).
-        `usb` is S3-only (`supports_usb`); Amped/Louder WROVER return 400.
+        Transitions between `bluetooth`, `snapclient`, `dlna`, `usb`,
+        `airplay`, `spotify`, and `test_tone`. Mode Manager currently
+        requires a reboot for every real change. `usb` is S3-only
+        (`supports_usb`); Amped/Louder WROVER return 400. S3 rejects
+        Bluetooth.
       operationId: setMode
       requestBody:
         required: true
@@ -503,6 +593,97 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SnapcastSetting" }
 
+  /api/autoswitch:
+    post:
+      tags: [Audio]
+      summary: Auto-Switch, USB Auto-Switch, and mixer flags
+      description: |
+        Any of `enabled` (Snapcast Auto-Switch), `usb_auto_switch`, and
+        `mixer.{airplay,dlna,spotify,snapclient}`. Changing
+        `usb_auto_switch` while in USB mode reboots.
+      operationId: setAutoswitch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                usb_auto_switch: { type: boolean }
+                mixer:
+                  type: object
+                  properties:
+                    airplay: { type: boolean }
+                    dlna: { type: boolean }
+                    spotify: { type: boolean }
+                    snapclient: { type: boolean }
+      responses:
+        "200":
+          description: Effective Auto-Switch settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  usb_auto_switch: { type: boolean }
+                  mixer: { type: object }
+                  reboot: { type: boolean }
+                  active_owner: { type: string }
+
+  /api/audio-stats-log:
+    post:
+      tags: [Admin]
+      summary: Periodic AudioEngine diagnostic heartbeat
+      operationId: setAudioStatsLog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+      responses:
+        "200":
+          description: New setting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+
+  /api/uart-logs:
+    post:
+      tags: [Admin]
+      summary: Forward ESP_LOGx lines to UART0
+      description: Default is false. SSE `/api/logs/stream` stays available.
+      operationId: setUartLogs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+      responses:
+        "200":
+          description: New setting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+
+  /api/knob-logs:
+    post:
+      tags: [Admin]
+      summary: Encoder / knob UART log lines
+      operationId: setKnobLogs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+      responses:
+        "200":
+          description: New setting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VoiceFeedbackSetting" }
+
   /api/voice-feedback:
     post:
       tags: [Audio]
@@ -530,9 +711,11 @@ paths:
       tags: [Sources]
       summary: DLNA renderer settings
       description: |
-        Enables or disables the DLNA renderer and optionally renames the
-        advertised friendly name. Requires firmware with Phase-9 DLNA
-        support for the `enabled: true` path to have any effect.
+        Enables or disables background DLNA advertisement and optionally
+        renames the advertised friendly name. Dedicated DLNA mode still
+        starts the renderer when `enabled` is false. The handler starts
+        or stops the renderer live to match the current source. Start
+        waits until STA has an IP.
       operationId: setDlna
       requestBody:
         required: true
@@ -920,11 +1103,12 @@ paths:
       summary: Probe Wi-Fi credentials, then save and reboot
       description: |
         Form-encoded credential save (`application/x-www-form-urlencoded`,
-        body `ssid=…&pass=…`). Probes first (12 s, same path as
-        `POST /api/wifi/validate`) and only persists to NVS and reboots
-        (~800 ms) when the probe gets an IP. A failed probe returns 200
-        with `ok: false` and does not write NVS. Used by the AP-mode
-        inline setup page (`/`) and by the SPA `/wifi` page.
+        body `ssid=…&pass=…`). Probes first (12 s) and only persists to
+        NVS and reboots (~800 ms) when the probe gets an IP. A failed
+        probe returns 200 with `ok: false` and does not write NVS. Used
+        by the AP-mode inline setup page (`/setup`) and as a legacy path.
+        The SPA `/wifi` page uses `POST /api/wifi/validate` (18 s) then
+        `POST /api/wifi/commit`.
       operationId: setWifi
       requestBody:
         required: true
@@ -970,8 +1154,13 @@ paths:
       tags: [WiFi]
       summary: Probe Wi-Fi credentials without persisting
       description: |
-        JSON `{ssid, pass}`. Tries STA while keeping the captive AP up.
-        Does not write NVS and does not reboot. Timeout is 12 s.
+        JSON `{ssid, pass, keep_password?}`. Tries STA while keeping the
+        captive AP up (APSTA). Does not write NVS and does not reboot.
+        Timeout is **18 s**. A blank `pass` keeps the stored password when
+        `ssid` matches the saved STA SSID and either `keep_password` is
+        true or the device is in captive `ap_only` mode. A blank LAN
+        password without `keep_password` does not reuse NVS credentials.
+        `keep_pass` and `keep` are accepted aliases.
       operationId: validateWifi
       requestBody:
         required: true
@@ -983,6 +1172,12 @@ paths:
               properties:
                 ssid: { type: string, maxLength: 32 }
                 pass: { type: string, maxLength: 64 }
+                keep_password:
+                  type: boolean
+                  description: |
+                    When true, a blank `pass` reuses the stored PSK if
+                    `ssid` matches the saved STA network. Captive
+                    `ap_only` onboarding also refills a blank password.
       responses:
         "200":
           description: Probe result.
@@ -1000,7 +1195,31 @@ paths:
     post:
       tags: [WiFi]
       summary: Persist last successful validate and reboot
+      description: |
+        Optional JSON body may also persist hostname, friendly name,
+        Snapcast host/port, and USB auto-switch. `snapcast_host` may
+        include a trailing `:port`. When `usb_auto_switch` is true on an
+        S3 image the firmware also selects USB mode. Reboot is scheduled
+        after 1200 ms.
       operationId: commitWifi
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                hostname: { type: string, maxLength: 31 }
+                device_name: { type: string, maxLength: 31 }
+                snapcast_host: { type: string, maxLength: 64 }
+                snapcast_port: { type: integer, minimum: 1, maximum: 65535 }
+                usb_auto_switch: { type: boolean }
+            example:
+              hostname: "living-room"
+              device_name: "Living Room Amp"
+              snapcast_host: "10.0.80.34"
+              snapcast_port: 1704
+              usb_auto_switch: true
       responses:
         "200":
           description: Saved; rebooting.
@@ -1011,6 +1230,10 @@ paths:
                 properties:
                   ok: { type: boolean }
                   reboot: { type: boolean }
+                  hostname: { type: string }
+                  redirect_url: { type: string, example: "http://living-room.local/" }
+                  ip: { type: string }
+                  ip_url: { type: string, example: "http://10.0.80.41/" }
         "400":
           description: No successful validate in this session.
           content:
@@ -1074,6 +1297,33 @@ paths:
                 ap_ssid: ""
                 ap_ip: "0.0.0.0"
                 state: "idle"
+
+  /api/wifi/auto-reconnect:
+    post:
+      tags: [WiFi]
+      summary: Retry stored STA while the fallback AP is idle
+      description: |
+        Persists `ap_auto_reconnect`. When enabled (default), the firmware
+        retries stored STA every 60 s if the fallback AP has no clients.
+      operationId: setWifiAutoReconnect
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: New setting.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
 
   /api/wifi/power-save:
     post:
@@ -1153,10 +1403,12 @@ components:
   schemas:
     Mode:
       type: string
-      enum: [bluetooth, snapclient, dlna, test_tone, usb]
+      enum: [bluetooth, snapclient, dlna, test_tone, usb, airplay, spotify]
       description: |
         Active audio source. `usb` is USB Audio Class playback on ESP32-S3
-        boards with a native USB PHY (`state.supports_usb`).
+        boards with a native USB PHY (`state.supports_usb`). `airplay` is
+        AirPlay 2 on S3 and AirPlay 1 / RAOP on WROVER. `spotify` is
+        on-device Spotify Connect.
 
     VolumeSetting:
       type: object
@@ -1169,9 +1421,62 @@ components:
           maximum: 100
           description: Convenience scalar — sets both channels.
         muted: { type: boolean }
+        live:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Phone AVRCP volume when Bluetooth is connected. Read-only.
         volume:
           type: integer
-          description: Legacy scalar reflected from max(l, r). Read-only on responses.
+          description: Legacy scalar reflected from max(l, r). Read-only on GET responses.
+
+    VolumeProtocol:
+      type: object
+      properties:
+        v: { type: integer, minimum: 0, maximum: 100 }
+        muted: { type: boolean }
+        init: { type: integer, description: "-1 inherits master; 0..100 is a fixed start level." }
+        enc_step: { type: integer, minimum: 1, maximum: 50 }
+        zero_is_mute: { type: boolean }
+        idle_disconnect_s: { type: integer }
+
+    VolumeState:
+      allOf:
+        - $ref: "#/components/schemas/VolumeSetting"
+        - type: object
+          properties:
+            mode: { type: string, enum: [software, hardware] }
+            active_protocol: { type: string }
+            enc_double_click_ms: { type: integer }
+            enc_hold_ms: { type: integer }
+            enc_step_master: { type: integer }
+            enc_tap_actions:
+              type: object
+              properties:
+                double: { type: string }
+                triple: { type: string }
+                quad: { type: string }
+            protocols:
+              type: object
+              additionalProperties: { $ref: "#/components/schemas/VolumeProtocol" }
+
+    VolumeSettings:
+      type: object
+      properties:
+        mode: { type: string, enum: [software, hardware] }
+        initial:
+          type: object
+          additionalProperties: { type: integer }
+        arb_grace_ms: { type: integer }
+        snap_idle_s: { type: integer }
+        airplay_idle_s: { type: integer }
+        spotify_idle_s: { type: integer }
+        enc_double_click_ms: { type: integer }
+        enc_hold_ms: { type: integer }
+        enc_step_master: { type: integer }
+        enc_step: { type: object, additionalProperties: { type: integer } }
+        zero_is_mute: { type: object, additionalProperties: { type: boolean } }
+        enc_tap_actions: { type: object, additionalProperties: { type: string } }
 
     ChannelSetting:
       type: object
@@ -1200,6 +1505,12 @@ components:
     LedSetting:
       type: object
       properties:
+        color_mode:
+          type: string
+          enum: [off, solid, protocol, rainbow]
+        pattern:
+          type: string
+          enum: [static, breathing]
         color:
           type: string
           pattern: "^#[0-9a-fA-F]{6}$"
@@ -1208,6 +1519,11 @@ components:
           type: integer
           minimum: 0
           maximum: 100
+        protocol_colors:
+          type: object
+          additionalProperties: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
+          description: Keys snapclient, airplay, spotify, dlna, usb, muted.
+        reset_protocol_colors: { type: boolean }
 
     LedState:
       type: object
@@ -1221,8 +1537,19 @@ components:
         phase:
           type: string
           enum: [boot, wifi, pairing, user]
+        color_mode:
+          type: string
+          enum: [off, solid, protocol, rainbow]
+        pattern:
+          type: string
+          enum: [static, breathing]
         color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
         brightness: { type: integer, minimum: 0, maximum: 100 }
+        active_state: { type: string }
+        active_color: { type: string }
+        protocol_colors:
+          type: object
+          additionalProperties: { type: string }
 
     SnapcastSetting:
       type: object
@@ -1235,6 +1562,16 @@ components:
       properties:
         enabled: { type: boolean }
         name: { type: string, maxLength: 32 }
+        state:
+          type: string
+          enum: [NO_MEDIA_PRESENT, STOPPED, PLAYING, PAUSED_PLAYBACK, TRANSITIONING]
+          description: Live renderer transport state on `GET /api/state`.
+        uri: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        album: { type: string }
+        duration_s: { type: integer }
+        position_s: { type: integer }
 
     VoiceFeedbackSetting:
       type: object
@@ -1461,10 +1798,25 @@ components:
             - $ref: "#/components/schemas/IdentityPublic"
         firmware:    { type: string }
         mode:        { $ref: "#/components/schemas/Mode" }
+        supports_bt: { type: boolean }
         supports_usb:
           type: boolean
           description: True on Amped-S3 / Louder-S3 (`HAL_HAS_USB_AUDIO`). WROVER is always false.
-        volume:      { $ref: "#/components/schemas/VolumeSetting" }
+        supports_airplay: { type: boolean }
+        airplay_version: { type: integer, description: "2 on S3, 1 on WROVER, 0 if absent." }
+        supports_spotify: { type: boolean }
+        auto_switch: { type: boolean }
+        usb_auto_switch: { type: boolean }
+        mixer:
+          type: object
+          properties:
+            airplay: { type: boolean }
+            dlna: { type: boolean }
+            spotify: { type: boolean }
+            snapclient: { type: boolean }
+        active_owner: { type: string }
+        arb_grace_ms: { type: integer }
+        volume:      { $ref: "#/components/schemas/VolumeState" }
         channels:    { $ref: "#/components/schemas/ChannelSetting" }
         led:         { $ref: "#/components/schemas/LedState" }
         snapcast:    { $ref: "#/components/schemas/SnapcastSetting" }
@@ -1473,6 +1825,9 @@ components:
         bluetooth:   { $ref: "#/components/schemas/BluetoothPublic" }
         usb:         { $ref: "#/components/schemas/UsbPublic" }
         voice_feedback: { type: boolean, description: "Cached PSRAM voice cues (boot + BT events)." }
+        audio_stats_log: { type: boolean }
+        uart_logs: { type: boolean, description: "Default false." }
+        knob_logs: { type: boolean }
         test_tone:
           description: Persisted generator parameters. Audio is produced only while `mode` is `test_tone`.
           allOf:
@@ -1500,6 +1855,9 @@ components:
           description: |
             `esp_wifi_set_ps` policy applied at boot. See
             `POST /api/wifi/power-save` for the trade-offs.
+        ap_auto_reconnect:
+          type: boolean
+          description: Retry stored STA every 60 s while the fallback AP has no clients.
         state: { $ref: "#/components/schemas/WifiProbeState" }
 
     SystemSummary:
@@ -1523,6 +1881,9 @@ components:
         cpu:
           type: object
           properties:
+            valid:
+              type: boolean
+              description: False when the 1 Hz CPU sampler task is not running.
             core0_pct: { type: integer, minimum: 0, maximum: 100 }
             core1_pct: { type: integer, minimum: 0, maximum: 100 }
 
@@ -1553,6 +1914,9 @@ components:
         cpu:
           type: object
           properties:
+            valid:
+              type: boolean
+              description: False when the 1 Hz CPU sampler task is not running.
             core0_pct: { type: integer, minimum: 0, maximum: 100 }
             core1_pct: { type: integer, minimum: 0, maximum: 100 }
         audio:
@@ -1565,6 +1929,16 @@ components:
                 peak_r_db: { type: number }
                 rms_l_db: { type: number }
                 rms_r_db: { type: number }
+            engine:
+              type: object
+              properties:
+                underruns: { type: integer }
+                overflows: { type: integer }
+                i2s_err: { type: integer }
+                fill_frames: { type: integer }
+                capacity_frames: { type: integer }
+                dma_wait_pct: { type: integer, minimum: 0, maximum: 100 }
+                output_active: { type: boolean }
         firmware:
           type: object
           description: Build-time identity of the running image.
@@ -1606,6 +1980,9 @@ components:
         cpu:
           type: object
           properties:
+            valid:
+              type: boolean
+              description: False when the 1 Hz CPU sampler task is not running.
             core0_pct: { type: integer, minimum: 0, maximum: 100 }
             core1_pct: { type: integer, minimum: 0, maximum: 100 }
         audio:
@@ -1618,6 +1995,16 @@ components:
                 peak_r_db: { type: number }
                 rms_l_db: { type: number }
                 rms_r_db: { type: number }
+            engine:
+              type: object
+              properties:
+                underruns: { type: integer }
+                overflows: { type: integer }
+                i2s_err: { type: integer }
+                fill_frames: { type: integer }
+                capacity_frames: { type: integer }
+                dma_wait_pct: { type: integer, minimum: 0, maximum: 100 }
+                output_active: { type: boolean }
 
     SystemIdentity:
       type: object
@@ -1733,13 +2120,21 @@ components:
         ap_ssid:       { type: string, description: "AP fallback SSID (when ap_running)" }
         ap_ip:         { type: string, description: "AP fallback IPv4 (typically 192.168.4.1)" }
         state:         { $ref: "#/components/schemas/WifiProbeState" }
+        supports_usb:  { type: boolean }
+        device_name:   { type: string }
+        hostname:      { type: string }
+        hostname_custom: { type: boolean }
+        snapcast_host: { type: string }
+        snapcast_port: { type: integer }
+        usb_auto_switch: { type: boolean }
 
     WifiProbeState:
       type: string
       enum: [idle, probing, ok, failed]
       description: |
         Credential-probe progress. `idle` before any probe this boot,
-        `probing` during the 12 s attempt, `ok` after an IP, `failed`
+        `probing` during the validate attempt (18 s on
+        `POST /api/wifi/validate`), `ok` after an IP, `failed`
         after auth/assoc/timeout.
 
     Error:

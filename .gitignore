@@ -1,2 +1,7 @@
 node_modules/
 snapcast-example/data/
+AGENTS.md
+firmware/*.bin
+pareto-amp/dist/
+pareto-amp/scripts/__pycache__/
+

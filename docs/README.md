@@ -1,58 +1,67 @@
 # Pareto Amp — Documentation
 
-This directory documents the Pareto Amp firmware (from [geelen.audio](https://geelen.audio)) that runs on the Amped-ESP32 and related boards: how
-the audio pipeline is wired together, how the device onboards onto Wi-Fi,
-which spoken prompts you can expect to hear, and how to build / flash / extend
-the project.
+This directory documents the Pareto Amp firmware from
+[geelen.audio](https://geelen.audio). One tree builds six boards. Start
+with the page that matches what you are doing.
 
-If you are operating the device, start with the **Operating guide**. If you
-are diving into the code, start with **Architecture**.
+| If you want to… | Read |
+| --------------- | ---- |
+| Flash a release image | [Using the firmware](using-firmware.md) |
+| Set up Wi-Fi and play audio | [Operating guide](operating_guide.md) |
+| Check pins for your board | [Hardware variants](hardware/README.md) |
+| Build or change the firmware | [Development](development.md) |
+| Understand the audio path | [Architecture](architecture.md) |
 
-## Contents
+## Operations
 
-### Operations
-
-- [Using the firmware](using-firmware.md) — [browser installer](https://geelenaudio.github.io/flasher/),
-  GitHub Release binary, flash at `0x0`, first-boot hotspot.
-- [Operating guide](operating_guide.md) — first-time setup, what each prompt
-  means, switching modes from the Web UI, troubleshooting.
-- [User guide (legacy)](user-guide.md) — older operations notes (kept for
-  reference; the operating guide supersedes most of it).
-- [Manual test matrix](manual-test-matrix.md) — checklist for verifying a
-  build before flashing.
+- [Using the firmware](using-firmware.md) — browser installer, GitHub
+  Release image, flash at `0x0`, first boot.
+- [Instrukcja flashowania (PL)](instrukcja-flashowania-pl.md) — ta sama
+  procedura po polsku.
+- [Operating guide](operating_guide.md) — boot prompts, Wi-Fi, modes,
+  Bluetooth, Snapcast, AirPlay, Spotify, DLNA, encoder, troubleshooting.
+- [Manual test matrix](manual-test-matrix.md) — bring-up checks before
+  calling a build good.
 - [Contributing](../CONTRIBUTING.md) — issues, pull requests, Conventional
   Commits.
 
-### How it works
+## How it works
 
-- [Architecture](architecture.md) — task graph, ring buffer, MP3 streamer
-  command queue, voice cache + prompt FSM. Diagrams included.
-- [Control plane](control_plane.md) — Geelen event bus, supervisor +
-  watchdog, Mode Manager FSM, Wi-Fi reconnect ladder, BT coex
-  preference, push-based SPA state. Diagrams included.
-- [Audio modes](audio_modes.md) — the five `AudioSource` modes
-  (`Bluetooth`, `Network`/Snapcast, `Dlna`, `Usb` on S3, `TestTone`), who feeds the engine
-  in each, why switching modes still reboots today.
-- [Voice prompts](voice_prompts.md) — every clip in the PSRAM cache, when
-  each fires, FIFO ordering guarantees.
+- [Architecture](architecture.md) — Core 0 / Core 1 task graph, ring
+  buffer, arbitrator, USB, Spotify, AirPlay, voice cache.
+- [Control plane](control_plane.md) — event bus, supervisor, Mode Manager,
+  Wi-Fi reconnect, SPA state stream.
+- [Audio modes](audio_modes.md) — `AudioSource` values, Auto-Switch, why
+  mode changes reboot.
+- [Encoder steering](encoder_steering.md) — boards with an EC11, volume
+  modes, mute / skip / hold.
+- [Voice prompts](voice_prompts.md) — clip catalogue and when each fires.
+  The 4 MB image omits the MP3s.
 - [Wi-Fi onboarding](wifi_onboarding.md) — validate-then-commit, AP
-  fallback, reconnect ladder, captive HTML, `/wifi` SPA page.
-- [EQ](eq.md) — single-layer PEQ, software vs TAS5825M hardware backends.
-- [HAL](hal.md) — compile-time board selector and DAC interface.
+  fallback, captive portal.
+- [2.4 GHz Wi-Fi tuning](wifi_24ghz_tuning.md) — optional OpenWrt notes
+  from S3 Snapcast measurements.
+- [EQ](eq.md) — software PEQ vs TAS hardware PEQ.
+- [HAL](hal.md) — compile-time board selector.
 - [Identity](identity.md) — device name, hostname, mDNS, MAC override.
-- [Board variants](board_variants.md) — which PIO env to build.
-- [Roadmap](roadmap.md) — deferred follow-ups.
+- [Board variants](board_variants.md) — six PlatformIO envs and how to
+  add another module.
+- [Roadmap](roadmap.md) — shipped work and remaining follow-ups.
 
-### Reference
+## Reference
 
-- [REST API](api.md) — endpoint reference (legacy notes; the canonical schema
-  lives in [`web/api/openapi.yaml`](../pareto-amp/web/api/openapi.yaml)
-  and is rendered at `/docs` on the device).
-- [Hardware variants](hardware/README.md) — four boards; [hardware.md](hardware.md)
-  is a pointer to that index.
+- [REST API](api.md) — endpoint notes. The canonical schema is
+  [`web/api/openapi.yaml`](../pareto-amp/web/api/openapi.yaml) and is
+  served at `/docs` on the device.
+- [Hardware variants](hardware/README.md) — one page per board.
+  [hardware.md](hardware.md) points at that index.
 - [Licensing](licensing.md) — firmware licence and third-party inventory.
 
-### Development
+## Development
 
-- [Development](development.md) — PlatformIO env, build / flash / factory
-  images, SemVer tags, native test, adding SPIFFS audio, OpenAPI workflow.
+- [Development](development.md) — PlatformIO envs, flash, factory images,
+  SemVer, native tests, SPIFFS, OpenAPI, standalone UI preview.
+
+Fork-era N16R8 release notes live in [`archive/`](archive/) and are not
+part of the current release path. Current images come from
+[GitHub Releases](https://github.com/geelenaudio/paretoamp/releases).

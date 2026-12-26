@@ -17,8 +17,8 @@ Open an issue when something is wrong, unclear, or missing. Search
 Use the **bug** template for defects and the **feature** template for
 new behaviour. A useful report includes:
 
-- **Board** — Amped-ESP32, Amped-ESP32-S3, Louder-ESP32 / Plus, or
-  Louder-ESP32-S3.
+- **Board** — Amped-ESP32 (8 MB or 4 MB), Amped-ESP32-S3 (N8R8 or
+  N16R8), Louder-ESP32 / Plus, or Louder-ESP32-S3.
 - **Firmware version** — About on the Web UI, or the GitHub Release tag
   you flashed (`v0.0.1`, …).
 - **What you did**, **what you expected**, **what happened**.
@@ -48,8 +48,8 @@ wipe NVS; do not paste live credentials from a backup.
    | `docs:`, `chore:`, `style:`, `test:` | no release |
 
 5. Open a PR against `main`. CI (`.github/workflows/ci.yml`) must pass
-   native tests. Factory images are built only after merge, when
-   semantic-release publishes a new version.
+   native tests and compile all six firmware envs. Factory images are
+   built only after merge, when semantic-release publishes a new version.
 
 Do not push `vMAJOR.MINOR.PATCH` tags and do not bump
 `pareto-amp/version.txt` by hand. semantic-release does both on `main`
@@ -65,9 +65,11 @@ are the product identity, not leftovers.
 From the repo root (directory with `Taskfile.yml`):
 
 ```sh
-task fw:amped        # Amped-WROVER
-task fw:louder       # Louder-WROVER + TAS58xx
-task fw:amped-s3
+task fw:amped          # Amped-WROVER 8 MB
+task fw:amped-4mb      # Amped-WROVER 4 MB
+task fw:louder         # Louder-WROVER + TAS58xx
+task fw:amped-s3       # Amped-S3 N8R8
+task fw:amped-s3-n16   # Amped-S3 N16R8
 task fw:louder-s3
 ```
 

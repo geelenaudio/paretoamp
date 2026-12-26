@@ -17,6 +17,26 @@
         var saved = localStorage.getItem("ga-theme");
         var theme = (saved === "light" || saved === "dark") ? saved : "dark";
         document.documentElement.dataset.theme = theme;
+        var savedLang = localStorage.getItem("ga-lang");
+        var langs = { en:1, pl:1, ja:1, de:1, fr:1, es:1, it:1, nl:1, zh:1 };
+        function norm(tag) {
+          if (!tag) return "";
+          var t = String(tag).toLowerCase().replace(/_/g, "-");
+          if (langs[t]) return t;
+          var base = t.split("-")[0];
+          if (base === "zh") return "zh";
+          return langs[base] ? base : "";
+        }
+        var chosen = langs[savedLang] ? savedLang : "";
+        if (!chosen) {
+          var list = (navigator.languages && navigator.languages.length)
+            ? navigator.languages : [navigator.language];
+          for (var i = 0; i < list.length; i++) {
+            chosen = norm(list[i]);
+            if (chosen) break;
+          }
+        }
+        document.documentElement.lang = chosen || "en";
       } catch (e) {
         document.documentElement.dataset.theme = "dark";
       }

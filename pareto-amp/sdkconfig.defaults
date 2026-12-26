@@ -13,8 +13,9 @@ CONFIG_LOG_MAXIMUM_LEVEL=4
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 # CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160 is not set
 
-# C++ exceptions are disabled: no in-tree component depends on them.
-# CONFIG_COMPILER_CXX_EXCEPTIONS is not set
+# C++ exceptions are required by Spotify Connect (cspot) and AirPlay.
+CONFIG_COMPILER_CXX_EXCEPTIONS=y
+CONFIG_COMPILER_CXX_EXCEPTIONS_EMG_POOL_SIZE=0
 
 # Flash (WROVER-N8R8 = 8MB; partition table needs this or gen_esp32part fails at 2MB default)
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
@@ -162,6 +163,9 @@ CONFIG_LWIP_TCP_WND_DEFAULT=8192
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=8
 # Keep TCP_MSS at the wire default (1440 at 1500-byte MTU) so we don't
 # re-fragment; no override here.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+CONFIG_LWIP_SO_REUSE=y
+CONFIG_MBEDTLS_HARDWARE_AES=y
 
 # LwIP socket budget. The HTTP server reserves 3 sockets for internal use
 # and caps `max_open_sockets` at LWIP_MAX_SOCKETS - 3. With the default
@@ -169,7 +173,7 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=8
 # SSE logs connection + the browser's 6 parallel asset fetches. Bumping
 # to 16 (the LwIP max) gives httpd a cap of 13 — plenty of headroom for
 # concurrent page loads without starving HTTP when the SSE is attached.
-CONFIG_LWIP_MAX_SOCKETS=16
+CONFIG_LWIP_MAX_SOCKETS=24
 
 # Task stats for GET /api/system/tasks (Phase 7). Trace facility is required
 # by uxTaskGetSystemState; run-time stats use the ESP timer so we can report
@@ -191,7 +195,7 @@ CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 
 # mDNS responder: one _http._tcp service, STA only, PSRAM task/heap so we
 # do not steal internal DRAM from A2DP + httpd. See docs/identity.md.
-CONFIG_MDNS_MAX_SERVICES=2
+CONFIG_MDNS_MAX_SERVICES=10
 # CONFIG_MDNS_PREDEF_NETIF_ETH is not set
 # CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
 CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y

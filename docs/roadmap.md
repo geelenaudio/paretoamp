@@ -1,7 +1,7 @@
 # Post-refactor roadmap
 
-Deferred items after the 1-layer PEQ / 4-board / Wi-Fi / threading
-refactor. None of these block the current firmware.
+Deferred items after the 1-layer PEQ / six-board HAL / Wi-Fi / threading
+work. None of these block the current firmware.
 
 Identity (name / hostname / STA mDNS / MAC override) and the WS2812
 LED path (`POST /api/led`, Amped default 12/10, RMT 512 on ESP32)
@@ -18,10 +18,13 @@ already shipped.
 
 ## Board / HAL
 
-- [x] USB Audio Class playback (`AudioSource::Usb`) on Amped-S3 / Louder-S3. WROVER cannot enumerate UAC (UART bridge). Default NVS source stays Bluetooth; S3 default-to-USB is a follow-up.
-- [ ] On-device soak of Amped-S3 USB + 10-band software PEQ (`dma_wait` / underruns).
-- [ ] On-device validation of Amped-S3, Louder-WROVER, Louder-S3 (only Amped-WROVER was validated on `/dev/ttyUSB0`).
-- [ ] 16 MB S3 partition/OTA layout.
+- [x] USB Audio Class playback (`AudioSource::Usb`, `48 kHz` UAC2 stereo speaker, `~22–26 ms` low-latency pipeline) on Amped-S3 / Louder-S3, with `AudioSource::Usb` as fresh-flash default and `USB + Auto-Switch` arbitrage. WROVER cannot enumerate UAC (UART bridge).
+- [x] On-device soak of Amped-S3 USB + 10-band software PEQ (`gaps=0`, `underruns=0`, O(1) CPU sampler).
+- [x] On-device validation of Amped-ESP32-S3-N16R8 and Amped-ESP32-WROVER
+  4 MB in the community ports. Both are now first-class envs in this tree.
+- [x] 16 MB S3 partition/OTA layout (`pareto-amp/partitions_s3_16mb.csv`, 4 MiB `ota_0`/`ota_1`, 3 MiB `spiffs`).
+- [x] AirPlay 2 on S3 and AirPlay 1 / RAOP on WROVER, Spotify Connect (`cspot` + `bell`), and live in-place `AudioArbitrator` (`Snapclient` / `Usb` take AirPlay / Spotify / DLNA, then return after the 4 s grace).
+- [ ] On-device validation of Louder-WROVER and Louder-S3.
 - [ ] Periodic `TAS5825M_ADDR_FAULT` poll surfaced as `state.dac.fault`.
 - [ ] Shared `i2c_master_bus_handle_t` lock if a second I2C device is added.
 - [ ] Amped Speakers / Headphones / Both routing — stock boards share one
@@ -50,7 +53,7 @@ already shipped.
 - [ ] Native unit tests for the Wi-Fi validate/commit FSM (mock `esp_wifi_*`).
 - [ ] `pio check` / clang-tidy in Taskfile.
 - [ ] Hardware-in-the-loop harness for [manual-test-matrix.md](manual-test-matrix.md).
-- [ ] Optional PR job that compiles all four PIO envs (release CI already
+- [ ] Optional PR job that compiles all six PIO envs (release CI already
       builds them when semantic-release publishes).
 
 ## SPA / UX

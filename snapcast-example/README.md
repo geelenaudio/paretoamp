@@ -86,10 +86,10 @@ and then you see:
 ```
 
 ...that is **Spotify's backend refusing to issue the AES track key** to your
-account over the legacy Mercury channel. It is the same server-side policy
-change that made us drop the on-device `cspot` integration. There is no
-client-side workaround in librespot 0.8.0 — snapserver's `LibreSpot` stream
-will stay idle and the ESP32 will play silence.
+account over the legacy Mercury channel. On-device Spotify Connect (`cspot`)
+uses the same key path, so an account that fails here usually fails there
+too. There is no client-side workaround in librespot 0.8.0 — snapserver's
+`LibreSpot` stream will stay idle and the ESP32 will play silence.
 
 Three options when you hit this:
 

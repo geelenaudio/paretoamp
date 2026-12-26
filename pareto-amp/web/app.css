@@ -59,6 +59,11 @@
   --nav-w-mobile: 68px;
   --hdr-h: 56px;
 
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --r-sm: 6px;
+
   /* Logo pad: the mark is near-black fill + forest stroke. Always cream. */
   --brand-logo-bg: #FFFCF2;
 }
@@ -72,6 +77,8 @@
   --bg-1: #1c1f22;          /* cards */
   --bg-2: #24282c;          /* nested surfaces, inputs */
   --bg-3: #2c3136;          /* hover states, elevated */
+  --surface-2: var(--bg-2);
+  --border: var(--line);
   --line: #32383e;
   --line-strong: #434a52;
   --fg-0: #FFFCF2;          /* Light 1 */
@@ -83,6 +90,7 @@
   --accent-ink: #FFFCF2;
   --ok: #4cc38a;
   --warn: #e6b566;
+  --accent-warn: var(--warn);
   --err: #e86a5f;
   --err-soft: #3a1816;
 
@@ -104,6 +112,8 @@
   --bg-1: #ffffff;
   --bg-2: #DEDCD4;          /* Light 2 */
   --bg-3: color-mix(in srgb, #DEDCD4 70%, #7A4223);
+  --surface-2: var(--bg-2);
+  --border: var(--line);
   --line: color-mix(in srgb, #DEDCD4 65%, #7A4223);
   --line-strong: #7A4223;
   --fg-0: #16181A;          /* Dark 2 */
@@ -114,6 +124,7 @@
   --accent-ink: #FFFCF2;
   --ok: #2f9d66;
   --warn: #b67919;
+  --accent-warn: var(--warn);
   --err: #d4483c;
   --err-soft: #fae1df;
 
@@ -223,6 +234,29 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
 .icon-btn .ico { width: 18px; height: 18px; }
 .icon-btn:hover { background: var(--bg-3); color: var(--fg-0); border-color: var(--line-strong); }
 .icon-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.lang-select {
+  height: 36px;
+  max-width: 9.75rem;
+  padding: 0 8px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.lang-select:hover { background: var(--bg-3); color: var(--fg-0); border-color: var(--line-strong); }
+.lang-select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.flag-ico {
+  display: block;
+  width: 20px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
 .shell__nav {
   grid-area: nav;
   border-right: 1px solid var(--line);
@@ -440,6 +474,13 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
   color: var(--err);
 }
 .btn--danger:hover { background: var(--err); color: var(--accent-ink); border-color: var(--err); }
+.btn--ghost {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--fg-1);
+}
+.btn--ghost:hover { background: var(--bg-2); color: var(--fg-0); border-color: var(--line-strong); }
+.btn--sm { padding: 3px 8px; font-size: var(--text-xs); }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
 
 .input, .select {
@@ -458,6 +499,11 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
   color: var(--fg-2);
   text-transform: uppercase;
   letter-spacing: .05em;
+}
+.field__hint {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+  margin: var(--sp-1) 0 0;
 }
 
 /* Layout helpers used by pages to drop inline flex styles. */
@@ -508,6 +554,18 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
 .pill-group .btn { border-radius: 0; border-right-width: 0; }
 .pill-group .btn:first-child { border-top-left-radius: var(--r-2); border-bottom-left-radius: var(--r-2); }
 .pill-group .btn:last-child  { border-top-right-radius: var(--r-2); border-bottom-right-radius: var(--r-2); border-right-width: 1px; }
+
+/* Segmented control used by encoder tap-action rows. */
+.seg {
+  display: inline-flex;
+  gap: 0;
+  border-radius: var(--r-2);
+  overflow: hidden;
+  flex-wrap: wrap;
+}
+.seg .btn { border-radius: 0; border-right-width: 0; }
+.seg .btn:first-child { border-top-left-radius: var(--r-2); border-bottom-left-radius: var(--r-2); }
+.seg .btn:last-child { border-top-right-radius: var(--r-2); border-bottom-right-radius: var(--r-2); border-right-width: 1px; }
 
 /* Section heading used on the Reset page to group rows. */
 .section-title {
@@ -990,4 +1048,40 @@ h1, h2 { font-family: var(--font-display); font-weight: 600; }
   .nav-item { justify-content: center; padding: var(--sp-3); }
   .nav-item__label { display: none; }
   .shell__main { padding: var(--sp-4); }
+}
+
+/* Status LED steering controls (Overview page). */
+.led-swatches { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.led-swatch {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 12px;
+  cursor: pointer;
+}
+.led-swatch:hover { background: var(--bg-3); color: var(--fg-0); }
+.led-swatch--active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg-0); }
+.led-dot {
+  display: inline-block; width: 12px; height: 12px;
+  border-radius: 999px; border: 1px solid rgba(255,255,255,.28);
+  flex-shrink: 0;
+}
+.led-map {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-2);
+}
+.led-map__row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  padding: 6px 10px;
+  border-radius: var(--r-2);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+}
+.led-map__row--active { border-color: var(--accent); background: var(--accent-soft); }
+.led-map__picker {
+  width: 26px; height: 22px; padding: 0; border: none; background: transparent; cursor: pointer;
 }

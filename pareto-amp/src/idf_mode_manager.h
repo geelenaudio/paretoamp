@@ -50,6 +50,8 @@ constexpr uint8_t kSnapclient = 1;
 constexpr uint8_t kDlna = 2;
 constexpr uint8_t kTestTone = 3;
 constexpr uint8_t kUsb = 4;
+constexpr uint8_t kAirPlay = 5;
+constexpr uint8_t kSpotify = 6;
 }  // namespace mode_source
 
 // Pure policy: given a (prev, next) pair, decide what kind of transition
@@ -98,6 +100,8 @@ inline const char* nameForSource(uint8_t source) {
     case mode_source::kDlna:       return "DLNA";
     case mode_source::kTestTone:   return "TestTone";
     case mode_source::kUsb:        return "USB";
+    case mode_source::kAirPlay:    return "AirPlay";
+    case mode_source::kSpotify:    return "Spotify";
     default:                       return "?";
   }
 }

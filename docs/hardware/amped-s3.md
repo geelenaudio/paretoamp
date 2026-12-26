@@ -1,6 +1,8 @@
 # Hardware — Amped-ESP32-S3 (WROOM-N8R8)
 
-Same DAC + amp topology as the WROVER Amped, new SoC.
+Same DAC + amp topology as the WROVER Amped, new SoC. This env is the
+8 MB N8R8 pin map (BCK=5, DATA=6). N16R8 modules use
+[amped-s3-n16r8.md](amped-s3-n16r8.md).
 
 > **Build-validated only in this refactor.** The pin map is the
 > ESP32-S3-DevKitC-1 default; verify against your actual Amped-S3 revision

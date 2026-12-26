@@ -4,9 +4,11 @@
 [![GitHub Release](https://img.shields.io/badge/release-v0.2.1-blue)](https://github.com/geelenaudio/paretoamp/releases)
 [![semantic-release: conventionalcommits](https://img.shields.io/badge/semantic--release-conventionalcommits-e10079?logo=semantic-release)](https://github.com/semantic-release/semantic-release)
 
-Firmware from [geelen.audio](https://geelen.audio) for four boards in one tree: **Amped-ESP32** (WROVER-N8R8, PCM5100A),
-**Amped-ESP32-S3**, **Louder-ESP32-Plus** (WROVER-N8R8 + TAS58xx),
-**Louder-ESP32-S3**. Pinouts and HAL notes:
+Firmware from [geelen.audio](https://geelen.audio) for six boards in one tree:
+**Amped-ESP32** (WROVER-N8R8, PCM5100A), **Amped-ESP32 4 MB**,
+**Amped-ESP32-S3** (WROOM-N8R8), **Amped-ESP32-S3 N16R8**,
+**Louder-ESP32-Plus** (WROVER-N8R8 + TAS58xx), and **Louder-ESP32-S3**.
+Pinouts and HAL notes:
 [docs/hardware/README.md](docs/hardware/README.md),
 [docs/board_variants.md](docs/board_variants.md).
 
@@ -43,12 +45,14 @@ To keep NVS while updating, clone the tag and run `task fw:flash`
 never talks to the TAS, so flashing it onto a Louder board makes EQ stay
 **software**. Use a named task:
 
-| Board | Flash (app + SPIFFS) | PIO env |
-| ----- | -------------------- | ------- |
-| Amped-ESP32 (WROVER) | `task fw:amped` | `amped-esp32-idf` |
-| Louder-ESP32-Plus (WROVER) | `task fw:louder` | `louder-esp32-idf` |
-| Amped-ESP32-S3 | `task fw:amped-s3` | `amped-esp32s3-idf` |
-| Louder-ESP32-S3 | `task fw:louder-s3` | `louder-esp32s3-idf` |
+| Board | Flash (app + SPIFFS) | PIO env | AirPlay |
+| ----- | -------------------- | ------- | ------- |
+| Amped-ESP32 (WROVER 8 MB) | `task fw:amped` | `amped-esp32-idf` | AirPlay 1 / RAOP |
+| Amped-ESP32 (WROVER 4 MB) | `task fw:amped-4mb` | `amped-esp32-4mb-idf` | AirPlay 1 / RAOP |
+| Louder-ESP32-Plus (WROVER) | `task fw:louder` | `louder-esp32-idf` | AirPlay 1 / RAOP |
+| Amped-ESP32-S3 (N8R8) | `task fw:amped-s3` | `amped-esp32s3-idf` | AirPlay 2 |
+| Amped-ESP32-S3 (N16R8) | `task fw:amped-s3-n16` | `amped-esp32s3-n16r8-idf` | AirPlay 2 |
+| Louder-ESP32-S3 | `task fw:louder-s3` | `louder-esp32s3-idf` | AirPlay 2 |
 
 ```sh
 task fw:targets                          # board → env cheat sheet
@@ -83,6 +87,18 @@ pio run -e louder-esp32-idf -t upload --upload-port /dev/ttyUSB0
 pio run -e louder-esp32-idf -t uploadfs --upload-port /dev/ttyUSB0
 ```
 
+## Community ports
+
+AirPlay, Spotify Connect, Auto-Switch, USB rewrite, encoder/media buttons,
+and the EN/PL Web UI come from the community ports
+[oskpozn/paretoamp-S3N16R8](https://github.com/oskpozn/paretoamp-S3N16R8)
+and [oskpozn/paretoamp-wrover-4mb](https://github.com/oskpozn/paretoamp-wrover-4mb).
+Those modules are extra HAL targets. The original Geelen Amped 8 MB boards
+keep their pin maps and flash layouts.
+
+How the six images share one tree:
+[docs/board_variants.md](docs/board_variants.md).
+
 ## Collaborate
 
 Issues and pull requests are welcome. Please read
@@ -97,9 +113,9 @@ Issues and pull requests are welcome. Please read
 ## Contents
 
 - [Using the firmware](docs/using-firmware.md) – [browser installer](https://geelenaudio.github.io/flasher/), download, flash, first boot
-- [Operating guide](docs/operating_guide.md) – Wi-Fi, Bluetooth, Snapcast, Web UI
+- [Operating guide](docs/operating_guide.md) – Wi-Fi, modes, Bluetooth, Snapcast, AirPlay, Spotify, encoder
 - [Contributing](CONTRIBUTING.md) – issues, PRs, Conventional Commits
-- [Hardware variants](docs/hardware/README.md) – four boards, pinouts, DAC
+- [Hardware variants](docs/hardware/README.md) – six boards, pinouts, DAC
 - [EQ](docs/eq.md) – single-layer PEQ, software vs TAS5825M hardware
 - [Development](docs/development.md) – architecture, modules, build, PlatformIO
 - [API reference](docs/api.md) – REST endpoints for the Web UI
@@ -113,16 +129,17 @@ Pareto Amp is a networked I2S audio solution from [geelen.audio](https://geelen.
 - **Bluetooth A2DP Sink** – stream from phone/tablet (Classic BT on ESP32-WROVER)
 - **USB audio** – S3 boards enumerate as a UAC playback gadget (computer sound card). WROVER USB is UART-only. See [docs/audio_modes.md](docs/audio_modes.md)
 - **Network (Snapclient)** – Snapcast client; pair with `snapserver` + `librespot`
+- **AirPlay** – AirPlay 2 on S3, AirPlay 1 / RAOP on WROVER
+- **Spotify Connect** – on-device `cspot` receiver. Playback depends on the Spotify account; newer accounts often cannot play. See [Operating guide](docs/operating_guide.md#airplay-and-spotify-connect)
 - **Parametric EQ** – Amped: 10-band software PEQ + software volume, **always ganged** (one curve on both channels). Independent L/R software curves are out of scope: the stereo cascade already fills most of Core 1 on Amped-WROVER. Louder: 15-band TAS hardware PEQ per channel + hardware volume, optional Unlink. Details: [docs/eq.md](docs/eq.md).
 - **Web control panel** – volume, source, EQ, WiFi setup, factory reset
 - **WiFi** – validate-then-commit onboarding, STA with AP fallback, captive portal at 192.168.4.1
 
-On-device Spotify Connect is **not** supported; use the Snapcast + librespot path above.
-
 ## CI and releases
 
 On push/PR, [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
-native tests. Pushes to `main` also run
+native tests. Pull requests also compile all six firmware envs and SPIFFS
+images (no factory publish). Pushes to `main` also run
 [semantic-release](https://github.com/semantic-release/semantic-release).
 `feat:` / `fix:` / `BREAKING CHANGE:` commits become a `vMAJOR.MINOR.PATCH`
 tag and GitHub Release; only then does CI build and attach factory

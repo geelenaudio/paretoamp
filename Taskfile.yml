@@ -48,12 +48,14 @@ tasks:
     cmds:
       - |
         cat <<'EOF'
-        Board                         Task              PIO env              PEQ
-        ----------------------------- ----------------- -------------------- -------------------
-        Amped-ESP32 (WROVER)          task fw:amped     amped-esp32-idf      software (10 bands)
-        Louder-ESP32-Plus (WROVER)    task fw:louder    louder-esp32-idf     TAS58xx HW (15)
-        Amped-ESP32-S3                task fw:amped-s3  amped-esp32s3-idf    software (10 bands)
-        Louder-ESP32-S3               task fw:louder-s3 louder-esp32s3-idf   TAS58xx HW (15)
+        Board                         Task                   PIO env                   PEQ
+        ----------------------------- ---------------------- ------------------------- -------------------
+        Amped-ESP32 (WROVER 8 MB)     task fw:amped          amped-esp32-idf           software (10 bands)
+        Amped-ESP32 (WROVER 4 MB)     task fw:amped-4mb      amped-esp32-4mb-idf       software (10 bands)
+        Louder-ESP32-Plus (WROVER)    task fw:louder         louder-esp32-idf          TAS58xx HW (15)
+        Amped-ESP32-S3 (N8R8)         task fw:amped-s3       amped-esp32s3-idf         software (10 bands)
+        Amped-ESP32-S3 (N16R8)        task fw:amped-s3-n16   amped-esp32s3-n16r8-idf   software (10 bands)
+        Louder-ESP32-S3               task fw:louder-s3      louder-esp32s3-idf        TAS58xx HW (15)
 
         Port defaults to /dev/ttyUSB0. Override:  task fw:louder PIO_PORT=/dev/ttyACM0
         List serial devices:                      task fw:ports
@@ -70,11 +72,18 @@ tasks:
       - "{{.PIO}} device list"
 
   fw:amped:
-    desc: Flash Amped-ESP32 WROVER (software PEQ) — app + SPIFFS
+    desc: Flash Amped-ESP32 WROVER 8 MB (software PEQ) — app + SPIFFS
     aliases: [flash:amped]
     cmds:
       - task: fw:flash
         vars: { PIO_ENV: amped-esp32-idf, PIO_PORT: "{{.PIO_PORT}}", PIO: "{{.PIO}}" }
+
+  fw:amped-4mb:
+    desc: Flash Amped-ESP32 WROVER 4 MB (software PEQ) — app + SPIFFS
+    aliases: [flash:amped-4mb]
+    cmds:
+      - task: fw:flash
+        vars: { PIO_ENV: amped-esp32-4mb-idf, PIO_PORT: "{{.PIO_PORT}}", PIO: "{{.PIO}}" }
 
   fw:louder:
     desc: Flash Louder-ESP32-Plus WROVER (TAS58xx HW PEQ) — app + SPIFFS
@@ -84,11 +93,18 @@ tasks:
         vars: { PIO_ENV: louder-esp32-idf, PIO_PORT: "{{.PIO_PORT}}", PIO: "{{.PIO}}" }
 
   fw:amped-s3:
-    desc: Flash Amped-ESP32-S3 (software PEQ) — app + SPIFFS
+    desc: Flash Amped-ESP32-S3 N8R8 (software PEQ) — app + SPIFFS
     aliases: [flash:amped-s3]
     cmds:
       - task: fw:flash
         vars: { PIO_ENV: amped-esp32s3-idf, PIO_PORT: "{{.PIO_PORT}}", PIO: "{{.PIO}}" }
+
+  fw:amped-s3-n16:
+    desc: Flash Amped-ESP32-S3 N16R8 (software PEQ) — app + SPIFFS
+    aliases: [flash:amped-s3-n16]
+    cmds:
+      - task: fw:flash
+        vars: { PIO_ENV: amped-esp32s3-n16r8-idf, PIO_PORT: "{{.PIO_PORT}}", PIO: "{{.PIO}}" }
 
   fw:louder-s3:
     desc: Flash Louder-ESP32-S3 (TAS58xx HW PEQ) — app + SPIFFS
@@ -103,11 +119,11 @@ tasks:
     cmds:
       - |
         case "{{.PIO_ENV}}" in
-          amped-esp32-idf|amped-esp32s3-idf|louder-esp32-idf|louder-esp32s3-idf) ;;
+          amped-esp32-idf|amped-esp32-4mb-idf|amped-esp32s3-idf|amped-esp32s3-n16r8-idf|louder-esp32-idf|louder-esp32s3-idf) ;;
           *)
             echo "Unknown PIO_ENV={{.PIO_ENV}}"
-            echo "Valid: amped-esp32-idf  amped-esp32s3-idf  louder-esp32-idf  louder-esp32s3-idf"
-            echo "Or:    task fw:amped | fw:louder | fw:amped-s3 | fw:louder-s3"
+            echo "Valid: amped-esp32-idf  amped-esp32-4mb-idf  amped-esp32s3-idf  amped-esp32s3-n16r8-idf  louder-esp32-idf  louder-esp32s3-idf"
+            echo "Or:    task fw:amped | fw:amped-4mb | fw:louder | fw:amped-s3 | fw:amped-s3-n16 | fw:louder-s3"
             exit 2
             ;;
         esac
@@ -122,7 +138,7 @@ tasks:
         echo
         echo ">>> {{.FW_ACTION}}  env={{.PIO_ENV}}  port={{.PIO_PORT}}"
         echo "    Amped = software PEQ (no TAS).  Louder = TAS58xx hardware PEQ."
-        echo "    Named flash: task fw:amped | fw:louder | fw:amped-s3 | fw:louder-s3"
+        echo "    Named flash: task fw:amped | fw:amped-4mb | fw:louder | fw:amped-s3 | fw:amped-s3-n16 | fw:louder-s3"
         echo
 
   fw:build:
